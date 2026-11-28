@@ -518,9 +518,10 @@ void ScalableImageInstance::draw(SDL_Surface * where, const Point & pos, const R
 
 bool ScalableImageInstance::drawTexture(SDL_Renderer * renderer, const Point & pos, const Rect * src, int scalingFactor) const
 {
-	// a rescaled instance only exists as a surface, so it has no GPU path
+	// 缩放过的实例是一张 CanvasImage：交给它建一次纹理并缓存。原来这里直接返回 false，画布每帧都退回
+	// “新建临时表面、CPU 混合、整张上传”的路径（2026-11-28：铺满屏幕的主菜单背景因此只有 95 FPS）
 	if (scaledImage)
-		return false;
+		return scaledImage->drawTexture(renderer, pos, src, scalingFactor);
 
 	return image->drawTexture(renderer, pos, src, parameters, scalingFactor);
 }
