@@ -49,6 +49,10 @@ class CHeroWindow : public CStatusbarWindow, public IGarrisonHolder, public CWin
 	std::shared_ptr<CLabel> name;
 	std::shared_ptr<CLabel> title;
 
+	/// 修士全身立绘（按职业挑图）和叠在立绘上面的槽框层，见布局 "figure"
+	std::shared_ptr<CPicture> figure;
+	std::shared_ptr<CPicture> figureOverlay;
+
 	std::shared_ptr<CAnimImage> banner;
 
 	std::vector<std::shared_ptr<CHeroSwitcher>> heroList;

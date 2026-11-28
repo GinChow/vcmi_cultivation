@@ -31,6 +31,7 @@
 #include "../widgets/Buttons.h"
 #include "../widgets/Slider.h"
 #include "../widgets/WidgetLayout.h"
+#include "../../lib/entities/hero/CHeroClass.h"
 #include "render/IRenderHandler.h"
 
 #include "../../lib/CConfigHandler.h"
@@ -120,6 +121,23 @@ CHeroWindow::CHeroWindow(const CGHeroInstance * hero)
 	OBJECT_CONSTRUCTION;
 	curHero = hero;
 	const JsonNode & layout = heroLayout();
+
+	// 修士全身立绘：布局 "figure" {"x", "y", "default": 图, "classes": {职业: 图}, "overlay": {"x", "y", "image"}}。
+	// 职业键可写全名（"core:knight"）或不带模组前缀（"knight"）；没有对应职业时用 "default"。
+	// 立绘最先建、画在最底下；"overlay" 紧跟其后，画法器槽框、部位字这类要压在立绘上面的东西（法器图标再画在它上面）。
+	const JsonNode & figLayout = layout["figure"];
+	if(figLayout.isStruct())
+	{
+		const std::string classKey = hero->getHeroClass()->getJsonKey();
+		const std::string shortKey = classKey.substr(classKey.find(':') + 1);
+		const JsonNode & classes = figLayout["classes"];
+		const JsonNode & chosen = !classes[classKey].isNull() ? classes[classKey] : (!classes[shortKey].isNull() ? classes[shortKey] : figLayout["default"]);
+		if(!chosen.isNull())
+			figure = std::make_shared<CPicture>(WidgetLayout::image(chosen, ImagePath()), WidgetLayout::point(figLayout, Point()));
+		const JsonNode & overlay = figLayout["overlay"];
+		if(!overlay["image"].isNull())
+			figureOverlay = std::make_shared<CPicture>(WidgetLayout::image(overlay["image"], ImagePath()), WidgetLayout::point(overlay, Point()));
+	}
 
 	if(!(layout["banner"].isBool() && !layout["banner"].Bool()))
 	{
