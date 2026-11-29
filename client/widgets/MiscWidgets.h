@@ -176,6 +176,8 @@ class CreatureTooltip : public CIntObject
 	void show(Canvas & to) override;
 public:
 	CreatureTooltip(Point pos, const CGCreature * creature);
+	/// 野怪右键框换成卷轴样式时用：正文换成卷轴的字色（原版写死白字，宣纸底上看不清）
+	void setTextColor(const ColorRGBA & color, const ColorRGBA & highlight);
 };
 
 /// Resource bar like that at the bottom of the adventure map screen

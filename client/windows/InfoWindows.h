@@ -23,6 +23,7 @@ class CGObelisk;
 
 class CComponent;
 class CComponentBox;
+class CFilledTexture;
 class CSelectableComponent;
 class CTextBox;
 class CButton;
@@ -120,12 +121,16 @@ public:
 class CInfoBoxPopup : public AdventureMapPopup
 {
 	std::shared_ptr<CIntObject> tooltip;
+	/// 野怪右键框的卷轴底纹（模组提供信息弹窗外观 config/widgets/infoWindow.json 时才有；修士、宗门、驻军框不变）
+	std::shared_ptr<CFilledTexture> scrollTexture;
 
 public:
 	CInfoBoxPopup(Point position, const CGTownInstance * town);
 	CInfoBoxPopup(Point position, const CGHeroInstance * hero);
 	CInfoBoxPopup(Point position, const CGGarrison * garr);
 	CInfoBoxPopup(Point position, const CGCreature * creature);
+
+	void showAll(Canvas & to) override;
 };
 
 /// component selection window

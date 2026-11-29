@@ -398,15 +398,41 @@ CInfoBoxPopup::CInfoBoxPopup(Point position, const CGGarrison * garr)
 	fitToScreen(10);
 }
 
+/// 野怪右键框和右键说明文字一样跟信息弹窗外观走：模组提供 infoWindow.json 时用宣纸卷轴，
+/// 不画原版玩家色金边（BORDERED）和矩形投影（卷轴边框画在窗口外沿）
+static bool creaturePopupScroll()
+{
+	return CMessage::infoWindowStyle().custom;
+}
+
 CInfoBoxPopup::CInfoBoxPopup(Point position, const CGCreature * creature)
-	: AdventureMapPopup(RCLICK_POPUP | BORDERED, ImagePath::builtin("DIBOXBCK"), position)
+	: AdventureMapPopup(creaturePopupScroll() ? (RCLICK_POPUP | SHADOW_DISABLED) : (RCLICK_POPUP | BORDERED),
+		ImagePath::builtin("DIBOXBCK"), position)
 {
 	OBJECT_CONSTRUCTION;
-	tooltip = std::make_shared<CreatureTooltip>(Point(9, 10), creature);
-	
+	const auto & style = CMessage::infoWindowStyle();
+	if(creaturePopupScroll())
+	{
+		// 窗口大小仍按原版底图 DIBOXBCK 定（兵种头像、文字的位置都按它排），只把底图藏起来、铺卷轴的宣纸底纹
+		background->disable();
+		scrollTexture = std::make_shared<CFilledTexture>(style.background, Rect(0, 0, pos.w, pos.h));
+		scrollTexture->pos = pos;
+	}
+	auto creatureTooltip = std::make_shared<CreatureTooltip>(Point(9, 10), creature);
+	if(creaturePopupScroll())
+		creatureTooltip->setTextColor(style.textColor, style.highlightColor);
+	tooltip = creatureTooltip;
+
 	addUsedEvents(DRAG_POPUP);
 
 	fitToScreen(10);
+}
+
+void CInfoBoxPopup::showAll(Canvas & to)
+{
+	AdventureMapPopup::showAll(to);
+	if(scrollTexture)
+		CMessage::drawInfoWindowBorder(GAME->interface() ? GAME->interface()->playerID : PlayerColor(1), to, pos.x, pos.y, pos.w, pos.h);
 }
 
 MinimapWithIcons::MinimapWithIcons(const Point & position)

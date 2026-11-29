@@ -590,6 +590,12 @@ CreatureTooltip::CreatureTooltip(Point pos, const CGCreature * creature)
 	tooltipTextbox = std::make_shared<CTextBox>(textContent, Rect(15, 95, 230, 150), 0, FONT_SMALL, ETextAlignment::TOPCENTER, Colors::WHITE);
 }
 
+void CreatureTooltip::setTextColor(const ColorRGBA & color, const ColorRGBA & highlight)
+{
+	tooltipTextbox->label->setColor(color);
+	tooltipTextbox->label->highlightColor = highlight;
+}
+
 void CreatureTooltip::show(Canvas & to)
 {
 	// fixes scrolling of textbox (#5076)
