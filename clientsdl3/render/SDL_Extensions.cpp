@@ -806,12 +806,21 @@ SDL_Surface* CSDL_Ext::drawOutline(SDL_Surface* sourceSurface, const SDL_Color& 
 	int width = sourceSurface->w;
 	int height = sourceSurface->h;
 
+	// 像素格式与调色板在循环外各取一次：SDL3 的 SDL_GetPixelFormatDetails 每次调用都要查一张加读写锁的全局表，
+	// 逐像素（这里还要乘上邻域）调用、再由 tbb 多线程同时抢这把锁，会慢上两个数量级（同 fillAlphaPixelWithRGBA）
+	const SDL_PixelFormatDetails * sourceFormat = getFormat(sourceSurface);
+	SDL_Palette * sourcePalette = getPalette(sourceSurface);
+	const SDL_PixelFormatDetails * destFormat = getFormat(destSurface);
+	SDL_Palette * destPalette = getPalette(destSurface);
+
 	// Helper lambda to get alpha
 	auto getAlpha = [&](int x, int y) -> Uint8 {
 		if (x < 0 || x >= width || y < 0 || y >= height)
 			return 0;
 		Uint32 pixel = *((Uint32*)sourceSurface->pixels + y * width + x);
-		return getColor(sourceSurface, pixel).a;
+		Uint8 r, g, b, a;
+		SDL_GetRGBA(pixel, sourceFormat, sourcePalette, &r, &g, &b, &a);
+		return a;
 	};
 
 	tbb::parallel_for(tbb::blocked_range<size_t>(0, height), [&](const tbb::blocked_range<size_t>& r)
@@ -847,7 +856,7 @@ SDL_Surface* CSDL_Ext::drawOutline(SDL_Surface* sourceSurface, const SDL_Color& 
 				if (maxNearbyAlpha > 0)
 				{
 					Uint8 finalAlpha = maxNearbyAlpha - alpha; // alpha is 0 here, so effectively maxNearbyAlpha
-					Uint32 newPixel = mapColor(destSurface, { color.r, color.g, color.b, finalAlpha });
+					Uint32 newPixel = SDL_MapRGBA(destFormat, destPalette, color.r, color.g, color.b, finalAlpha);
 					*((Uint32*)destSurface->pixels + y * width + x) = newPixel;
 				}
 			}
@@ -986,17 +995,22 @@ void fillAlphaPixelWithRGBA(SDL_Surface* surface, Uint8 r, Uint8 g, Uint8 b, Uin
 	auto pixels = (Uint32*)surface->pixels;
 	int pixelCount = surface->w * surface->h;
 
+	// 像素格式、调色板和两种填充色都在循环外算好（2026-11-30）。原来每个像素调三次 getColor/mapColor，
+	// 每次都经 SDL_GetPixelFormatDetails 查一张加读写锁的全局表，tbb 十个线程同时抢这把锁：
+	// 一帧 288×192 的英雄投影要七十毫秒上下。进图时预载修仙英雄整套行走帧（每人约 85 帧都要生成投影），
+	// 加载画面在进度条走满后还要卡十几秒，采样九成以上的主线程时间都在这里
+	const SDL_PixelFormatDetails * format = CSDL_Ext::getFormat(surface);
+	SDL_Palette * palette = CSDL_Ext::getPalette(surface);
+	const Uint32 filledPixel = SDL_MapRGBA(format, palette, r, g, b, a);
+	const Uint32 clearedPixel = SDL_MapRGBA(format, palette, 0, 0, 0, 0);
+
 	tbb::parallel_for(tbb::blocked_range<size_t>(0, pixelCount), [&](const tbb::blocked_range<size_t>& range)
 	{
 		for(int i = range.begin(); i != range.end(); ++i)
 		{
-			Uint8 pa = CSDL_Ext::getColor(surface, pixels[i]).a;
-
-			Uint32 newPixel = CSDL_Ext::mapColor(surface, { r, g, b, a });
-			if(pa < 128)
-				newPixel = CSDL_Ext::mapColor(surface, { 0, 0, 0, 0 });
-
-			pixels[i] = newPixel;
+			Uint8 pr, pg, pb, pa;
+			SDL_GetRGBA(pixels[i], format, palette, &pr, &pg, &pb, &pa);
+			pixels[i] = pa < 128 ? clearedPixel : filledPixel;
 		}
 	});
 
@@ -1085,19 +1099,24 @@ void CSDL_Ext::adjustBrightness(SDL_Surface* surface, float factor)
 
     SDL_LockSurface(surface);
 
+    // 像素格式与调色板在循环外取一次，不逐像素查 SDL3 加锁的格式表（同 fillAlphaPixelWithRGBA）
+    const SDL_PixelFormatDetails * format = getFormat(surface);
+    SDL_Palette * palette = getPalette(surface);
+
     for (int y = 0; y < surface->h; y++)
     {
         auto* row = reinterpret_cast<Uint32*>(static_cast<Uint8*>(surface->pixels) + y * surface->pitch);
 
         for (int x = 0; x < surface->w; x++)
         {
-            SDL_Color color = getColor(surface, row[x]);
+            SDL_Color color;
+            SDL_GetRGBA(row[x], format, palette, &color.r, &color.g, &color.b, &color.a);
 
             color.r = std::min(255, static_cast<int>(color.r * factor));
             color.g = std::min(255, static_cast<int>(color.g * factor));
             color.b = std::min(255, static_cast<int>(color.b * factor));
 
-            row[x] = mapColor(surface, color);
+            row[x] = SDL_MapRGBA(format, palette, color.r, color.g, color.b, color.a);
         }
     }
 
