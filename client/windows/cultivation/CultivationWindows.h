@@ -25,7 +25,7 @@ class TransparentFilledRectangle;
 
 /// 修仙宗门玩法的窗口（2026-11-30，Claude）。
 /// 模组提供 config/widgets/cultivationWindows.json（cultivation-ui，由 h3_art_design/town-popups-2026-11-30/tools/engine_cultivation.py 生成）时
-/// 用宣纸面板、墨带题签、朱砂 / 墨团按钮、头像框、流派小印、研究珠排版（照 town-popups 概念图）；没有时保持灰盒（文字 + 纯色块）。
+/// 用换皮版排版（青绿金碧：九宫格面板、题签牌、朱漆 / 石青按钮、卡片、头像环、流派小印、研究珠；照 town-popups 概念图）；没有时保持灰盒（文字 + 纯色块）。
 /// 状态变化由网络包 SetTownCultivation、SetSectCultivation 触发 refresh()。
 
 /// 文字按钮：半透明底 + 文字，点击回调；不可用时变灰、点击无效
@@ -70,7 +70,7 @@ public:
 	CultivationCountWindow(const std::string & titleText, int maxAmount, std::function<std::string(int)> describe, std::function<void(int)> onConfirm);
 };
 
-/// 宣纸版选项窗：一列选项按钮（培养目标、转修流派），点一项即回调并关窗；没有换皮布局时不用它
+/// 换皮版选项窗：一列选项按钮（培养目标、转修流派），点一项即回调并关窗；没有换皮布局时不用它
 class CultivationChoiceWindow : public CWindowObject
 {
 	std::vector<std::shared_ptr<CIntObject>> content;
@@ -103,7 +103,7 @@ class CultivationResearchWindow : public CWindowObject
 	const CGTownInstance * town;
 	std::shared_ptr<CFilledTexture> background;
 	std::vector<std::shared_ptr<CIntObject>> content;
-	int selectedSchool = 0; ///< 宣纸版右栏显示哪个流派（0 = 还没选，取第一个能研究的）
+	int selectedSchool = 0; ///< 换皮版右栏显示哪个流派（0 = 还没选，取第一个能研究的）
 
 	void rebuild();
 	void rebuildGreybox();
@@ -135,9 +135,9 @@ namespace CultivationUI
 /// “灵石 1,200、庚金 30”
 std::string resourceText(const ResourceSet & resources);
 std::string realmName(int realm);
-/// 模组给了宣纸换皮布局（config/widgets/cultivationWindows.json）
+/// 模组给了换皮布局（config/widgets/cultivationWindows.json）
 bool skinned();
-/// 窗口底图（宣纸面板）与选项：有换皮时透明叠放、无矩形投影；没有时为空图 + 金边
+/// 窗口底图（换皮面板）与选项：有换皮时透明叠放、无矩形投影；没有时为空图 + 金边
 ImagePath panelImage(const std::string & key);
 int windowOptions();
 }

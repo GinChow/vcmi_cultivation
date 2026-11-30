@@ -120,7 +120,7 @@ int windowOptions()
 
 namespace
 {
-/// 宣纸版控件：都挂在调用时的 OBJECT_CONSTRUCTION 父对象上，存进 content 以便重排时整体清掉
+/// 换皮版控件：都挂在调用时的 OBJECT_CONSTRUCTION 父对象上，存进 content 以便重排时整体清掉
 class SkinPainter
 {
 	std::vector<std::shared_ptr<CIntObject>> & content;
@@ -137,8 +137,10 @@ public:
 	{
 		static const std::map<std::string, ColorRGBA> fallback = {
 			{"ink", ColorRGBA(44, 40, 36)}, {"gray", ColorRGBA(112, 104, 94)}, {"light", ColorRGBA(244, 240, 232)},
-			{"cinnabar", ColorRGBA(160, 40, 30)}, {"jade", ColorRGBA(46, 120, 92)}};
-		return WidgetLayout::color(node["colors"][name], fallback.at(name));
+			{"cinnabar", ColorRGBA(160, 40, 30)}, {"jade", ColorRGBA(46, 120, 92)}, {"heading", ColorRGBA(28, 64, 60)},
+			{"title", ColorRGBA(240, 224, 178)}, {"gold", ColorRGBA(176, 138, 66)}};
+		auto it = fallback.find(name);
+		return WidgetLayout::color(node["colors"][name], it != fallback.end() ? it->second : ColorRGBA(44, 40, 36));
 	}
 
 	void picture(const JsonNode & image, int x, int y)
@@ -158,18 +160,33 @@ public:
 		content.push_back(std::make_shared<CMultiLineLabel>(area, FONT_SMALL, align, color(colorName), str));
 	}
 
-	/// 顶部墨带题签（340×44），字居中反白
+	/// 顶部题签牌（尺寸由布局 titleBandSize 给，缺省 340×44），字居中，颜色 title
 	void title(int windowWidth, const std::string & str, EFonts font = FONT_BIG)
 	{
-		picture(node["titleBand"], windowWidth / 2 - 170, 8);
-		text(windowWidth / 2, 30, str, "light", font, ETextAlignment::CENTER);
+		int w = node["titleBandSize"]["w"].isNumber() ? static_cast<int>(node["titleBandSize"]["w"].Integer()) : 340;
+		int h = node["titleBandSize"]["h"].isNumber() ? static_cast<int>(node["titleBandSize"]["h"].Integer()) : 44;
+		picture(node["titleBand"], windowWidth / 2 - w / 2, 6);
+		text(windowWidth / 2, 6 + h / 2, str, "title", font, ETextAlignment::CENTER);
 	}
 
-	/// 小标题墨块（140×28）
+	/// 小标题：行首菱形 + 深石青字，下面一条泥金分隔线（布局没给 subBullet 时退回旧的墨块样式）
 	void subTitle(int x, int y, const std::string & str)
 	{
-		picture(node["subBand"], x, y);
-		text(x + 70, y + 14, str, "light", FONT_MEDIUM, ETextAlignment::CENTER);
+		if(node["subBullet"].isNull())
+		{
+			picture(node["subBand"], x, y);
+			text(x + 70, y + 14, str, "light", FONT_MEDIUM, ETextAlignment::CENTER);
+			return;
+		}
+		picture(node["subBullet"], x + 2, y + 6);
+		text(x + 26, y + 14, str, "heading", FONT_MEDIUM, ETextAlignment::CENTERLEFT);
+		picture(node["subDivider"], x, y + 28);
+	}
+
+	/// 卡片底：batch / batchPaused / row / merc（布局没给时什么都不画）
+	void card(int x, int y, const std::string & kind)
+	{
+		picture(node["cards"][kind], x, y);
 	}
 
 	void vDivider(int x, int y)
@@ -192,9 +209,9 @@ public:
 	{
 		picture(node["frames"][frame], x, y);
 		if(creature.hasValue())
-			content.push_back(std::make_shared<CAnimImage>(AnimationPath::builtin("CPRSMALL"), creature.toCreature()->getIconIndex(), Rect(x + 4, y + 3, 36, 36)));
+			content.push_back(std::make_shared<CAnimImage>(AnimationPath::builtin("CPRSMALL"), creature.toCreature()->getIconIndex(), Rect(x + 8, y + 6, 28, 28)));
 		if(count > 0)
-			text(x + 35, y + 36, std::to_string(count), "light", FONT_TINY, ETextAlignment::CENTER);
+			text(x + 36, y + 36, std::to_string(count), "light", FONT_TINY, ETextAlignment::CENTER);
 	}
 
 	void seal(int x, int y, const std::string & schoolName, bool researched)
@@ -289,10 +306,10 @@ CultivationCountWindow::CultivationCountWindow(const std::string & titleText, in
 
 	if(CultivationUI::skinned())
 	{
-		// 宣纸版（照 town-popups p1 弟子院招收）：题签、大字人数、青玉滑条、说明、朱砂“确定”墨团“取消”
+		// 换皮版：题签牌、大字人数、翠玉滑条、说明、朱漆“确定”石青“取消”
 		SkinPainter paint(buttons);
 		paint.title(pos.w, titleText, FONT_MEDIUM);
-		amountLabel = std::make_shared<CLabel>(pos.w / 2, 76, FONT_BIG, ETextAlignment::CENTER, paint.color("ink"), "");
+		amountLabel = std::make_shared<CLabel>(pos.w / 2, 80, FONT_BIG, ETextAlignment::CENTER, paint.color("heading"), "");
 		int sliderWidth = static_cast<int>(paint.slider()["width"].Integer());
 		slider = std::make_shared<CSlider>(Point((pos.w - sliderWidth) / 2, 100), sliderWidth, onMove, 1, std::max(1, maxAmount), std::max(0, maxAmount - 1), Orientation::HORIZONTAL);
 		WidgetLayout::applySliderSkin(slider, paint.slider());
@@ -327,7 +344,7 @@ void CultivationCountWindow::update()
 }
 
 // ---------------------------------------------------------------------------
-// 宣纸版选项窗
+// 换皮版选项窗
 
 CultivationChoiceWindow::CultivationChoiceWindow(const std::string & titleText, const std::string & description, const std::vector<std::string> & options, std::function<void(int)> onChoose)
 	: CWindowObject(CultivationUI::windowOptions(), CultivationUI::panelImage("count"))
@@ -357,7 +374,7 @@ CultivationChoiceWindow::CultivationChoiceWindow(const std::string & titleText, 
 
 namespace
 {
-/// 选项：有换皮布局时用宣纸选项窗，没有时用原版列表窗
+/// 选项：有换皮布局时用换皮选项窗，没有时用原版列表窗
 void chooseOption(const std::string & title, const std::string & description, const std::vector<std::string> & names, std::function<void(int)> onChoose)
 {
 	if(CultivationUI::skinned())
@@ -402,7 +419,8 @@ void CultivationTrainingWindow::rebuild()
 
 void CultivationTrainingWindow::rebuildSkinned()
 {
-	// 宣纸版（照 town-popups p3 修炼院 · 弟子培养）：左栏“培养中”批次与待领，右栏城中部队（培养 / 转修），底部迎客峰散修、关闭
+	// 换皮版（青绿金碧，照 town-ui-style-2026-11-30 b-blue-green-gold-2）：左栏“培养中”批次卡片与待领，右栏城中部队（培养 / 转修），
+	// 底部迎客峰散修（石青）、关闭（朱漆）
 	OBJECT_CONSTRUCTION;
 	content.clear();
 	SkinPainter paint(content);
@@ -412,36 +430,37 @@ void CultivationTrainingWindow::rebuildSkinned()
 	const auto & state = town->cultivation;
 
 	paint.title(pos.w, "修炼院 · " + numeral(level) + "级");
-	paint.text(pos.w / 2, 64, "可培养至" + CultivationUI::realmName(level) + " · 队列 " + std::to_string(usage.queues) + " / " + std::to_string(usage.maxQueues)
+	paint.text(pos.w / 2, 70, "可培养至" + CultivationUI::realmName(level) + " · 队列 " + std::to_string(usage.queues) + " / " + std::to_string(usage.maxQueues)
 		+ " · 在修 " + std::to_string(usage.people) + " / " + std::to_string(usage.maxPeople) + " 人 · 本城灵脉 " + elementName(state.vein)
 		+ " · 暂停的批次不占队列与名额", "gray", FONT_SMALL, ETextAlignment::CENTER);
 
 	// 左栏：培养中
-	paint.subTitle(28, 84, "培养中");
-	paint.vDivider(380, 88);
-	int y = 122;
+	paint.subTitle(26, 86, "培养中");
+	paint.vDivider(378, 92);
+	int y = 124;
 	int rows = 0;
 	const int maxRows = 5;
 	if(state.batches.empty() && state.finished.empty())
-		paint.text(40, y + 4, "暂无批次：从右栏选一队送来培养", "gray");
+		paint.text(36, y + 6, "暂无批次：从右栏选一队送来培养", "gray");
 	for(size_t i = 0; i < state.batches.size() && rows < maxRows; ++i, ++rows)
 	{
 		const auto & batch = state.batches[i];
 		bool transfer = batch.kind == CultivationBatch::EKind::TRANSFER;
-		paint.portrait(28, y, batch.current, batch.count, batch.stagePaid ? "normal" : "paused");
-		paint.text(82, y + 2, creatureName(batch.current) + (transfer ? " 转修 " : " → ") + creatureName(batch.target), "ink", FONT_SMALL);
+		paint.card(24, y, batch.stagePaid ? "batch" : "batchPaused");
+		paint.portrait(32, y + 5, batch.current, batch.count, batch.stagePaid ? "normal" : "paused");
+		paint.text(86, y + 8, creatureName(batch.current) + (transfer ? " 转修 " : " → ") + creatureName(batch.target), "ink", FONT_SMALL);
 		if(batch.stagePaid)
 		{
 			int done = std::max(0, batch.stageTurns - batch.turnsLeft);
 			int beads = std::min(batch.stageTurns, 8);
 			for(int k = 0; k < beads; ++k)
-				paint.bead(84 + k * 14, y + 26, k < done ? "turnDone" : "turnLeft");
-			paint.text(84 + beads * 14 + 8, y + 22, "剩 " + std::to_string(batch.turnsLeft) + " 回合", "gray");
+				paint.bead(88 + k * 15, y + 32, k < done ? "turnDone" : "turnLeft");
+			paint.text(88 + beads * 15 + 8, y + 29, "剩 " + std::to_string(batch.turnsLeft) + " 回合", "gray");
 		}
 		else
-			paint.text(82, y + 22, "暂停：资源、队列或名额不足", "cinnabar");
+			paint.text(86, y + 29, "暂停：资源、队列或名额不足", "cinnabar");
 		int index = static_cast<int>(i);
-		paint.button(300, y + 8, "smallSecondary", "取消", [this, index]()
+		paint.button(290, y + 15, "smallSecondary", "取消", [this, index]()
 		{
 			CultivationAction action;
 			action.type = CultivationAction::EType::TRAIN_CANCEL;
@@ -449,15 +468,16 @@ void CultivationTrainingWindow::rebuildSkinned()
 			action.index = index;
 			send(action);
 		});
-		y += 56;
+		y += 60;
 	}
 	for(size_t i = 0; i < state.finished.size() && rows < maxRows; ++i, ++rows)
 	{
-		paint.portrait(28, y, state.finished[i].first, state.finished[i].second, "selected");
-		paint.text(82, y + 2, creatureName(state.finished[i].first), "ink");
-		paint.text(82, y + 22, "已出关，驻军已满，待领回", "jade");
+		paint.card(24, y, "batch");
+		paint.portrait(32, y + 5, state.finished[i].first, state.finished[i].second, "selected");
+		paint.text(86, y + 8, creatureName(state.finished[i].first), "ink");
+		paint.text(86, y + 29, "已出关，驻军已满，待领回", "jade");
 		int index = static_cast<int>(i);
-		paint.button(300, y + 8, "smallPrimary", "领取", [this, index]()
+		paint.button(290, y + 15, "smallPrimary", "领取", [this, index]()
 		{
 			CultivationAction action;
 			action.type = CultivationAction::EType::TRAIN_COLLECT;
@@ -465,48 +485,49 @@ void CultivationTrainingWindow::rebuildSkinned()
 			action.index = index;
 			send(action);
 		});
-		y += 56;
+		y += 60;
 	}
 
 	// 右栏：城中部队
-	paint.subTitle(396, 84, "城中部队");
+	paint.subTitle(396, 86, "城中部队");
 	std::vector<std::pair<const CArmedInstance *, std::string>> armies = {{town->getUpperArmy(), town->getGarrisonHero() ? "驻守 · " + town->getGarrisonHero()->getObjectName().toString(&GAME->translator()) : "驻军"}};
 	if(town->getVisitingHero())
 		armies.emplace_back(town->getVisitingHero(), "来访 · " + town->getVisitingHero()->getObjectName().toString(&GAME->translator()));
-	y = 120;
-	const int bottom = pos.h - 62;
+	y = 124;
+	const int bottom = pos.h - 64;
 	for(const auto & [army, armyName] : armies)
 	{
 		if(y + 20 > bottom)
 			break;
-		paint.text(400, y, armyName, "gray");
+		paint.text(400, y, armyName, "heading");
 		y += 20;
 		for(const auto & [slot, stack] : army->Slots())
 		{
-			if(y + 36 > bottom)
+			if(y + 40 > bottom)
 			{
 				paint.text(410, y, "……", "gray");
 				break;
 			}
 			CreatureID creature = stack->getId();
-			content.push_back(std::make_shared<CAnimImage>(AnimationPath::builtin("CPRSMALL"), creature.toCreature()->getIconIndex(), 0, 404, y));
-			paint.text(444, y + 8, creatureName(creature) + " ×" + std::to_string(stack->getCount()), "ink");
+			paint.card(396, y, "row");
+			content.push_back(std::make_shared<CAnimImage>(AnimationPath::builtin("CPRSMALL"), creature.toCreature()->getIconIndex(), Rect(404, y + 5, 28, 28)));
+			paint.text(440, y + 19, creatureName(creature) + " ×" + std::to_string(stack->getCount()), "ink", FONT_SMALL, ETextAlignment::CENTERLEFT);
 			bool canTrain = !CultivationLogic::trainingTargets(town, creature).empty() && movableCount(army, slot) > 0;
 			bool canTransfer = !CultivationLogic::transferTargets(town, creature).empty() && movableCount(army, slot) > 0;
 			SlotID slotId = slot;
 			const CArmedInstance * source = army;
-			paint.button(600, y + 4, "smallPrimary", "培养", [this, source, slotId]() { chooseTraining(source, slotId); }, canTrain);
-			paint.button(666, y + 4, "smallSecondary", "转修", [this, source, slotId]() { chooseTransfer(source, slotId); }, canTransfer);
-			y += 36;
+			paint.button(594, y + 7, "smallPrimary", "培养", [this, source, slotId]() { chooseTraining(source, slotId); }, canTrain);
+			paint.button(660, y + 7, "smallSecondary", "转修", [this, source, slotId]() { chooseTransfer(source, slotId); }, canTransfer);
+			y += 42;
 		}
-		y += 4;
+		y += 6;
 	}
 
-	paint.button(28, pos.h - 54, "secondary", "迎客峰散修", [this]()
+	paint.button(28, pos.h - 56, "secondary", "迎客峰散修", [this]()
 	{
 		ENGINE->windows().createAndPushWindow<CultivationMercenaryWindow>(town);
 	}, CultivationLogic::guestPeakLevel(town) > 0);
-	paint.button(pos.w - 140, pos.h - 54, "secondary", "关闭", [this]() { close(); }, true, EShortcut::GLOBAL_CANCEL);
+	paint.button(pos.w - 140, pos.h - 56, "primary", "关闭", [this]() { close(); }, true, EShortcut::GLOBAL_CANCEL);
 	redraw();
 }
 
@@ -749,7 +770,7 @@ void CultivationResearchWindow::rebuild()
 
 void CultivationResearchWindow::rebuildSkinned()
 {
-	// 宣纸版（照 town-popups p5 藏经阁 · 流派传承）：左边六流派 × 五境界研究珠，点行选流派；右栏是选中流派下一境的研究条件与立项
+	// 换皮版（照 town-popups p5 藏经阁 · 流派传承）：左边六流派 × 五境界研究珠，点行选流派；右栏是选中流派下一境的研究条件与立项
 	OBJECT_CONSTRUCTION;
 	content.clear();
 	SkinPainter paint(content);
@@ -766,7 +787,7 @@ void CultivationResearchWindow::rebuildSkinned()
 	ResourceSet resources = cb.getResourceAmount();
 
 	paint.title(pos.w, "藏经阁 · " + numeral(level) + "层");
-	paint.text(pos.w / 2, 64, "立项 " + std::to_string(used) + " / " + std::to_string(slots) + "（全宗合计） · 上限：藏经阁至" + CultivationUI::realmName(libraryCap)
+	paint.text(pos.w / 2, 70, "立项 " + std::to_string(used) + " / " + std::to_string(slots) + "（全宗合计） · 上限：藏经阁至" + CultivationUI::realmName(libraryCap)
 		+ "、修士至" + CultivationUI::realmName(heroCap) + "，取较低者 · 必须逐境研究", "gray", FONT_SMALL, ETextAlignment::CENTER);
 
 	static const std::map<CultivationLogic::EResearchCheck, std::string> reasons = {
@@ -860,12 +881,12 @@ void CultivationResearchWindow::rebuildSkinned()
 		int cx = 612;
 		if(nextRealm >= r->realmCount())
 		{
-			paint.text(cx, 110, school->name + " · 化神", "ink", FONT_BIG, ETextAlignment::CENTER);
+			paint.text(cx, 110, school->name + " · 化神", "heading", FONT_BIG, ETextAlignment::CENTER);
 			paint.text(cx, 146, "已研究到化神", "jade", FONT_SMALL, ETextAlignment::CENTER);
 		}
 		else
 		{
-			paint.text(cx, 110, school->name + " · " + CultivationUI::realmName(nextRealm), "ink", FONT_BIG, ETextAlignment::CENTER);
+			paint.text(cx, 110, school->name + " · " + CultivationUI::realmName(nextRealm), "heading", FONT_BIG, ETextAlignment::CENTER);
 			paint.text(cx, 142, "研成后" + school->name + "弟子可培养至" + CultivationUI::realmName(nextRealm), "gray", FONT_SMALL, ETextAlignment::CENTER);
 			if(running)
 			{
@@ -896,7 +917,7 @@ void CultivationResearchWindow::rebuildSkinned()
 
 	paint.paragraph(Rect(28, pos.h - 92, 440, 36), "本流派修士驻城时研究速度 +" + std::to_string(r->researchHeroBonusPercent)
 		+ "% · 研究不占用修士 · 法修在首次立项时按本城灵脉选定五行", "gray");
-	paint.button(pos.w - 140, pos.h - 54, "secondary", "关闭", [this]() { close(); }, true, EShortcut::GLOBAL_CANCEL);
+	paint.button(pos.w - 140, pos.h - 56, "primary", "关闭", [this]() { close(); }, true, EShortcut::GLOBAL_CANCEL);
 	redraw();
 }
 
@@ -1039,7 +1060,7 @@ void hireMercenary(const CGTownInstance * t, int index, CreatureID creature, int
 
 void CultivationMercenaryWindow::rebuildSkinned()
 {
-	// 宣纸版（照 town-popups p2 迎客峰 · 散修）：每行头像框 + 人数、名字、每人价钱、未研究印、延揽
+	// 换皮版（照 town-popups p2 迎客峰 · 散修）：每行头像框 + 人数、名字、每人价钱、未研究印、延揽
 	OBJECT_CONSTRUCTION;
 	content.clear();
 	SkinPainter paint(content);
@@ -1047,9 +1068,9 @@ void CultivationMercenaryWindow::rebuildSkinned()
 	const SectCultivationState * sect = CultivationLogic::sect(cb, town->getOwner());
 
 	paint.title(pos.w, "迎客峰 · 散修");
-	paint.text(pos.w / 2, 64, "每周期刷新 · 流派随机 · 只收灵石", "gray", FONT_SMALL, ETextAlignment::CENTER);
+	paint.text(pos.w / 2, 70, "每周期刷新 · 流派随机 · 只收灵石", "gray", FONT_SMALL, ETextAlignment::CENTER);
 
-	int y = 92;
+	int y = 96;
 	const auto & pool = town->cultivation.mercenaries;
 	if(pool.empty())
 		paint.text(pos.w / 2, y + 20, "本周期没有散修", "gray", FONT_MEDIUM, ETextAlignment::CENTER);
@@ -1058,7 +1079,8 @@ void CultivationMercenaryWindow::rebuildSkinned()
 		const auto & merc = pool[i];
 		auto info = CreatureCultivation::of(merc.creature);
 		bool researched = sect && info.school > 0 && sect->researchedRealm(info.school) >= info.realm;
-		paint.portrait(36, y, merc.creature, merc.count);
+		paint.card(34, y - 3, "merc");
+		paint.portrait(40, y, merc.creature, merc.count);
 		paint.text(94, y + 4, creatureName(merc.creature) + " · " + CultivationUI::realmName(info.realm), "ink", FONT_MEDIUM);
 		paint.text(94, y + 26, "每人 " + std::to_string(merc.price) + " 灵石 · 余 " + std::to_string(merc.count) + " 人", "gray");
 		if(!researched)
@@ -1078,7 +1100,7 @@ void CultivationMercenaryWindow::rebuildSkinned()
 		y += 54;
 	}
 	paint.text(pos.w / 2, pos.h - 78, "未研究的流派可以出战，但不能补员、不能突破", "cinnabar", FONT_SMALL, ETextAlignment::CENTER);
-	paint.button(pos.w - 140, pos.h - 54, "secondary", "关闭", [this]() { close(); }, true, EShortcut::GLOBAL_CANCEL);
+	paint.button(pos.w - 140, pos.h - 56, "primary", "关闭", [this]() { close(); }, true, EShortcut::GLOBAL_CANCEL);
 	redraw();
 }
 
