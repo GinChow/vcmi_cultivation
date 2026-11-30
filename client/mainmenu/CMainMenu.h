@@ -215,6 +215,11 @@ public:
 	CSimpleJoinScreen(bool host = true, const std::string & server = {}, ui16 port = 0);
 };
 
+/// 开局、读档时的载入画面。mainmenu.json 的 "loading" 配置：
+/// - 原版写法：800×600 背景 + "loadbar" 一格格亮起的进度块；
+/// - "scalable": true 时整屏载入画面：背景等比铺满屏幕（多出的边裁掉），"images" 坐标负数从右/下边算；
+///   "progress" 是墨笔进度条（淡墨槽上按进度露出一笔浓墨，笔尖光跟着前沿走），
+///   "status" 是进度条上方一行状态字（可带百分比），"hint" 是下方一行随机提示。各项缺省时不画。
 class CLoadingScreen : virtual public CWindowObject, virtual public Load::Progress
 {
 	std::shared_ptr<CPicture> backimg;
@@ -222,7 +227,35 @@ class CLoadingScreen : virtual public CWindowObject, virtual public Load::Progre
 	std::shared_ptr<CPicture> loadFrame;
 	std::vector<std::shared_ptr<CAnimImage>> progressBlocks;
 
+	/// 墨笔进度条：槽、墨笔两张图各自水平居中、竖直以 progressCenterY 为中线
+	std::shared_ptr<CPicture> progressTrack;
+	std::shared_ptr<CPicture> progressFill;
+	std::shared_ptr<CPicture> progressTip;
+	int progressCenterY = 0;
+	/// 进度 0 与进度满时，墨笔图从左边露到哪个 x（逻辑像素，图内坐标）
+	int progressStart = 0;
+	int progressEnd = 0;
+	/// 笔尖光图里对准墨笔前沿的那一列；笔尖光图左边伸到墨笔图 trailStart 之前的部分裁掉
+	int progressTipAnchor = 0;
+	int progressTrailStart = 0;
+	/// 显示进度追上实际进度的时间常数（毫秒）；服务器的进度一跳一跳地来，平滑后墨笔是连续推进的
+	float progressSmoothing = 0.f;
+	float shownProgress = 0.f;
+	int shownFillWidth = -1;
+	int shownPercent = -1;
+
+	std::shared_ptr<CLabel> statusLabel;
+	std::string statusText;
+	std::string statusSeparator;
+	bool statusPercent = false;
+	std::shared_ptr<CLabel> hintLabel;
+
 	ImagePath getBackground();
+	void buildScalableBackground(const ImagePath & background);
+	void buildInkProgress(const JsonNode & config);
+	void buildTexts(const JsonNode & config);
+	/// 按 shownProgress 摆墨笔露出的长度、笔尖光与百分比；有变化时返回 true
+	bool updateInkProgress();
 
 public:	
 	CLoadingScreen();

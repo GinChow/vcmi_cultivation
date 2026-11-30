@@ -38,6 +38,8 @@
 #include "../widgets/MiscWidgets.h"
 #include "../widgets/ObjectLists.h"
 #include "../widgets/TextControls.h"
+#include "../widgets/Images.h"
+#include "../widgets/WidgetLayout.h"
 #include "../widgets/VideoWidget.h"
 #include "../windows/InfoWindows.h"
 #include "../windows/wiki/WikiWindow.h"
@@ -856,13 +858,27 @@ void CSimpleJoinScreen::startConnection(const std::string & addr, ui16 port)
 	}
 }
 
+namespace
+{
+const JsonNode & loadingConfig()
+{
+	return CMainMenuConfig::get().getConfig()["loading"];
+}
+
+bool loadingScreenIsScalable()
+{
+	return loadingConfig().isStruct() && loadingConfig()["scalable"].Bool();
+}
+}
+
 CLoadingScreen::CLoadingScreen()
 	: CLoadingScreen(getBackground())
 {
 }
 
 CLoadingScreen::CLoadingScreen(ImagePath background)
-	: CWindowObject(BORDERED, background)
+	// 整屏载入画面不要窗口底图（背景由 buildScalableBackground 等比铺满），也不要窗口投影
+	: CWindowObject(loadingScreenIsScalable() ? (BORDERED | SHADOW_DISABLED) : BORDERED, loadingScreenIsScalable() ? ImagePath() : background)
 {
 	OBJECT_CONSTRUCTION;
 
@@ -870,17 +886,26 @@ CLoadingScreen::CLoadingScreen(ImagePath background)
 
 	ENGINE->music().stopMusic(5000);
 
-	const auto& conf = CMainMenuConfig::get().getConfig()["loading"];
+	const auto& conf = loadingConfig();
 
-	const auto& backgroundConfig = conf["background"];
-	if (!backgroundConfig.Vector().empty())
-		backimg = std::make_shared<CPicture>(ImagePath::fromJson(*RandomGeneratorUtil::nextItem(backgroundConfig.Vector(), CRandomGenerator::getDefault())));
+	if(loadingScreenIsScalable())
+		buildScalableBackground(background);
+	else
+	{
+		const auto& backgroundConfig = conf["background"];
+		if (!backgroundConfig.Vector().empty())
+			backimg = std::make_shared<CPicture>(ImagePath::fromJson(*RandomGeneratorUtil::nextItem(backgroundConfig.Vector(), CRandomGenerator::getDefault())));
+	}
 
 	for (const JsonNode& node : conf["images"].Vector())
 	{
-		auto image = std::make_shared<CPicture>(ImagePath::fromJson(*RandomGeneratorUtil::nextItem(node["name"].Vector(), CRandomGenerator::getDefault())), Point(node["x"].Integer(), node["y"].Integer()));
+		// 负坐标从窗口右/下边算（整屏画面上题签、落款这类贴边的图用）；原版只用正坐标，不受影响
+		auto image = std::make_shared<CPicture>(ImagePath::fromJson(*RandomGeneratorUtil::nextItem(node["name"].Vector(), CRandomGenerator::getDefault())), adjustNegativeCoordinate(node["x"].Integer(), node["y"].Integer()));
 		images.push_back(image);
 	}
+
+	buildInkProgress(conf["progress"]);
+	buildTexts(conf);
 
 	const auto& loadframeConfig = conf["loadframe"];
 	if (loadframeConfig.isStruct())
@@ -913,17 +938,160 @@ CLoadingScreen::~CLoadingScreen()
 {
 }
 
+void CLoadingScreen::buildScalableBackground(const ImagePath & background)
+{
+	OBJECT_CONSTRUCTION;
+
+	// 窗口铺满整屏；先定好 pos，后面建的子控件坐标就都是屏幕坐标
+	pos = Rect(Point(0, 0), ENGINE->screenDimensions());
+
+	if(background.empty())
+		return;
+
+	// 背景等比放大到刚好盖满屏幕、居中，多出的一边裁掉（不像主菜单那样拉伸变形：
+	// 征途自带的 4:3 载入图放到宽屏上也不会被压扁）
+	backimg = std::make_shared<CPicture>(background, Point(0, 0));
+	const Point imageSize = backimg->pos.dimensions();
+	if(imageSize.x <= 0 || imageSize.y <= 0)
+		return;
+
+	const double scale = std::max(double(pos.w) / imageSize.x, double(pos.h) / imageSize.y);
+	const Point scaledSize(static_cast<int>(std::ceil(imageSize.x * scale)), static_cast<int>(std::ceil(imageSize.y * scale)));
+	backimg->scaleTo(scaledSize);
+	backimg->moveTo(Point(pos.x + (pos.w - scaledSize.x) / 2, pos.y + (pos.h - scaledSize.y) / 2));
+}
+
+void CLoadingScreen::buildInkProgress(const JsonNode & config)
+{
+	if(!config.isStruct() || !config["fill"].isString())
+		return;
+
+	OBJECT_CONSTRUCTION;
+
+	// {"y": 中线（负数从底边算）, "x": 相对水平居中的偏移, "track": 淡墨槽, "fill": 浓墨笔, "tip": 笔尖光,
+	//  "start"/"end": 进度 0 与满时墨笔露到图内哪个 x, "smoothing": 平滑时间常数（毫秒）,
+	//  "tipAnchor": 笔尖光图里对准前沿的列（缺省为图正中）, "trailStart": 笔尖光左端最远拖到墨笔图的哪个 x}
+	progressCenterY = adjustNegativeCoordinate(0, config["y"].Integer()).y;
+	const int offsetX = config["x"].Integer();
+
+	auto centered = [this, offsetX](const std::shared_ptr<CPicture> & picture)
+	{
+		picture->moveTo(Point(pos.x + (pos.w - picture->pos.w) / 2 + offsetX, pos.y + progressCenterY - picture->pos.h / 2));
+	};
+
+	if(config["track"].isString())
+	{
+		progressTrack = std::make_shared<CPicture>(ImagePath::fromJson(config["track"]), Point(0, 0));
+		centered(progressTrack);
+	}
+
+	progressFill = std::make_shared<CPicture>(ImagePath::fromJson(config["fill"]), Point(0, 0));
+	centered(progressFill);
+
+	if(config["tip"].isString())
+		progressTip = std::make_shared<CPicture>(ImagePath::fromJson(config["tip"]), Point(0, 0));
+
+	const int fillWidth = progressFill->pos.w;
+	progressStart = std::clamp<int>(config["start"].isNumber() ? config["start"].Integer() : 0, 0, fillWidth);
+	progressEnd = std::clamp<int>(config["end"].isNumber() ? config["end"].Integer() : fillWidth, progressStart, fillWidth);
+	progressSmoothing = config["smoothing"].isNumber() ? static_cast<float>(config["smoothing"].Float()) : 0.f;
+	if(progressTip)
+		progressTipAnchor = std::clamp<int>(config["tipAnchor"].isNumber() ? config["tipAnchor"].Integer() : progressTip->pos.w / 2, 0, progressTip->pos.w);
+	progressTrailStart = std::clamp<int>(config["trailStart"].Integer(), 0, fillWidth);
+}
+
+void CLoadingScreen::buildTexts(const JsonNode & config)
+{
+	OBJECT_CONSTRUCTION;
+
+	// 状态字与提示都水平居中，"y" 是文字中线（负数从底边算）
+	auto makeLabel = [this](const JsonNode & node, EFonts defaultFont, const std::string & text)
+	{
+		const Point center(pos.w / 2 + static_cast<int>(node["x"].Integer()), adjustNegativeCoordinate(0, node["y"].Integer()).y);
+		return std::make_shared<CLabel>(center.x, center.y, WidgetLayout::font(node["font"], defaultFont), ETextAlignment::CENTER,
+			WidgetLayout::color(node["color"], Colors::WHITE), text);
+	};
+
+	const auto & status = config["status"];
+	if(status.isStruct())
+	{
+		statusText = status["text"].String();
+		statusPercent = status["percent"].Bool();
+		// 状态字与百分比之间的分隔（隶书字库没有小号间隔点，“·”会画成大圆点，模组可换成“……”之类）
+		statusSeparator = status["separator"].isString() ? status["separator"].String() : " · ";
+		statusLabel = makeLabel(status, FONT_BIG, statusText);
+	}
+
+	const auto & hint = config["hint"];
+	if(hint.isStruct() && !hint["texts"].Vector().empty())
+	{
+		const std::string & text = RandomGeneratorUtil::nextItem(hint["texts"].Vector(), CRandomGenerator::getDefault())->String();
+		hintLabel = makeLabel(hint, FONT_SMALL, hint["prefix"].String() + text);
+	}
+
+	updateInkProgress();
+}
+
+bool CLoadingScreen::updateInkProgress()
+{
+	bool changed = false;
+
+	const int percent = static_cast<int>(std::round(shownProgress * 100.f));
+	if(statusLabel && statusPercent && percent != shownPercent)
+	{
+		shownPercent = percent;
+		statusLabel->setText(statusText + statusSeparator + std::to_string(percent) + "%");
+		changed = true;
+	}
+
+	if(!progressFill)
+		return changed;
+
+	// 至少露一个像素：起笔处总有一点墨
+	const int width = std::max(1, progressStart + static_cast<int>(std::round((progressEnd - progressStart) * shownProgress)));
+	if(width == shownFillWidth)
+		return changed;
+
+	shownFillWidth = width;
+	progressFill->srcRect = Rect(0, 0, width, progressFill->pos.h);
+	if(progressTip)
+	{
+		// 笔尖光的 tipAnchor 列对准墨笔前沿；拖在后面的青色余光不越过起笔处（进度刚开始时余光比露出的墨长）
+		const int left = progressFill->pos.x + width - progressTipAnchor;
+		const int cut = std::clamp(progressFill->pos.x + progressTrailStart - left, 0, progressTip->pos.w - 1);
+		progressTip->srcRect = Rect(cut, 0, progressTip->pos.w - cut, progressTip->pos.h);
+		progressTip->moveTo(Point(left + cut, pos.y + progressCenterY - progressTip->pos.h / 2));
+	}
+	return true;
+}
+
 void CLoadingScreen::tick(uint32_t msPassed)
 {
 	if(!progressBlocks.empty())
 	{
 		int status = float(get()) / 255.f * progressBlocks.size();
-		
+
 		for(int i = 0; i < status; ++i)
 		{
 			progressBlocks.at(i)->activate();
 			progressBlocks.at(i)->visible = true;
 		}
+	}
+
+	if(progressFill || statusPercent)
+	{
+		const float target = float(get()) / 255.f;
+		if(progressSmoothing <= 0.f || target < shownProgress)
+			shownProgress = target;
+		else if(msPassed > 0)
+		{
+			shownProgress += (target - shownProgress) * (1.f - std::exp(-float(msPassed) / progressSmoothing));
+			if(target - shownProgress < 0.002f)
+				shownProgress = target;
+		}
+
+		if(updateInkProgress())
+			redraw();
 	}
 }
 
