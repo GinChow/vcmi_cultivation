@@ -2242,6 +2242,10 @@ SDL_GPUTexture * gpuTextureOf(SDL_Texture * texture)
 
 MapLayerCompositor::~MapLayerCompositor()
 {
+	// 后台还在解的材质图集等它解完再丢，不留悬空的线程
+	if(materialsDecoding.valid())
+		SDL_DestroySurface(materialsDecoding.get());
+
 	// 渲染器应已先调用 release()；到这里还有资源说明渲染器已不在，只能放弃这些指针
 	if(shader || sampler || noise || state || shadowShader)
 		logGlobal->warn("Map layer compositor destroyed without release()");
@@ -3055,6 +3059,50 @@ void MapLayerCompositor::setTerrainMaterials(const std::vector<uint8_t> & png)
 {
 	materialsPng = png;
 	materialsDirty = true;
+	startMaterialsDecoding();
+}
+
+namespace
+{
+/// PNG 解成 RGBA32 表面；只用纯 CPU 的 SDL 调用，可以在后台线程上跑
+SDL_Surface * decodeMaterialsPng(const std::vector<uint8_t> & png)
+{
+	if(png.empty())
+		return nullptr;
+
+	SDL_Surface * decoded = nullptr;
+	SDL_Surface * raw = IMG_Load_IO(SDL_IOFromConstMem(png.data(), png.size()), true);
+	if(raw)
+	{
+		decoded = SDL_ConvertSurface(raw, SDL_PIXELFORMAT_RGBA32);
+		SDL_DestroySurface(raw);
+	}
+	if(!decoded)
+		logGlobal->error("Failed to decode the adventure map terrain materials: %s", SDL_GetError());
+	return decoded;
+}
+}
+
+void MapLayerCompositor::startMaterialsDecoding()
+{
+	if(materialsDecoding.valid())
+		SDL_DestroySurface(materialsDecoding.get());
+
+	if(materialsPng.empty())
+		return;
+
+	// 后台线程拿自己的一份字节，主线程之后改 materialsPng 也不影响它
+	materialsDecoding = std::async(std::launch::async, [png = materialsPng]()
+	{
+		return decodeMaterialsPng(png);
+	});
+}
+
+SDL_Surface * MapLayerCompositor::takeDecodedMaterials()
+{
+	if(materialsDecoding.valid())
+		return materialsDecoding.get();
+	return decodeMaterialsPng(materialsPng);
 }
 
 bool MapLayerCompositor::ensureMaterialAtlas(SDL_Renderer * renderer)
@@ -3069,18 +3117,7 @@ bool MapLayerCompositor::ensureMaterialAtlas(SDL_Renderer * renderer)
 	materialsDirty = false;
 	inputsForgotten = true; // 新纹理可能分到旧纹理的地址
 
-	SDL_Surface * decoded = nullptr;
-	if(!materialsPng.empty())
-	{
-		SDL_Surface * raw = IMG_Load_IO(SDL_IOFromConstMem(materialsPng.data(), materialsPng.size()), true);
-		if(raw)
-		{
-			decoded = SDL_ConvertSurface(raw, SDL_PIXELFORMAT_RGBA32);
-			SDL_DestroySurface(raw);
-		}
-		if(!decoded)
-			logGlobal->error("Failed to decode the adventure map terrain materials: %s", SDL_GetError());
-	}
+	SDL_Surface * decoded = takeDecodedMaterials();
 
 	// 图集必须是 4 列 × 8~11 行的正方形格子（第 9、10 行是特殊地面的材质，第 11 行是海面，都可以没有）
 	const int atlasRows = decoded && decoded->w >= materialsPerSet ? decoded->h / (decoded->w / materialsPerSet) : 0;

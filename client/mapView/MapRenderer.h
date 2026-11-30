@@ -227,9 +227,18 @@ class MapRendererObjects
 	/// 英雄专用旗帜（<地图动画名>_FLAG<玩家序号>）是否存在，按完整路径记下，免得每帧查资源
 	std::map<std::string, bool> heroFlagOverrides;
 
-	/// 已整套预载过的英雄本体、旗帜动画（preloadHeroAnimations）
+	/// 已排进预载的英雄本体、旗帜动画（preloadHeroAnimations），与还没读的帧
 	std::set<const CAnimation *> preloadedHeroAnimations;
+	struct PendingHeroFrame
+	{
+		std::shared_ptr<CAnimation> animation;
+		size_t group;
+		size_t frame;
+	};
+	std::deque<PendingHeroFrame> heroPreloadQueue;
 	void preloadHeroAnimations(const CGObjectInstance * hero);
+	/// 每次更新时限时读一些排着的英雄帧
+	void continueHeroPreload();
 
 	/// 各物件动画的雾、云参数，按动画名记下
 	std::map<std::string, MapAtmosphere> atmosphereConfigs;

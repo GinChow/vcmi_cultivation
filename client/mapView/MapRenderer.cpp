@@ -1141,21 +1141,37 @@ void MapRendererObjects::prepareFrame()
 	checksumInfoCache.clear();
 	renderImageCache.clear();
 	effectKindCache.clear();
+	continueHeroPreload();
 }
 
 void MapRendererObjects::preloadHeroAnimations(const CGObjectInstance * hero)
 {
-	// 英雄的站立、行走（含引擎镜像出的西边三个方向）和旗帜动画，第一次画这个英雄时整套读进来（2026-11-22）。
+	// 英雄的站立、行走（含引擎镜像出的西边三个方向）和旗帜动画，第一次画这个英雄时整套排进预载（2026-11-22）。
 	// 动画帧原本用到才读：一个方向第一次迈步时要现场读 PNG、放大、生成投影，修仙步行英雄每方向 16 帧、
 	// 外加同样帧数的背旗，用户实机走路时帧率比原版骑马英雄多掉约 20%（走过一次的方向就不掉）。
-	// 按动画文件记下已预载的，原版 AH*、AF* 也一样处理（它们帧少，读一次的开销可以忽略）
+	// 按动画文件记下已预载的，原版 AH*、AF* 也一样处理（它们帧少，读一次的开销可以忽略）。
+	// 2026-11-30 起不在这一帧里读完：进图第一帧要给每位英雄读几百张图，载入画面因此多停约 0.3 秒；
+	// 这一帧画到的帧照旧用到就读，其余的由之后每次更新限时读一些（continueHeroPreload），玩家点下第一步前早已读完
 	for(const auto & animation : {getBodyAnimation(hero), getFlagAnimation(hero)})
 	{
 		if(!animation || !preloadedHeroAnimations.insert(animation.get()).second)
 			continue;
 		for(size_t group = 0; group <= 15; ++group)
 			for(size_t frame = 0; frame < animation->size(group); ++frame)
-				animation->getImage(frame, group, false);
+				heroPreloadQueue.push_back({animation, group, frame});
+	}
+}
+
+void MapRendererObjects::continueHeroPreload()
+{
+	// 每次更新最多花这么久读排着的帧：读一帧（含生成投影）约半毫秒，几百帧一两秒内读完，帧率只在这一两秒里略降
+	constexpr auto budget = std::chrono::milliseconds(4);
+	const auto start = std::chrono::steady_clock::now();
+	while(!heroPreloadQueue.empty() && std::chrono::steady_clock::now() - start < budget)
+	{
+		const PendingHeroFrame pending = heroPreloadQueue.front();
+		heroPreloadQueue.pop_front();
+		pending.animation->getImage(pending.frame, pending.group, false);
 	}
 }
 

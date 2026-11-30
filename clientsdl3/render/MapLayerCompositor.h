@@ -14,6 +14,7 @@
 
 struct SDL_Renderer;
 struct SDL_Texture;
+struct SDL_Surface;
 struct SDL_GPUShader;
 struct SDL_GPUSampler;
 struct SDL_GPURenderState;
@@ -169,8 +170,11 @@ private:
 	/// state 创建时绑定的纹理（七张缓存、两级遮罩小图、离岸距离图、光照图、材质图集、地形场）；任一张换了就要重建 state
 	std::array<SDL_Texture *, 13> boundTextures = {};
 
-	/// 地表材质图集：PNG 内容由地图缓存给，渲染线程上解码成纹理；同时算出每格的平均颜色（六边形随机铺贴保持方差要用）
+	/// 地表材质图集：PNG 内容由地图缓存给，渲染线程上建成纹理；同时算出每格的平均颜色（六边形随机铺贴保持方差要用）。
+	/// 拿到 PNG 时就在后台线程解码（2026-11-30）：3072×8448 的图要解近 0.4 秒，原来在进图第一次合成时现解，
+	/// 载入画面要多停这么久；现在和第一帧读物件图同时进行，合成时一般已经解好
 	std::vector<uint8_t> materialsPng;
+	std::future<SDL_Surface *> materialsDecoding;
 	bool materialsDirty = false;
 	SDL_Texture * materialAtlas = nullptr;
 	bool materialsLoaded = false; ///< 图集有效（模组提供了、解码成功、尺寸对）
@@ -180,6 +184,10 @@ private:
 
 	/// 解码图集、建纹理；没有图集时建一张 1×1 的占位，materialsLoaded 为假
 	bool ensureMaterialAtlas(SDL_Renderer * renderer);
+	/// 把 materialsPng 交给后台线程解码成 RGBA32；之前没取走的解码结果先丢掉
+	void startMaterialsDecoding();
+	/// 取后台解码的结果（还没解完就等它），没有在解的就当场解；失败返回 nullptr
+	SDL_Surface * takeDecodedMaterials();
 
 	/// 这一帧的太阳：在 prepare() 里按设置和时间算好，合成时用
 	struct Sun
