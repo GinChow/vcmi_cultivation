@@ -35,6 +35,8 @@ class CLabel;
 class CSlider;
 
 /// text + comp. + ok button
+struct InfoWindowStyle;
+
 class CInfoWindow : public WindowBase
 {
 public:
@@ -47,6 +49,8 @@ public:
 	std::vector<std::shared_ptr<CButton>> buttons;
 
 	uint32_t closeTimeLeft = 0; // ms, 0 keeps the window open until a button is pressed
+	/// 构造时按 CMessage::dialogStyle 取定的外观（城镇里是青绿金碧，别处是宣纸卷轴），底纹、边框、字色、按钮都按它
+	const InfoWindowStyle * windowStyle = nullptr;
 
 	void close() override;
 	void showAll(Canvas & to) override;
@@ -63,7 +67,7 @@ public:
 	CInfoWindow();
 
 protected:
-	/// 按 CMessage::infoWindowStyle 套用文字色、高亮色、组件文字色（在 drawIWindow 排版之前调用）
+	/// 按 windowStyle 套用文字色、高亮色、组件文字色（在 drawIWindow 排版之前调用）
 	void applyStyle();
 
 public:

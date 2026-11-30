@@ -12,6 +12,7 @@
 #include "CMessage.h"
 
 #include "../GameEngine.h"
+#include "../gui/WindowHandler.h"
 #include "render/CAnimation.h"
 #include "render/Canvas.h"
 #include "render/Graphics.h"
@@ -24,6 +25,7 @@
 #include "../widgets/Slider.h"
 #include "../widgets/TextControls.h"
 #include "InfoWindows.h"
+#include "CCastleInterface.h"
 
 #include "../../lib/texts/TextOperations.h"
 #include "../../lib/filesystem/Filesystem.h"
@@ -39,8 +41,9 @@ constexpr int INTERVAL_BETWEEN_TEXT_AND_BUTTONS = 24;
 
 static std::array<std::shared_ptr<CAnimation>, PlayerColor::PLAYER_LIMIT_I> dialogBorders;
 static std::array<std::vector<std::shared_ptr<IImage>>, PlayerColor::PLAYER_LIMIT_I> piecesOfBox;
-/// 模组弹窗边框 8 块（不分玩家色）；只在外观 custom 时加载
-static std::vector<std::shared_ptr<IImage>> infoWindowPieces;
+/// 信息弹窗外观：默认（大地图）与城镇各一份，第一次用到时读；dispose 时释放（边框图要在渲染器关掉前放掉）
+static std::optional<InfoWindowStyle> defaultStyleCache;
+static std::optional<InfoWindowStyle> townStyleCache;
 
 namespace
 {
@@ -56,10 +59,10 @@ ColorRGBA readStyleColor(const JsonNode & node, const ColorRGBA & fallback)
 	return fallback;
 }
 
-InfoWindowStyle loadInfoWindowStyle()
+InfoWindowStyle loadInfoWindowStyle(const std::string & file)
 {
 	InfoWindowStyle style;
-	const JsonPath path = JsonPath::builtin("config/widgets/infoWindow.json");
+	const JsonPath path = JsonPath::builtin(file);
 	if(!CResourceHandler::get()->existsResource(path))
 		return style;
 
@@ -84,11 +87,11 @@ InfoWindowStyle loadInfoWindowStyle()
 
 	auto border = ENGINE->renderHandler().loadAnimation(AnimationPath::fromJson(config["border"]), EImageBlitMode::COLORKEY);
 	for(int j = 0; j < border->size(0); j++)
-		infoWindowPieces.push_back(border->getImage(j, 0));
-	if(infoWindowPieces.size() < 8)
+		style.pieces.push_back(border->getImage(j, 0));
+	if(style.pieces.size() < 8)
 	{
-		logGlobal->error("config/widgets/infoWindow.json: border needs 8 frames, got %d", infoWindowPieces.size());
-		infoWindowPieces.clear();
+		logGlobal->error("%s: border needs 8 frames, got %d", file, style.pieces.size());
+		style.pieces.clear();
 	}
 	return style;
 }
@@ -102,8 +105,23 @@ AnimationPath InfoWindowStyle::replaceButton(const AnimationPath & original) con
 
 const InfoWindowStyle & CMessage::infoWindowStyle()
 {
-	static const InfoWindowStyle style = loadInfoWindowStyle();
-	return style;
+	if(!defaultStyleCache)
+		defaultStyleCache = loadInfoWindowStyle("config/widgets/infoWindow.json");
+	return *defaultStyleCache;
+}
+
+const InfoWindowStyle & CMessage::townInfoWindowStyle()
+{
+	if(!townStyleCache)
+		townStyleCache = loadInfoWindowStyle("config/widgets/townInfoWindow.json");
+	return *townStyleCache;
+}
+
+const InfoWindowStyle & CMessage::dialogStyle()
+{
+	if(townInfoWindowStyle().custom && !ENGINE->windows().findWindows<CCastleInterface>().empty())
+		return townInfoWindowStyle();
+	return infoWindowStyle();
 }
 
 void CMessage::init()
@@ -131,7 +149,8 @@ void CMessage::dispose()
 	// each image is also cached here in its own right, not only inside its animation above
 	for(auto & item : piecesOfBox)
 		item.clear();
-	infoWindowPieces.clear();
+	defaultStyleCache.reset();
+	townStyleCache.reset();
 }
 
 /// State of line breaking after some symbols of the text were consumed
@@ -468,10 +487,14 @@ void drawBoxPieces(const std::vector<std::shared_ptr<IImage>> & box, Canvas & to
 
 void CMessage::drawInfoWindowBorder(PlayerColor playerColor, Canvas & to, int x, int y, int w, int h)
 {
-	const auto & style = infoWindowStyle();
-	if(style.custom && !infoWindowPieces.empty())
+	drawInfoWindowBorder(infoWindowStyle(), playerColor, to, x, y, w, h);
+}
+
+void CMessage::drawInfoWindowBorder(const InfoWindowStyle & style, PlayerColor playerColor, Canvas & to, int x, int y, int w, int h)
+{
+	if(style.custom && !style.pieces.empty())
 	{
-		drawBoxPieces(infoWindowPieces, to, w + style.marginLeft + style.marginRight, h + style.marginTop + style.marginBottom,
+		drawBoxPieces(style.pieces, to, w + style.marginLeft + style.marginRight, h + style.marginTop + style.marginBottom,
 			x - style.marginLeft, y - style.marginTop, style.borderOverlap);
 		return;
 	}

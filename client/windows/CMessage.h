@@ -15,6 +15,7 @@
 #include "../../lib/filesystem/ResourcePath.h"
 
 struct SDL_Surface;
+class IImage;
 class CInfoWindow;
 class CComponent;
 class Canvas;
@@ -22,6 +23,7 @@ class Canvas;
 /// 通用信息弹窗（CInfoWindow、CSelWindow、右键说明文字）的外观。
 /// 模组提供 config/widgets/infoWindow.json 时启用（custom = true），否则各项保持原版：
 /// 棕色底纹 DIBOXBCK、玩家色边框 DIALGBOX、白字黄色高亮、原版按钮。
+/// 城镇界面开着时另读 config/widgets/townInfoWindow.json（同样的格式，宗门里的弹窗用青绿金碧，大地图上仍是宣纸卷轴）。
 struct InfoWindowStyle
 {
 	bool custom = false;
@@ -40,6 +42,8 @@ struct InfoWindowStyle
 	ColorRGBA highlightColor = Colors::YELLOW;
 	/// 按钮动画替换表：原版名（大写、不带扩展名）→ 模组动画
 	std::map<std::string, AnimationPath> buttons;
+	/// 边框 8 块（custom 且布局给了 border 才有）
+	std::vector<std::shared_ptr<IImage>> pieces;
 
 	AnimationPath replaceButton(const AnimationPath & original) const;
 };
@@ -54,10 +58,16 @@ public:
 	/// Draw border on exiting surface
 	static void drawBorder(PlayerColor playerColor, Canvas & to, int w, int h, int x, int y);
 
-	/// 信息弹窗外观（第一次用到时读布局 JSON，此后不变）
+	/// 信息弹窗外观（第一次用到时读布局 JSON，此后不变）：大地图等处的默认外观
 	static const InfoWindowStyle & infoWindowStyle();
+	/// 城镇里的信息弹窗外观（townInfoWindow.json；模组没给时 custom = false）
+	static const InfoWindowStyle & townInfoWindowStyle();
+	/// 新开弹窗该用的外观：有城镇界面开着且模组给了城镇外观时用城镇外观，否则用默认外观。
+	/// 弹窗在构造时取一次并一直用它（关城镇界面前弹窗总是先关）
+	static const InfoWindowStyle & dialogStyle();
 	/// 画信息弹窗边框：x、y、w、h 是内容区（窗口 pos），边框按外观里的边距画在外面
 	static void drawInfoWindowBorder(PlayerColor playerColor, Canvas & to, int x, int y, int w, int h);
+	static void drawInfoWindowBorder(const InfoWindowStyle & style, PlayerColor playerColor, Canvas & to, int x, int y, int w, int h);
 
 	static void drawIWindow(CInfoWindow * ret, std::string text, PlayerColor player);
 

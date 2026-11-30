@@ -26,7 +26,7 @@
 #include "../widgets/WidgetLayout.h"
 #include "../../lib/json/JsonNode.h"
 
-/// 快速招募的布局（townWindows.json 的 "quickRecruit"）："scroll": true 时用信息弹窗的卷轴边框和底纹（infoWindow.json），
+/// 快速招募的布局（townWindows.json 的 "quickRecruit"）："scroll": true 时用信息弹窗的边框和底纹（城镇里是 townInfoWindow.json），
 /// 不画原版玩家色金边；"buy"、"cancel"、"max" 换按钮图；"colors" 换卡片上的字色；"costTextColor" 价格字色；"sliderSkin" 卡片滑条
 const JsonNode & quickRecruitLayout()
 {
@@ -35,7 +35,7 @@ const JsonNode & quickRecruitLayout()
 
 static bool useScrollStyle()
 {
-	return quickRecruitLayout()["scroll"].Bool() && CMessage::infoWindowStyle().custom;
+	return quickRecruitLayout()["scroll"].Bool() && CMessage::dialogStyle().custom;
 }
 
 
@@ -98,7 +98,7 @@ void QuickRecruitmentWindow::initWindow(Rect startupPosition)
 		pos.w += 108 * (creaturesAmount - 3);
 		pos.x -= 55 * (creaturesAmount - 3);
 	}
-	backgroundTexture = std::make_shared<CFilledTexture>(useScrollStyle() ? CMessage::infoWindowStyle().background : ImagePath::builtin("DIBOXBCK.pcx"), Rect(0, 0, pos.w, pos.h));
+	backgroundTexture = std::make_shared<CFilledTexture>(useScrollStyle() ? CMessage::dialogStyle().background : ImagePath::builtin("DIBOXBCK.pcx"), Rect(0, 0, pos.w, pos.h));
 	costBackground = std::make_shared<CPicture>(ImagePath::builtin("QuickRecruitmentWindow/costBackground.png"), pos.w/2-113, 335);
 }
 
@@ -207,5 +207,5 @@ void QuickRecruitmentWindow::showAll(Canvas & to)
 {
 	CWindowObject::showAll(to);
 	if(useScrollStyle())
-		CMessage::drawInfoWindowBorder(GAME->interface()->playerID, to, pos.x, pos.y, pos.w, pos.h);
+		CMessage::drawInfoWindowBorder(CMessage::dialogStyle(), GAME->interface()->playerID, to, pos.x, pos.y, pos.w, pos.h);
 }

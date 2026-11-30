@@ -1028,9 +1028,11 @@ void CTavernWindow::HeroPortrait::hover(bool on)
 }
 
 CShipyardWindow::CShipyardWindow(const TResources & cost, int state, BoatId boatType, const std::function<void()> & onBuy)
-	: CWindowObject(PLAYER_COLORED, ImagePath::builtin("TPSHIP"))
+	: CWindowObject(WidgetLayout::windowOptions(townLayout("shipyard"), PLAYER_COLORED), ImagePath::builtin("TPSHIP"))
 {
 	OBJECT_CONSTRUCTION;
+	// 布局 townWindows.json 的 "shipyard"：字色（colors 换白字、titleColor 标题、statusColor 状态栏）、按钮图（buy、cancel）
+	const JsonNode & layout = townLayout("shipyard");
 
 	bgWater = std::make_shared<CPicture>(ImagePath::builtin("TPSHIPBK"), 100, 69);
 
@@ -1054,8 +1056,8 @@ CShipyardWindow::CShipyardWindow(const TResources & cost, int state, BoatId boat
 	std::string goldValue = std::to_string(cost[EGameResID::GOLD]);
 	std::string woodValue = std::to_string(cost[EGameResID::WOOD]);
 
-	goldCost = std::make_shared<CLabel>(118, 294, FONT_SMALL, ETextAlignment::CENTER, Colors::WHITE, goldValue);
-	woodCost = std::make_shared<CLabel>(212, 294, FONT_SMALL, ETextAlignment::CENTER, Colors::WHITE, woodValue);
+	goldCost = std::make_shared<CLabel>(118, 294, FONT_SMALL, ETextAlignment::CENTER, townColor("shipyard", Colors::WHITE), goldValue);
+	woodCost = std::make_shared<CLabel>(212, 294, FONT_SMALL, ETextAlignment::CENTER, townColor("shipyard", Colors::WHITE), woodValue);
 
 	goldPic = std::make_shared<CAnimImage>(AnimationPath::builtin("RESOURCE"), GameResID(EGameResID::GOLD).getNum(), 0, 100, 244);
 	woodPic = std::make_shared<CAnimImage>(AnimationPath::builtin("RESOURCE"), GameResID(EGameResID::WOOD).getNum(), 0, 196, 244);
@@ -1063,6 +1065,8 @@ CShipyardWindow::CShipyardWindow(const TResources & cost, int state, BoatId boat
 	quit = std::make_shared<CButton>(Point(224, 312), AnimationPath::builtin("ICANCEL"), CButton::tooltip(LIBRARY->generaltexth->allTexts[599]), std::bind(&CShipyardWindow::close, this), EShortcut::GLOBAL_CANCEL);
 	build = std::make_shared<CButton>(Point(42, 312), AnimationPath::builtin("IBUY30"), CButton::tooltip(LIBRARY->generaltexth->allTexts[598]), std::bind(&CShipyardWindow::close, this), EShortcut::GLOBAL_ACCEPT);
 	build->addCallback(onBuy);
+	WidgetLayout::applyButton(build, layout["buy"]);
+	WidgetLayout::applyButton(quit, layout["cancel"]);
 
 	for(auto & i : LIBRARY->resourceTypeHandler->getAllObjects())
 	{
@@ -1075,8 +1079,9 @@ CShipyardWindow::CShipyardWindow(const TResources & cost, int state, BoatId boat
 
 	statusbar = CGStatusBar::create(std::make_shared<CPicture>(background->getSurface(), Rect(8, pos.h - 26, pos.w - 16, 19), 8, pos.h - 26));
 
-	title = std::make_shared<CLabel>(164, 27,  FONT_BIG, ETextAlignment::CENTER, Colors::YELLOW, LIBRARY->generaltexth->translate("core.jktext.13"));
-	costLabel = std::make_shared<CLabel>(164, 220, FONT_MEDIUM, ETextAlignment::CENTER, Colors::WHITE, LIBRARY->generaltexth->translate("core.jktext.14"));
+	statusbar->setTextColor(WidgetLayout::color(layout["statusColor"], Colors::WHITE));
+	title = std::make_shared<CLabel>(164, 27,  FONT_BIG, ETextAlignment::CENTER, WidgetLayout::color(layout["titleColor"], Colors::YELLOW), LIBRARY->generaltexth->translate("core.jktext.13"));
+	costLabel = std::make_shared<CLabel>(164, 220, FONT_MEDIUM, ETextAlignment::CENTER, townColor("shipyard", Colors::WHITE), LIBRARY->generaltexth->translate("core.jktext.14"));
 }
 
 void CTransformerWindow::CItem::move()

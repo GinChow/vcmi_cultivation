@@ -43,7 +43,8 @@ CSelWindow::CSelWindow( const std::string & Text, PlayerColor player, int charpe
 {
 	OBJECT_CONSTRUCTION;
 
-	const auto & style = CMessage::infoWindowStyle();
+	windowStyle = &CMessage::dialogStyle();
+	const auto & style = *windowStyle;
 	backgroundTexture = std::make_shared<CFilledTexture>(style.background, pos);
 
 	ID = questionID;
@@ -101,7 +102,8 @@ CInfoWindow::CInfoWindow(const std::string & Text, PlayerColor player, const TCo
 {
 	OBJECT_CONSTRUCTION;
 
-	const auto & style = CMessage::infoWindowStyle();
+	windowStyle = &CMessage::dialogStyle();
+	const auto & style = *windowStyle;
 	backgroundTexture = std::make_shared<CFilledTexture>(style.background, pos);
 
 	ID = QuestionID(-1);
@@ -139,7 +141,7 @@ CInfoWindow::CInfoWindow(const std::string & Text, PlayerColor player, const TCo
 
 void CInfoWindow::applyStyle()
 {
-	const auto & style = CMessage::infoWindowStyle();
+	const auto & style = *windowStyle;
 	if(!style.custom)
 		return;
 	text->label->setColor(style.textColor);
@@ -158,7 +160,7 @@ void CInfoWindow::applyStyle()
 
 void CInfoWindow::redraw()
 {
-	if(CMessage::infoWindowStyle().custom)
+	if(windowStyle->custom)
 		ENGINE->windows().totalRedraw();
 	else
 		WindowBase::redraw();
@@ -167,6 +169,7 @@ void CInfoWindow::redraw()
 CInfoWindow::CInfoWindow()
 {
 	ID = QuestionID(-1);
+	windowStyle = &CMessage::dialogStyle();
 }
 
 void CInfoWindow::close()
@@ -196,7 +199,7 @@ void CInfoWindow::tick(uint32_t msPassed)
 void CInfoWindow::showAll(Canvas & to)
 {
 	CIntObject::showAll(to);
-	CMessage::drawInfoWindowBorder(GAME->interface() ? GAME->interface()->playerID : PlayerColor(1), to, pos.x, pos.y, pos.w, pos.h);
+	CMessage::drawInfoWindowBorder(*windowStyle, GAME->interface() ? GAME->interface()->playerID : PlayerColor(1), to, pos.x, pos.y, pos.w, pos.h);
 }
 
 CInfoWindow::~CInfoWindow() = default;
