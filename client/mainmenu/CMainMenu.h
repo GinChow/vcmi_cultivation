@@ -243,6 +243,10 @@ class CLoadingScreen : virtual public CWindowObject, virtual public Load::Progre
 	float shownProgress = 0.f;
 	int shownFillWidth = -1;
 	int shownPercent = -1;
+	/// 服务器建完对局（finish）时墨笔停在哪，剩下一段按固定时长匀速走完
+	float finishStartProgress = -1.f;
+	/// 满格的进度已经画到屏幕上（主线程写，网络线程在 waitUntilShownComplete 里读）
+	std::atomic<bool> completeShown = false;
 
 	std::shared_ptr<CLabel> statusLabel;
 	std::string statusText;
@@ -263,4 +267,10 @@ public:
 	~CLoadingScreen();
 
 	void tick(uint32_t msPassed) override;
+	void showAll(Canvas & to) override;
+
+	/// 网络线程收到开局包、开始搭大地图之前调用（调用前要放开界面锁）：等主线程把满格的进度画出来，最多等 timeout。
+	/// 搭大地图时网络线程一直占着界面锁，画面停在最后画出的那一帧，要让它停在满格，而不是服务器最后一次报的半截进度
+	/// 返回满格是否已经画出来（等超时返回 false）
+	bool waitUntilShownComplete(std::chrono::milliseconds timeout) const;
 };

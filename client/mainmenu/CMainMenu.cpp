@@ -1081,7 +1081,18 @@ void CLoadingScreen::tick(uint32_t msPassed)
 	if(progressFill || statusPercent)
 	{
 		const float target = float(get()) / 255.f;
-		if(progressSmoothing <= 0.f || target < shownProgress)
+		if(finished())
+		{
+			// 服务器建完对局：剩下的一段在 finishCatchUp 毫秒里匀速走完（之后网络线程占着界面锁搭大地图，画面停在满格）
+			constexpr float finishCatchUp = 120.f;
+			if(finishStartProgress < 0.f)
+				finishStartProgress = shownProgress;
+			if(progressSmoothing <= 0.f)
+				shownProgress = 1.f;
+			else
+				shownProgress = std::min(1.f, shownProgress + (1.f - finishStartProgress) * float(msPassed) / finishCatchUp);
+		}
+		else if(progressSmoothing <= 0.f || target < shownProgress)
 			shownProgress = target;
 		else if(msPassed > 0)
 		{
@@ -1093,6 +1104,23 @@ void CLoadingScreen::tick(uint32_t msPassed)
 		if(updateInkProgress())
 			redraw();
 	}
+}
+
+void CLoadingScreen::showAll(Canvas & to)
+{
+	CWindowObject::showAll(to);
+
+	// 原版一格格的进度块没有平滑，完成时画一次就算满格
+	if(finished() && (shownProgress >= 1.f || !(progressFill || statusPercent)))
+		completeShown = true;
+}
+
+bool CLoadingScreen::waitUntilShownComplete(std::chrono::milliseconds timeout) const
+{
+	const auto deadline = std::chrono::steady_clock::now() + timeout;
+	while(!completeShown && std::chrono::steady_clock::now() < deadline)
+		std::this_thread::sleep_for(std::chrono::milliseconds(4));
+	return completeShown;
 }
 
 ImagePath CLoadingScreen::getBackground()

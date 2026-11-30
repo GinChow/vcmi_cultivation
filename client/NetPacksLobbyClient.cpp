@@ -37,6 +37,7 @@
 #include "windows/GUIClasses.h"
 
 #include "../lib/CConfigHandler.h"
+#include "../lib/UnlockGuard.h"
 #include "../lib/campaign/CampaignState.h"
 #include "../lib/serializer/GameConnection.h"
 #include "../lib/texts/CGeneralTextHandler.h"
@@ -174,6 +175,22 @@ void ApplyOnLobbyHandlerNetPackVisitor::visitLobbyPrepareStartGame(LobbyPrepareS
 
 void ApplyOnLobbyHandlerNetPackVisitor::visitLobbyStartGame(LobbyStartGame & pack)
 {
+	// 载入画面先走到满格再搭大地图（2026-11-30）。搭大地图界面、画第一帧要大半秒，这期间网络线程一直占着界面锁，
+	// 画面停在最后画出的那一帧；原来那一帧是服务器最后一次报的半截进度（实测停在 78%），像是卡住了。
+	// 这里先标完成、暂时放开界面锁，让主线程把墨笔推满并画出来（最多等 300 毫秒），再接着往下走
+	if(ENGINE)
+	{
+		if(auto loading = ENGINE->windows().topWindow<CLoadingScreen>())
+		{
+			loading->finish();
+			auto unlockInterface = vstd::makeUnlockGuard(ENGINE->interfaceMutex);
+			const auto waitStart = std::chrono::steady_clock::now();
+			const bool shown = loading->waitUntilShownComplete(std::chrono::milliseconds(300));
+			const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - waitStart).count();
+			logNetwork->debug("Loading screen %s after %d ms, building the adventure map", shown ? "shown complete" : "not shown complete", static_cast<int>(waited));
+		}
+	}
+
 	handler.setState(EClientState::STARTING);
 	if(handler.si->mode != EStartMode::LOAD_GAME)
 	{
