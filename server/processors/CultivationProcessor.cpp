@@ -1,0 +1,778 @@
+/*
+ * CultivationProcessor.cpp, part of VCMI engine
+ *
+ * Authors: listed in file AUTHORS in main folder
+ *
+ * License: GNU General Public License v2.0 or later
+ * Full text of license available in license.txt file, in main folder
+ *
+ */
+#include "StdInc.h"
+#include "CultivationProcessor.h"
+
+#include "../CGameHandler.h"
+#include "../../lib/CCreatureHandler.h"
+#include "../../lib/CPlayerState.h"
+#include "../../lib/GameLibrary.h"
+#include "../../lib/entities/ResourceTypeHandler.h"
+#include "../../lib/texts/MetaString.h"
+#include "../../lib/cultivation/CultivationLogic.h"
+#include "../../lib/gameState/CGameState.h"
+#include "../../lib/mapObjects/CGHeroInstance.h"
+#include "../../lib/mapObjects/CGTownInstance.h"
+#include "../../lib/mapping/CMap.h"
+#include "../../lib/networkPacks/PacksForClient.h"
+#include "../../lib/networkPacks/PacksForServer.h"
+#include "../../lib/networkPacks/StackLocation.h"
+
+#include <vstd/RNG.h>
+
+namespace
+{
+/// 按流派、境界、分支找兵种（分支 0 表示不分支，即炼气）
+CreatureID findCultivator(int school, int realm, int branch)
+{
+	for(const auto & creature : LIBRARY->creh->objects)
+	{
+		if(!creature)
+			continue;
+		auto info = CreatureCultivation::of(creature.get());
+		if(info.isCultivator() && info.school == school && info.realm == realm && (realm < 2 || info.branch == branch))
+			return creature->getId();
+	}
+	return CreatureID::NONE;
+}
+
+std::string realmName(int realm)
+{
+	static const std::vector<std::string> names = {"凡人", "炼气", "筑基", "金丹", "元婴", "化神"};
+	return realm >= 0 && realm < static_cast<int>(names.size()) ? names[realm] : std::to_string(realm);
+}
+
+/// 资源够付几份 unit（unit 里为 0 的资源不限制）
+int affordableCount(const ResourceSet & available, const ResourceSet & unit, int upper)
+{
+	int result = upper;
+	for(GameResID res : LIBRARY->resourceTypeHandler->getAllObjects())
+	{
+		if(unit[res] <= 0)
+			continue;
+		result = std::min<int>(result, available[res] / unit[res]);
+	}
+	return std::max(0, result);
+}
+}
+
+CultivationProcessor::CultivationProcessor(CGameHandler * gameHandler)
+	: gameHandler(gameHandler)
+{
+}
+
+std::shared_ptr<const CultivationRules> CultivationProcessor::rules() const
+{
+	return CultivationRules::get(gameHandler->gameInfo().getSettings());
+}
+
+void CultivationProcessor::onNewTurn(bool firstTurn, bool newWeek)
+{
+	auto r = rules();
+	if(!r->enabled)
+		return;
+
+	initializeGame(firstTurn);
+
+	if(newWeek && !firstTurn)
+		resetMarketQuotas();
+
+	const auto & towns = gameHandler->gameState().getMap().getAllTowns();
+	if(newWeek)
+	{
+		for(const auto & townID : towns)
+			refreshMercenaries(gameHandler->gameInfo().getTown(townID));
+	}
+
+	for(const auto & [color, state] : gameHandler->gameState().players)
+		if(color.isValidPlayer() && state.status == EPlayerStatus::INGAME)
+			advanceResearch(color);
+
+	for(const auto & townID : towns)
+		advanceTown(gameHandler->gameInfo().getTown(townID));
+
+	if(r->aiAutoManage)
+	{
+		for(const auto & [color, state] : gameHandler->gameState().players)
+			if(color.isValidPlayer() && state.status == EPlayerStatus::INGAME && !state.isHuman())
+				autoManage(color);
+	}
+}
+
+void CultivationProcessor::initializeGame(bool firstTurn)
+{
+	auto r = rules();
+	for(const auto & [color, state] : gameHandler->gameState().players)
+	{
+		if(!color.isValidPlayer())
+			continue;
+		if(!state.cultivation.initialized)
+			initializeSect(color);
+		if(firstTurn && r->hasStartingResources)
+		{
+			// 开局资源按设定（灵石 20,000、灵木灵矿各 200、五行稀有各 80、陨铁 0，×10 计量），不分难度
+			SetResources sr;
+			sr.mode = ChangeValueMode::ABSOLUTE;
+			sr.player = color;
+			sr.res = r->startingResources;
+			gameHandler->sendAndApply(sr);
+		}
+	}
+	assignVeins(firstTurn);
+}
+
+void CultivationProcessor::initializeSect(PlayerColor player)
+{
+	auto r = rules();
+	const PlayerState * ps = gameHandler->gameInfo().getPlayerState(player, false);
+	if(!ps)
+		return;
+
+	SectCultivationState sect = ps->cultivation;
+	sect.researched.assign(r->schools.size(), 0);
+
+	// 开局英雄的流派默认已研究炼气（设定 §六）；没有英雄或职业不属于任何流派时按剑修
+	auto heroes = ps->getHeroes();
+	int mainSchool = heroes.empty() ? 0 : CultivationLogic::heroSchool(*r, heroes.front());
+	if(!r->school(mainSchool))
+		mainSchool = 1;
+	if(mainSchool < static_cast<int>(sect.researched.size()))
+		sect.researched[mainSchool] = 1;
+
+	// 开局主城灵脉 = 开局英雄流派的五行；法修英雄自选五行（灰盒先随机）
+	auto & rng = gameHandler->getRandomGenerator();
+	int mainElement = r->schoolElement(mainSchool, -1);
+	if(mainElement < 0)
+	{
+		mainElement = rng.nextInt(0, static_cast<int>(r->elementOrder.size()) - 1);
+		sect.spellElement = mainElement;
+	}
+
+	for(const auto * town : ps->getTowns())
+	{
+		if(!CultivationLogic::isCultivationTown(town))
+			continue;
+		if(town->cultivation.vein < 0)
+		{
+			TownCultivationState state = town->cultivation;
+			state.vein = mainElement;
+			sendTown(town, state);
+		}
+		break; // 只有第一座城算主城
+	}
+
+	sect.initialized = true;
+	logGlobal->info("Cultivation: player %s initialized, main school %d, spell element %d", player.toString(), mainSchool, sect.spellElement);
+	sendSect(player, sect);
+}
+
+void CultivationProcessor::assignVeins(bool firstTurn)
+{
+	auto r = rules();
+	auto & rng = gameHandler->getRandomGenerator();
+	for(const auto & townID : gameHandler->gameState().getMap().getAllTowns())
+	{
+		const CGTownInstance * town = gameHandler->gameInfo().getTown(townID);
+		if(!CultivationLogic::isCultivationTown(town) || town->cultivation.vein >= 0 || r->elementOrder.empty())
+			continue;
+		TownCultivationState state = town->cultivation;
+		state.vein = rng.nextInt(0, static_cast<int>(r->elementOrder.size()) - 1);
+		logGlobal->info("Cultivation: town %d gets vein %d", town->id.getNum(), state.vein);
+		sendTown(town, state);
+	}
+}
+
+void CultivationProcessor::resetMarketQuotas()
+{
+	for(const auto & [color, state] : gameHandler->gameState().players)
+	{
+		if(!color.isValidPlayer() || state.cultivation.marketAcquired.empty())
+			continue;
+		SectCultivationState sect = state.cultivation;
+		sect.marketAcquired.clear();
+		sendSect(color, sect);
+	}
+}
+
+void CultivationProcessor::refreshMercenaries(const CGTownInstance * town)
+{
+	if(!CultivationLogic::isCultivationTown(town))
+		return;
+	auto r = rules();
+	int level = CultivationLogic::guestPeakLevel(town);
+	auto & rng = gameHandler->getRandomGenerator();
+
+	// 散修流派随机，每周期一刷，未招满的不累积（设定 §五「散修」）
+	std::vector<CultivationMercenary> pool;
+	if(level > 0)
+	{
+		for(const auto & merc : r->mercenaries)
+		{
+			if(merc.guestPeakLevel > level || merc.pool <= 0)
+				continue;
+			std::vector<int> schools;
+			for(const auto & s : r->schools)
+				if(s.index > 0)
+					schools.push_back(s.index);
+			if(schools.empty())
+				continue;
+			int school = schools[rng.nextInt(0, static_cast<int>(schools.size()) - 1)];
+			int branch = merc.realm >= 2 ? rng.nextInt(1, 3) : 0;
+			CreatureID creature = findCultivator(school, merc.realm, branch);
+			if(creature == CreatureID::NONE)
+				continue;
+			pool.push_back({creature, merc.pool, merc.price});
+		}
+	}
+
+	TownCultivationState state = town->cultivation;
+	state.mercenaries = pool;
+	sendTown(town, state);
+}
+
+void CultivationProcessor::advanceResearch(PlayerColor player)
+{
+	const PlayerState * ps = gameHandler->gameInfo().getPlayerState(player, false);
+	if(!ps || ps->cultivation.projects.empty())
+		return;
+
+	auto r = rules();
+	SectCultivationState sect = ps->cultivation;
+	std::vector<CultivationResearch> remaining;
+	for(auto project : sect.projects)
+	{
+		project.progress += CultivationLogic::researchDailyProgress(gameHandler->gameInfo(), project);
+		if(project.progress >= 10000)
+		{
+			if(project.school < static_cast<int>(sect.researched.size()))
+				sect.researched[project.school] = std::max(sect.researched[project.school], project.realm);
+			const auto * s = r->school(project.school);
+			logGlobal->info("Cultivation: player %s finished research school %d realm %d", player.toString(), project.school, project.realm);
+			notify(player, MetaString::createFromRawString("藏经阁：" + (s ? s->name : std::string("流派")) + realmName(project.realm) + "研究完成，修炼院可以培养到这一境界了。"));
+		}
+		else
+			remaining.push_back(project);
+	}
+	sect.projects = remaining;
+	sendSect(player, sect);
+}
+
+bool CultivationProcessor::tryStartStage(const CGTownInstance * town, CultivationBatch & batch, ResourceSet & available, int & freeQueues, int & freePeople)
+{
+	bool transfer = batch.kind == CultivationBatch::EKind::TRANSFER;
+	CreatureID next = transfer ? batch.target : CultivationLogic::nextStep(batch.current, batch.target);
+	if(next == CreatureID::NONE)
+		return false;
+	if(freeQueues <= 0 || freePeople < batch.count)
+		return false;
+
+	ResourceSet cost = transfer ? CultivationLogic::transferCost(town, next, batch.count) : CultivationLogic::stageCost(town, next, batch.count);
+	if(!available.canAfford(cost))
+		return false;
+
+	available -= cost;
+	logGlobal->info("Cultivation: town %d stage %s -> %s x%d paid %s", town->id.getNum(), batch.current.toEntity(LIBRARY)->getJsonKey(), next.toEntity(LIBRARY)->getJsonKey(), batch.count, cost.toString());
+	int turns = transfer ? CultivationLogic::transferTurns(town, next) : CultivationLogic::stageTurns(town, next);
+	batch.stagePaid = true;
+	batch.turnsLeft = turns;
+	batch.stageTurns = turns;
+	freeQueues -= 1;
+	freePeople -= batch.count;
+	return true;
+}
+
+void CultivationProcessor::advanceTown(const CGTownInstance * town)
+{
+	if(!CultivationLogic::isCultivationTown(town))
+		return;
+	if(town->cultivation.batches.empty() && town->cultivation.finished.empty())
+		return;
+
+	PlayerColor owner = town->getOwner();
+	TownCultivationState state = town->cultivation;
+	bool changed = false;
+
+	// 1. 进行中的阶段过一回合；到期就升一境
+	for(auto & batch : state.batches)
+	{
+		if(!batch.stagePaid)
+			continue;
+		batch.turnsLeft -= 1;
+		changed = true;
+		if(batch.turnsLeft > 0)
+			continue;
+		batch.current = batch.kind == CultivationBatch::EKind::TRANSFER ? batch.target : CultivationLogic::nextStep(batch.current, batch.target);
+		batch.stagePaid = false;
+		batch.turnsLeft = 0;
+		batch.stageTurns = 0;
+	}
+
+	// 2. 练成的放回城里；放不下就暂存
+	std::vector<CultivationBatch> ongoing;
+	for(auto & batch : state.batches)
+	{
+		if(batch.stagePaid || batch.current != batch.target)
+		{
+			ongoing.push_back(batch);
+			continue;
+		}
+		changed = true;
+		logGlobal->info("Cultivation: town %d batch finished %s x%d", town->id.getNum(), batch.current.toEntity(LIBRARY)->getJsonKey(), batch.count);
+		if(owner.isValidPlayer() && placeInTown(town, batch.current, batch.count))
+		{
+			MetaString text;
+			text.appendTextID(town->getNameTextID());
+			text.appendRawString("修炼院：" + std::to_string(batch.count) + " 名");
+			text.appendNamePlural(batch.current);
+			text.appendRawString("出关。");
+			notify(owner, text);
+		}
+		else
+			state.finished.emplace_back(batch.current, batch.count);
+	}
+	state.batches = ongoing;
+
+	// 3. 暂存的再试一次
+	std::vector<std::pair<CreatureID, int32_t>> stillWaiting;
+	for(const auto & item : state.finished)
+	{
+		if(owner.isValidPlayer() && placeInTown(town, item.first, item.second))
+			changed = true;
+		else
+			stillWaiting.push_back(item);
+	}
+	state.finished = stillWaiting;
+
+	// 4. 未开始（含暂停）的批次按顺序尝试开新阶段：有空队列、在修名额、资源才开
+	if(owner.isValidPlayer())
+	{
+		const PlayerState * ps = gameHandler->gameInfo().getPlayerState(owner, false);
+		ResourceSet available = ps ? ps->resources : ResourceSet();
+		ResourceSet before = available;
+		auto usage = CultivationLogic::trainingUsage(town);
+		int activeQueues = 0;
+		int activePeople = 0;
+		for(const auto & batch : state.batches)
+		{
+			if(batch.stagePaid)
+			{
+				activeQueues += 1;
+				activePeople += batch.count;
+			}
+		}
+		int freeQueues = usage.maxQueues - activeQueues;
+		int freePeople = usage.maxPeople - activePeople;
+		for(auto & batch : state.batches)
+		{
+			if(!batch.stagePaid && tryStartStage(town, batch, available, freeQueues, freePeople))
+				changed = true;
+		}
+		ResourceSet spent = before - available;
+		if(!spent.empty())
+			gameHandler->giveResources(owner, -spent);
+	}
+
+	if(changed)
+		sendTown(town, state);
+}
+
+bool CultivationProcessor::placeInTown(const CGTownInstance * town, const CreatureID & creature, int count)
+{
+	std::vector<const CArmedInstance *> armies = {town->getUpperArmy()};
+	if(town->getVisitingHero())
+		armies.push_back(town->getVisitingHero());
+	for(const auto * army : armies)
+	{
+		if(!army)
+			continue;
+		SlotID slot = army->getSlotFor(creature);
+		if(slot.validSlot())
+			return gameHandler->addToSlot(StackLocation(army->id, slot), creature.toCreature(), count);
+	}
+	return false;
+}
+
+bool CultivationProcessor::handleAction(const CultivationAction & action)
+{
+	auto r = rules();
+	if(!r->enabled)
+		return gameHandler->complain("修仙规则未启用");
+	const CGTownInstance * town = gameHandler->gameInfo().getTown(action.town);
+	if(!CultivationLogic::isCultivationTown(town))
+		return gameHandler->complain("不是修仙宗门的城镇");
+	if(town->getOwner() != action.player)
+		return gameHandler->complain("不是自己的城镇");
+
+	const CArmedInstance * army = nullptr;
+	if(action.army.hasValue())
+	{
+		army = dynamic_cast<const CArmedInstance *>(gameHandler->gameInfo().getObj(action.army, false));
+		bool inTown = army == town || army == town->getVisitingHero() || army == town->getGarrisonHero();
+		if(!army || !inTown || army->getOwner() != action.player)
+			return gameHandler->complain("部队不在这座城里");
+	}
+
+	switch(action.type)
+	{
+		case CultivationAction::EType::TRAIN_START:
+			return army ? startTraining(town, army, action.slot, action.count, action.creature, false) : gameHandler->complain("没有指定部队");
+		case CultivationAction::EType::TRANSFER_START:
+			return army ? startTraining(town, army, action.slot, action.count, action.creature, true) : gameHandler->complain("没有指定部队");
+		case CultivationAction::EType::TRAIN_CANCEL:
+			return cancelTraining(town, action.index);
+		case CultivationAction::EType::TRAIN_COLLECT:
+			return collectFinished(town, action.index);
+		case CultivationAction::EType::RESEARCH_START:
+			return startResearch(town, action.school);
+		case CultivationAction::EType::HIRE_MERCENARY:
+			return hireMercenary(town, army, action.index, action.count);
+	}
+	return gameHandler->complain("未知的修仙请求");
+}
+
+bool CultivationProcessor::startTraining(const CGTownInstance * town, const CArmedInstance * army, SlotID slot, int count, CreatureID target, bool transfer)
+{
+	if(!army->hasStackAtSlot(slot))
+		return gameHandler->complain("该位置没有部队");
+	const auto & stack = army->getStack(slot);
+	if(count <= 0 || count > stack.getCount())
+		return gameHandler->complain("人数不对");
+	if(army->stacksCount() == 1 && count == stack.getCount() && army->needsLastStack())
+		return gameHandler->complain("英雄至少要留一支部队");
+
+	CreatureID from = stack.getId();
+	PlayerColor owner = town->getOwner();
+	const PlayerState * ps = gameHandler->gameInfo().getPlayerState(owner);
+
+	CultivationBatch batch;
+	batch.kind = transfer ? CultivationBatch::EKind::TRANSFER : CultivationBatch::EKind::TRAIN;
+	batch.current = from;
+	batch.target = target;
+	batch.count = count;
+
+	if(transfer)
+	{
+		if(!vstd::contains(CultivationLogic::transferTargets(town, from), target))
+			return gameHandler->complain("不能转修到这个流派");
+	}
+	else
+	{
+		auto check = CultivationLogic::canStartTraining(town, from, target, count, ps->resources);
+		if(check != CultivationLogic::ETrainingCheck::OK)
+			return gameHandler->complain("不能开始培养，原因代码 " + std::to_string(static_cast<int>(check)));
+	}
+
+	auto usage = CultivationLogic::trainingUsage(town);
+	int freeQueues = usage.maxQueues - usage.queues;
+	int freePeople = usage.maxPeople - usage.people;
+	ResourceSet available = ps->resources;
+	if(!tryStartStage(town, batch, available, freeQueues, freePeople))
+		return gameHandler->complain("修炼院没有空队列、在修名额不足，或资源不够");
+
+	StackLocation location(army->id, slot);
+	if(count == stack.getCount())
+		gameHandler->eraseStack(location, true);
+	else
+		gameHandler->changeStackCount(location, -count, ChangeValueMode::RELATIVE);
+
+	gameHandler->giveResources(owner, available - ps->resources);
+
+	TownCultivationState state = town->cultivation;
+	state.batches.push_back(batch);
+	sendTown(town, state);
+	return true;
+}
+
+bool CultivationProcessor::cancelTraining(const CGTownInstance * town, int index)
+{
+	TownCultivationState state = town->cultivation;
+	if(index < 0 || index >= static_cast<int>(state.batches.size()))
+		return gameHandler->complain("没有这个批次");
+
+	CultivationBatch batch = state.batches[index];
+	state.batches.erase(state.batches.begin() + index);
+
+	if(batch.stagePaid && rules()->refundOnCancel)
+	{
+		bool transfer = batch.kind == CultivationBatch::EKind::TRANSFER;
+		CreatureID next = transfer ? batch.target : CultivationLogic::nextStep(batch.current, batch.target);
+		ResourceSet refund = transfer ? CultivationLogic::transferCost(town, next, batch.count) : CultivationLogic::stageCost(town, next, batch.count);
+		gameHandler->giveResources(town->getOwner(), refund);
+	}
+
+	// 已完成的境界不倒退：以当前境界回到城里
+	if(!placeInTown(town, batch.current, batch.count))
+		state.finished.emplace_back(batch.current, batch.count);
+	sendTown(town, state);
+	return true;
+}
+
+bool CultivationProcessor::collectFinished(const CGTownInstance * town, int index)
+{
+	TownCultivationState state = town->cultivation;
+	if(index < 0 || index >= static_cast<int>(state.finished.size()))
+		return gameHandler->complain("没有这项");
+	auto item = state.finished[index];
+	if(!placeInTown(town, item.first, item.second))
+		return gameHandler->complain("城里没有空位");
+	state.finished.erase(state.finished.begin() + index);
+	sendTown(town, state);
+	return true;
+}
+
+bool CultivationProcessor::startResearch(const CGTownInstance * town, int school)
+{
+	auto r = rules();
+	PlayerColor owner = town->getOwner();
+	const PlayerState * ps = gameHandler->gameInfo().getPlayerState(owner);
+	auto check = CultivationLogic::canStartResearch(town, school, ps->resources);
+	if(check != CultivationLogic::EResearchCheck::OK)
+		return gameHandler->complain("不能立项研究，原因代码 " + std::to_string(static_cast<int>(check)));
+
+	SectCultivationState sect = ps->cultivation;
+	if(sect.researched.size() < r->schools.size())
+		sect.researched.resize(r->schools.size(), 0);
+	// 法修在宗门首次研究时选定五行，之后的培养与研究都消耗该资源（设定 §二）；灰盒按立项所在城的灵脉
+	const auto * s = r->school(school);
+	if(s && s->element.empty() && sect.spellElement < 0)
+		sect.spellElement = std::max(0, town->cultivation.vein);
+
+	int realm = sect.researchedRealm(school) + 1;
+	ResourceSet cost = CultivationLogic::researchCost(*r, school, realm, &sect, town);
+	if(!ps->resources.canAfford(cost))
+		return gameHandler->complain("资源不够");
+
+	CultivationResearch project;
+	project.school = school;
+	project.realm = realm;
+	project.town = town->id;
+	project.progress = 0;
+	sect.projects.push_back(project);
+	logGlobal->info("Cultivation: player %s starts research school %d realm %d in town %d, cost %s", owner.toString(), school, realm, town->id.getNum(), cost.toString());
+
+	gameHandler->giveResources(owner, -cost);
+	sendSect(owner, sect);
+	return true;
+}
+
+bool CultivationProcessor::hireMercenary(const CGTownInstance * town, const CArmedInstance * army, int index, int count)
+{
+	TownCultivationState state = town->cultivation;
+	if(index < 0 || index >= static_cast<int>(state.mercenaries.size()))
+		return gameHandler->complain("没有这项散修");
+	auto & merc = state.mercenaries[index];
+	if(count <= 0 || count > merc.count)
+		return gameHandler->complain("人数不对");
+
+	ResourceSet cost;
+	cost[GameResID::GOLD] = merc.price * count;
+	PlayerColor owner = town->getOwner();
+	if(!gameHandler->gameInfo().getPlayerState(owner)->resources.canAfford(cost))
+		return gameHandler->complain("灵石不够");
+
+	bool placed = false;
+	if(army)
+	{
+		SlotID slot = army->getSlotFor(merc.creature);
+		if(slot.validSlot())
+			placed = gameHandler->addToSlot(StackLocation(army->id, slot), merc.creature.toCreature(), count);
+	}
+	if(!placed)
+		placed = placeInTown(town, merc.creature, count);
+	if(!placed)
+		return gameHandler->complain("没有空位放散修");
+
+	gameHandler->giveResources(owner, -cost);
+	merc.count -= count;
+	sendTown(town, state);
+	return true;
+}
+
+int CultivationProcessor::marketRemaining(PlayerColor player, int marketCount, GameResID resource) const
+{
+	auto r = rules();
+	if(!r->enabled)
+		return -1;
+	int cap = CultivationLogic::marketCap(*r, marketCount, resource);
+	if(cap < 0)
+		return -1;
+	const PlayerState * ps = gameHandler->gameInfo().getPlayerState(player, false);
+	int acquired = 0;
+	if(ps)
+	{
+		auto it = ps->cultivation.marketAcquired.find(resource);
+		if(it != ps->cultivation.marketAcquired.end())
+			acquired = it->second;
+	}
+	return std::max(0, cap - acquired);
+}
+
+void CultivationProcessor::recordMarketAcquisition(PlayerColor player, GameResID resource, int amount)
+{
+	const PlayerState * ps = gameHandler->gameInfo().getPlayerState(player, false);
+	if(!ps || amount <= 0)
+		return;
+	SectCultivationState sect = ps->cultivation;
+	sect.marketAcquired[resource] += amount;
+	sendSect(player, sect);
+}
+
+void CultivationProcessor::autoManage(PlayerColor player)
+{
+	// 电脑玩家的最小托管（方案第七节）：Nullkiller2 不懂修炼院和藏经阁，由服务器按简单规则代办
+	auto r = rules();
+	const PlayerState * ps = gameHandler->gameInfo().getPlayerState(player, false);
+	if(!ps)
+		return;
+
+	// 研究：先研究本宗英雄的流派，其次已经起步的流派
+	std::vector<int> priorities;
+	for(const auto * hero : ps->getHeroes())
+	{
+		int school = CultivationLogic::heroSchool(*r, hero);
+		if(school > 0 && !vstd::contains(priorities, school))
+			priorities.push_back(school);
+	}
+	for(const auto & s : r->schools)
+		if(s.index > 0 && ps->cultivation.researchedRealm(s.index) > 0 && !vstd::contains(priorities, s.index))
+			priorities.push_back(s.index);
+
+	for(const auto * town : ps->getTowns())
+	{
+		if(!CultivationLogic::isCultivationTown(town) || CultivationLogic::libraryLevel(town) <= 0)
+			continue;
+		for(int school : priorities)
+		{
+			const PlayerState * fresh = gameHandler->gameInfo().getPlayerState(player, false);
+			if(CultivationLogic::canStartResearch(town, school, fresh->resources) == CultivationLogic::EResearchCheck::OK)
+			{
+				startResearch(town, school);
+				break;
+			}
+		}
+	}
+
+	int preferredSchool = priorities.empty() ? 1 : priorities.front();
+
+	// 建造：Nullkiller2 不认识修炼院的价值；研究进度领先修炼院等级时，先把修炼院升上去（占当天的建造次数）
+	int researchedMax = 0;
+	for(const auto & s : r->schools)
+		if(s.index > 0)
+			researchedMax = std::max(researchedMax, ps->cultivation.researchedRealm(s.index));
+	for(const auto * town : ps->getTowns())
+	{
+		if(!CultivationLogic::isCultivationTown(town))
+			continue;
+		int level = CultivationLogic::trainingHallLevel(town);
+		if(level >= researchedMax || level >= static_cast<int>(r->trainingHall.size()))
+			continue;
+		BuildingID next = r->trainingHall[level];
+		const PlayerState * fresh = gameHandler->gameInfo().getPlayerState(player, false);
+		if(gameHandler->gameState().canBuildStructure(town, next) == EBuildingState::ALLOWED
+			&& (fresh->resources * 6 / 10).canAfford(town->getBuildingCost(next)))
+		{
+			logGlobal->info("Cultivation: AI %s builds training hall level %d in town %d", player.toString(), level + 1, town->id.getNum());
+			gameHandler->buildStructure(town->id, next);
+		}
+	}
+
+	// 培养：城里境界最低、人数最多的部队练一个阶段；最多花掉当前资源的六成
+	for(const auto * town : ps->getTowns())
+	{
+		if(!CultivationLogic::isCultivationTown(town) || CultivationLogic::trainingHallLevel(town) <= 0)
+			continue;
+		const CArmedInstance * army = town->getUpperArmy();
+		for(int attempt = 0; attempt < 3; ++attempt)
+		{
+			auto usage = CultivationLogic::trainingUsage(town);
+			int freePeople = usage.maxPeople - usage.people;
+			if(usage.queues >= usage.maxQueues || freePeople <= 0)
+				break;
+
+			SlotID bestSlot;
+			CreatureID bestTarget;
+			int bestRealm = 99;
+			int bestCount = 0;
+			for(const auto & [slot, stack] : army->Slots())
+			{
+				CreatureID from = stack->getId();
+				auto info = CreatureCultivation::of(from);
+				if(info.realm < 0 || info.spiritBeast)
+					continue;
+				CreatureID target;
+				std::vector<CreatureID> nextOptions;
+				for(const auto & candidate : CultivationLogic::trainingTargets(town, from))
+					if(CreatureCultivation::of(candidate).realm == info.realm + 1)
+						nextOptions.push_back(candidate);
+				if(nextOptions.empty())
+					continue;
+				// 凡人练本宗主流派；炼气按城与境界轮换分支，免得全宗一条分支
+				for(const auto & option : nextOptions)
+				{
+					auto o = CreatureCultivation::of(option);
+					if(info.realm == 0 && o.school == preferredSchool)
+						target = option;
+					if(info.realm >= 1 && o.branch == 1 + (town->id.getNum() + info.realm) % 3)
+						target = option;
+				}
+				if(target == CreatureID::NONE)
+					target = nextOptions.front();
+				if(info.realm < bestRealm || (info.realm == bestRealm && stack->getCount() > bestCount))
+				{
+					bestSlot = slot;
+					bestTarget = target;
+					bestRealm = info.realm;
+					bestCount = stack->getCount();
+				}
+			}
+			if(!bestSlot.validSlot())
+				break;
+
+			const PlayerState * fresh = gameHandler->gameInfo().getPlayerState(player, false);
+			ResourceSet budget = fresh->resources * 6 / 10;
+			ResourceSet unitCost = CultivationLogic::stageCost(town, bestTarget, 1);
+			int count = std::min(bestCount, freePeople);
+			if(army->stacksCount() == 1 && army->needsLastStack())
+				count = std::min(count, bestCount - 1);
+			count = affordableCount(budget, unitCost, count);
+			if(count <= 0)
+				break;
+			if(!startTraining(town, army, bestSlot, count, bestTarget, false))
+				break;
+		}
+	}
+}
+
+void CultivationProcessor::sendTown(const CGTownInstance * town, const TownCultivationState & state)
+{
+	SetTownCultivation pack;
+	pack.town = town->id;
+	pack.state = state;
+	gameHandler->sendAndApply(pack);
+}
+
+void CultivationProcessor::sendSect(PlayerColor player, const SectCultivationState & state)
+{
+	SetSectCultivation pack;
+	pack.player = player;
+	pack.state = state;
+	gameHandler->sendAndApply(pack);
+}
+
+void CultivationProcessor::notify(PlayerColor player, const MetaString & text)
+{
+	const PlayerState * ps = gameHandler->gameInfo().getPlayerState(player, false);
+	if(!ps || !ps->isHuman())
+		return;
+	InfoWindow iw;
+	iw.player = player;
+	iw.text = text;
+	gameHandler->sendAndApply(iw);
+}

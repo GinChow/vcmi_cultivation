@@ -874,6 +874,12 @@
 			}
 		},
 
+		"cultivation" :
+		{
+			// 修仙宗门玩法规则表，默认不启用；cultivation-core 模组的 mod.json 里给出完整规则（由 tools/core_gen/gen.py 生成）
+			"rules" : { "enabled" : false }
+		},
+
 		"interface" :
 		{
 			// Color transform to make color of brown DIBOX.PCX texture match color of specified player

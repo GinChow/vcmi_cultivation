@@ -149,6 +149,9 @@ set(lib_MAIN_SRCS
 	gameState/GameStatistics.cpp
 	gameState/UpgradeInfo.cpp
 
+	cultivation/CultivationRules.cpp
+	cultivation/CultivationLogic.cpp
+
 	mapObjectConstructors/AObjectTypeHandler.cpp
 	mapObjectConstructors/CObjectClassesHandler.cpp
 	mapObjectConstructors/CommonConstructors.cpp
@@ -785,6 +788,10 @@ set(lib_MAIN_HEADERS
 	spells/adventure/SummonBoatEffect.h
 	spells/adventure/TownPortalEffect.h
 	spells/adventure/ViewWorldEffect.h
+
+	cultivation/CultivationRules.h
+	cultivation/CultivationLogic.h
+	cultivation/CultivationState.h
 
 	combatScripts/CombatEventPayload.h
 	combatScripts/ICombatEventScript.h

@@ -11,6 +11,8 @@
 #include "NewTurnProcessor.h"
 
 #include "HeroPoolProcessor.h"
+#include "CultivationProcessor.h"
+#include "../../lib/cultivation/CultivationLogic.h"
 
 #include "../CGameHandler.h"
 
@@ -335,6 +337,8 @@ SetAvailableCreatures NewTurnProcessor::generateTownGrowth(const CGTownInstance 
 			resultingCreatures = creaturesBefore / 2;
 		else if (weekType == EWeekType::DOUBLE_GROWTH && vstd::contains(t->creatures.at(k).second, creatureWeek))
 			resultingCreatures = (creaturesBefore + creatureGrowth) * 2;
+		else if (CultivationLogic::isCultivationTown(t) && !CultivationLogic::rules(*t->cb)->recruitCarryOver)
+			resultingCreatures = creatureGrowth; // 修仙宗门：弟子院未招满的名额不累积到下一周期
 		else
 			resultingCreatures = creaturesBefore + creatureGrowth;
 
@@ -748,6 +752,9 @@ void NewTurnProcessor::onNewTurn()
 	bool newMonth = calendar.nextDay().getDayOfMonth() == 1;
 
 	gameHandler->sendAndApply(n);
+
+	// 修仙宗门：收入到账之后推进修炼院、藏经阁，每周期刷新坊市额度与散修池
+	gameHandler->cultivation->onNewTurn(firstTurn, newWeek);
 
 	if (newWeek)
 	{

@@ -11,6 +11,7 @@
 
 #include "IMarket.h"
 #include "CGDwelling.h"
+#include "../cultivation/CultivationState.h"
 #include "../entities/faction/CFaction.h" // TODO: remove
 #include "../entities/faction/CTown.h" // TODO: remove
 
@@ -74,6 +75,8 @@ public:
 	int32_t spellResearchAcceptedCounter;
 	std::vector<si32> spellResearchPendingRerollsCounters;
 	bool spellResearchAllowed;
+	/// 修仙宗门玩法的城镇状态（灵脉、修炼院批次、散修池）；只有修仙阵营的城镇会用到
+	TownCultivationState cultivation;
 
 	//////////////////////////////////////////////////////////////////////////
 	template <typename Handler> void serialize(Handler &h)
@@ -109,6 +112,9 @@ public:
 
 		if(h.hasFeature(Handler::Version::SPELL_RESEARCH_IMPROVEMENTS))
 			h & spellResearchPendingRerollsCounters;
+
+		if(h.hasFeature(Handler::Version::CULTIVATION_STATE))
+			h & cultivation;
 
 		if(!h.saving)
 		{

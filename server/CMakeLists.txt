@@ -14,6 +14,7 @@ set(vcmiservercommon_SRCS
 		activities/VisitActivities.cpp
 		activities/ActivityProcessor.cpp
 
+		processors/CultivationProcessor.cpp
 		processors/HeroPoolProcessor.cpp
 		processors/NewTurnProcessor.cpp
 		processors/PlayerMessageProcessor.cpp
@@ -45,6 +46,7 @@ set(vcmiservercommon_HEADERS
 		activities/VisitActivities.h
 		activities/ActivityProcessor.h
 
+		processors/CultivationProcessor.h
 		processors/HeroPoolProcessor.h
 		processors/NewTurnProcessor.h
 		processors/PlayerMessageProcessor.h

@@ -660,6 +660,21 @@ void GameStatePackVisitor::visitSetAvailableCreatures(SetAvailableCreatures & pa
 	dw->creatures = pack.creatures;
 }
 
+void GameStatePackVisitor::visitSetTownCultivation(SetTownCultivation & pack)
+{
+	CGTownInstance * town = gs.getTown(pack.town);
+	assert(town);
+	if(town)
+		town->cultivation = pack.state;
+}
+
+void GameStatePackVisitor::visitSetSectCultivation(SetSectCultivation & pack)
+{
+	PlayerState * ps = gs.getPlayerState(pack.player, false);
+	if(ps)
+		ps->cultivation = pack.state;
+}
+
 void GameStatePackVisitor::visitSetHeroesInTown(SetHeroesInTown & pack)
 {
 	CGTownInstance *t = gs.getTown(pack.tid);

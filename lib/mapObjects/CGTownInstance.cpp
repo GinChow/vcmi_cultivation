@@ -41,6 +41,7 @@
 #include "../networkPacks/PacksForClient.h"
 #include "../networkPacks/PacksForClientBattle.h"
 #include "../serializer/JsonSerializeFormat.h"
+#include "../cultivation/CultivationLogic.h"
 
 #include <vstd/RNG.h>
 
@@ -144,6 +145,28 @@ GrowthInfo CGTownInstance::getGrowthInfo(int level) const
 
 	ret.entries.emplace_back(LIBRARY->generaltexth->allTexts[590], base); // \n\nBasic growth %d"
 
+	if (CultivationLogic::isCultivationTown(this))
+	{
+		// 修仙宗门：弟子院二、三级的加产先算，护山大阵二、三阶按百分比作用于两者之和（设定：2 阶 +50%、3 阶 +100%）
+		int buildingGrowth = 0;
+		TConstBonusListPtr growthBonuses = getBonusesOfType(BonusType::CREATURE_GROWTH, BonusCustomSubtype::creatureLevel(level+1));
+		for(const auto & b : *growthBonuses)
+		{
+			ret.entries.emplace_back(b->val, b->Description(cb));
+			buildingGrowth += b->val;
+		}
+		const auto & fortPercent = CultivationLogic::rules(*cb)->fortGrowthPercent;
+		int fort = static_cast<int>(fortLevel());
+		if(fort > 0 && fort <= static_cast<int>(fortPercent.size()) && fortPercent[fort - 1] > 0)
+		{
+			BuildingID fortBuilding = fort >= 3 ? BuildingID(BuildingID::CASTLE) : (fort == 2 ? BuildingID(BuildingID::CITADEL) : BuildingID(BuildingID::FORT));
+			ret.entries.emplace_back(subID, fortBuilding, (base + buildingGrowth) * fortPercent[fort - 1] / 100);
+		}
+		if(hasBuilt(BuildingID::GRAIL)) // 镇岳气运坛：全部周产再 +50%
+			ret.entries.emplace_back(subID, BuildingID::GRAIL, ret.totalGrowth() / 2);
+		return ret;
+	}
+
 	if (hasBuilt(BuildingID::CASTLE))
 		ret.entries.emplace_back(subID, BuildingID::CASTLE, castleBonus = base);
 	else if (hasBuilt(BuildingID::CITADEL))
@@ -224,9 +247,13 @@ TResources CGTownInstance::dailyIncome() const
 		}
 		if (!hasBuilt(buildingUpgrade)&&(hasBuilt(p.first)))
 		{
+			if (CultivationLogic::isCultivationTown(this) && vstd::contains(CultivationLogic::rules(*cb)->spiritVault, p.first))
+				continue;
 			ret += p.second->produce;
 		}
 	}
+
+	ret += CultivationLogic::spiritVaultIncome(this);
 
 	if (!getOwner().isValidPlayer())
 		return ret;
@@ -286,6 +313,8 @@ int CGTownInstance::spellsAtLevel(int level, bool checkGuild) const
 {
 	if(checkGuild && mageGuildLevel() < level)
 		return 0;
+	if(CultivationLogic::isCultivationTown(this))
+		return 0; // 修仙宗门：法师公会位是藏经阁，用来研究流派，不发法术
 	int ret = 6 - level; //how many spells are available at this level
 
 	if (hasBuilt(BuildingSubID::LIBRARY))
@@ -515,7 +544,26 @@ void CGTownInstance::initializeNeutralTownGarrison(vstd::RNG & rand)
 		if (rand.nextInt(99) >= guard.chance)
 			continue;
 
-		CreatureID guardID = getTown()->creatures[guard.tier].at(0);
+		CreatureID guardID;
+		if (guard.tier < getTown()->creatures.size() && !getTown()->creatures[guard.tier].empty())
+			guardID = getTown()->creatures[guard.tier].at(0);
+		else if (CultivationLogic::isCultivationTown(this))
+		{
+			// 修仙宗门只有凡人一级兵营：中立城守军按境界抽（凡人、炼气、筑基、金丹），流派、分支随机
+			std::vector<CreatureID> candidates;
+			for(const auto & creature : LIBRARY->creh->objects)
+			{
+				if (!creature)
+					continue;
+				auto info = CreatureCultivation::of(creature.get());
+				if (info.isCultivator() && info.realm == static_cast<int>(guard.tier))
+					candidates.push_back(creature->getId());
+			}
+			if (!candidates.empty())
+				guardID = candidates[rand.nextInt(0, static_cast<int>(candidates.size()) - 1)];
+		}
+		if (guardID == CreatureID::NONE)
+			continue;
 		int guardSize = rand.nextInt(guard.min, guard.max);
 
 		putStack(getFreeSlot(), std::make_unique<CStackInstance>(cb, guardID, guardSize));
@@ -932,7 +980,7 @@ std::set<BuildingID> CGTownInstance::getBuildings() const
 TResources CGTownInstance::getBuildingCost(const BuildingID & buildingID) const
 {
 	if (vstd::contains(getTown()->buildings, buildingID))
-		return getTown()->buildings.at(buildingID)->resources;
+		return CultivationLogic::buildingCost(this, buildingID, getTown()->buildings.at(buildingID)->resources);
 	else
 	{
 		logGlobal->error("Town %s at %s has no possible building %d!", getNameTextID(), anchorPos().toString(), buildingID.toEnum());
@@ -1236,6 +1284,14 @@ int GrowthInfo::totalGrowth() const
 
 void CGTownInstance::fillUpgradeInfo(UpgradeInfo & info, const CStackInstance &stack) const
 {
+	if (CultivationLogic::isCultivationTown(this))
+	{
+		// 分支切换：同流派分支在城镇整备时免费切换（流派分支 §一.1），借原版“升级”按钮，费用为 0
+		for(const auto & alternative : CultivationLogic::branchAlternatives(stack.getId()))
+			info.addUpgrade(alternative, stack.getType(), 0);
+		return;
+	}
+
 	for(const CGTownInstance::TCreaturesSet::value_type & dwelling : creatures)
 	{
 		if (vstd::contains(dwelling.second, stack.getId())) //Dwelling with our creature

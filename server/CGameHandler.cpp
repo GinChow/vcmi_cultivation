@@ -17,6 +17,7 @@
 #include "battles/BattleProcessor.h"
 #include "processors/HeroPoolProcessor.h"
 #include "processors/NewTurnProcessor.h"
+#include "processors/CultivationProcessor.h"
 #include "processors/PlayerMessageProcessor.h"
 #include "processors/TurnOrderProcessor.h"
 #include "activities/ActivityProcessor.h"
@@ -486,6 +487,7 @@ CGameHandler::CGameHandler(IGameServer & server)
 	, turnOrder(std::make_unique<TurnOrderProcessor>(this))
 	, turnTimerHandler(std::make_unique<TurnTimerHandler>(*this))
 	, newTurnProcessor(std::make_unique<NewTurnProcessor>(this))
+	, cultivation(std::make_unique<CultivationProcessor>(this))
 	, statistics(std::make_unique<StatisticDataSet>())
 	, spellEnv(std::make_unique<ServerSpellCastEnvironment>(this))
 	, playerMessages(std::make_unique<PlayerMessageProcessor>(this))
@@ -2383,13 +2385,14 @@ bool CGameHandler::buildStructure(ObjectInstanceID tid, BuildingID requestedID, 
 	if(!force)
 	{
 		const PlayerColor ownerBeforePay = t->tempOwner;
-		giveResources(ownerBeforePay, -requestedBuilding->resources);
+		const ResourceSet buildingCost = t->getBuildingCost(requestedBuilding->bid); // 修仙城另含本城灵脉稀有
+		giveResources(ownerBeforePay, -buildingCost);
 
 		// Only record statistics if the player is still a valid, in-game player.
 		// If they were eliminated during the resource deduction (rare but possible via custom
 		// map triggers), we skip the statistics update because the PlayerState no longer exists.
 		if(ownerBeforePay.isValidPlayer() && t->tempOwner == ownerBeforePay)
-			statistics->getPlayerAccumulator(ownerBeforePay).spentResourcesForBuildings += requestedBuilding->resources;
+			statistics->getPlayerAccumulator(ownerBeforePay).spentResourcesForBuildings += buildingCost;
 	}
 
 	//We know what has been built, apply changes. Do this as final step to properly update town window
@@ -3367,8 +3370,19 @@ bool CGameHandler::tradeResources(const IMarket *market, ui32 amountToSell, Play
 		COMPLAIN_RET("Invalid deal, not all offered units of resource were used.");
 	}
 
+	// 修仙宗门：每周期每种资源经坊市获得有上限，超出的部分不成交
+	int remaining = cultivation->marketRemaining(player, market->getMarketEfficiency(), toBuy);
+	if (remaining == 0)
+		COMPLAIN_RET("本周期坊市额度已用完");
+	if (remaining > 0 && amountToBuy * b2 > remaining)
+		amountToBuy = remaining / b2;
+	if (amountToBuy <= 0)
+		COMPLAIN_RET("本周期坊市额度不够一份");
+
 	giveResource(player, toSell, -b1 * amountToBuy);
 	giveResource(player, toBuy, b2 * amountToBuy);
+	if (remaining > 0)
+		cultivation->recordMarketAcquisition(player, toBuy, b2 * amountToBuy);
 
 	statistics->getPlayerAccumulator(player).tradeVolume[toSell] += -b1 * amountToBuy;
 	statistics->getPlayerAccumulator(player).tradeVolume[toBuy] += b2 * amountToBuy;

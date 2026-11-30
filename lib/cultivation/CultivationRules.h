@@ -1,0 +1,173 @@
+/*
+ * CultivationRules.h, part of VCMI engine
+ *
+ * Authors: listed in file AUTHORS in main folder
+ *
+ * License: GNU General Public License v2.0 or later
+ * Full text of license available in license.txt file, in main folder
+ *
+ */
+#pragma once
+
+#include "../constants/EntityIdentifiers.h"
+#include "../ResourceSet.h"
+
+VCMI_LIB_NAMESPACE_BEGIN
+
+class IGameSettings;
+class JsonNode;
+class CCreature;
+
+/// 修仙宗门玩法的规则表（2026-11-30，Claude）。
+/// 数据来源：游戏设置 cultivation.rules（cultivation-core 模组的 mod.json，由 tools/core_gen/gen.py 从设定数值表生成）。
+/// 设定依据：《城镇经营与资源体系 v0.3》《流派分支 v0.1》；方案见 battle_hero3/documents/2026-11-30-流派分支与城镇经营-引擎改造方案.md。
+/// 约定：
+/// - 境界序号 0 凡人、1 炼气、2 筑基、3 金丹、4 元婴、5 化神；流派序号 1–6，0 表示无流派；分支序号 1–3。
+/// - 费用里的 main 是“该流派主资源”，由调用方按流派（法修按宗门所选五行）换成具体资源。
+/// - 灵石以外资源按 ×10 计量，规则表里的数字已经换算好，引擎不再乘。
+/// 规则未启用（enabled 为假）时，所有调用方都必须保持原版行为。
+class DLL_LINKAGE CultivationRules
+{
+public:
+	struct School
+	{
+		int index = 0;
+		std::string key;
+		std::string name;
+		/// 五行键（metal/wood/water/fire/earth）；法修为空，主资源在宗门首次研究时选定
+		std::string element;
+		std::vector<BuildingID> specialBuildings; ///< 特色建筑 Lv1、Lv2
+		std::set<HeroClassID> heroClasses; ///< 属于本流派的英雄职业
+		std::vector<std::string> branches;
+	};
+
+	/// 修炼院单个境界阶段：到达该境界需要的每人费用与回合
+	struct Stage
+	{
+		ResourceSet cost; ///< 不含主资源
+		int mainCost = 0; ///< 每人主资源
+		int cultivateTurns = 0; ///< 修为积累回合
+		int breakthroughTurns = 0; ///< 突破闭关回合
+	};
+
+	struct ResearchStage
+	{
+		ResourceSet cost;
+		int mainCost = 0;
+		double turns = 0; ///< 基础回合数
+	};
+
+	struct TransferStage
+	{
+		ResourceSet cost; ///< 每人灵石
+		int mainCost = 0; ///< 每人新流派主资源
+		int turns = 0;
+	};
+
+	struct Mercenary
+	{
+		int realm = 0;
+		int price = 0; ///< 每人灵石
+		int pool = 0; ///< 每周期池子人数
+		int guestPeakLevel = 1; ///< 需要的迎客峰等级
+	};
+
+	struct MarketRate
+	{
+		int buyBasic = 0; ///< 买 1 单位基础资源的灵石
+		int buyRare = 0;
+		int sellBasic = 0; ///< 卖 1 单位基础资源得到的灵石
+		int sellRare = 0;
+		int rareSwap = 1; ///< 稀有互换：几单位换 1 单位
+		int basicToRare = 1; ///< 基础换稀有：几单位换 1 单位
+		int rareCap = 0; ///< 每周期每种稀有资源经坊市获得的上限
+		int basicCap = 0; ///< 每周期每种基础资源买入的上限
+	};
+
+	bool enabled = false;
+	std::string fingerprint;
+	std::set<FactionID> factions;
+	int resourceScale = 1;
+	std::map<std::string, GameResID> elements; ///< 五行键 → 资源
+	std::vector<std::string> elementOrder; ///< 五行键的固定顺序（灵脉序号 = 下标）
+	std::vector<School> schools; ///< 下标 = 流派序号，[0] 为空
+	int heroLevelsPerRealm = 5;
+	ResourceSet startingResources;
+	bool hasStartingResources = false;
+
+	std::vector<BuildingID> trainingHall; ///< 修炼院 1–5 级
+	std::vector<BuildingID> library; ///< 藏经阁 1–5 级
+	std::vector<BuildingID> spiritVault; ///< 灵物库 1–2 级
+	std::vector<BuildingID> guestPeak; ///< 迎客峰 1–2 级
+	int specialLimit = 3; ///< 每城特色建筑流派数上限
+	std::map<BuildingID, int> veinCost; ///< 建筑额外的本城灵脉稀有资源
+	std::map<BuildingID, int> specialSchool; ///< 特色建筑 → 流派序号
+
+	std::vector<int> spiritVaultPerTurn;
+	bool recruitCarryOver = true;
+	std::vector<int> fortGrowthPercent; ///< 护山大阵 1–3 阶的招收加成（百分比），作用于弟子院全部周产
+
+	std::vector<Stage> stages; ///< 下标 = 境界
+	std::vector<int> trainingQueues; ///< 修炼院 1–5 级的队列数
+	std::vector<int> trainingCapacity; ///< 修炼院 1–5 级的在修人数
+	int specialTurnPercent = 0;
+	int veinTurnPercent = 0;
+	int specialCostPercent = 0;
+	bool roundNearest = true;
+	int minStageTurns = 1;
+	bool refundOnCancel = false;
+
+	std::vector<ResearchStage> research; ///< 下标 = 境界（[0] 为空）
+	std::vector<int> researchSpeedPercent; ///< 藏经阁 1–5 级
+	std::vector<int> researchProjects; ///< 藏经阁 1–5 级
+	int researchHeroBonusPercent = 0;
+
+	std::vector<TransferStage> transfer; ///< 下标 = 境界（[0] 为空）
+	std::vector<Mercenary> mercenaries;
+
+	int awakeningLastDay = 0;
+	int awakeningMultiplier = 1;
+
+	std::vector<MarketRate> marketRates; ///< 下标 = 坊市数 − 1
+	std::set<GameResID> noTrade;
+	std::set<GameResID> basicResources;
+	std::set<GameResID> rareResources;
+
+	bool aiAutoManage = true; ///< 电脑玩家的培养、研究由服务器按简单规则托管
+
+	CultivationRules() = default;
+	explicit CultivationRules(const JsonNode & config);
+
+	/// 取当前游戏设置里的规则表（按设置对象缓存，规则表带 fingerprint 校验）
+	static std::shared_ptr<const CultivationRules> get(const IGameSettings & settings);
+
+	bool appliesTo(FactionID faction) const;
+
+	/// 境界数（含凡人）
+	int realmCount() const { return static_cast<int>(stages.size()); }
+	const School * school(int index) const;
+	/// 某流派的主资源；法修传入宗门所选五行（未选为 NONE）
+	GameResID schoolResource(int schoolIndex, int spellElement) const;
+	GameResID elementResource(int elementIndex) const;
+	int elementIndex(const std::string & key) const;
+	/// 特色建筑的五行序号（灵脉相合判断用）；法修看宗门所选五行
+	int schoolElement(int schoolIndex, int spellElement) const;
+	int schoolOfHeroClass(HeroClassID heroClass) const;
+	const MarketRate & marketRate(int marketCount) const;
+};
+
+/// 兵种在修仙规则下的身份，读自兵种的标签加成（CULTIVATION_SCHOOL、CULTIVATION_REALM、CULTIVATION_BRANCH、CULTIVATION_SPIRIT_BEAST）
+struct DLL_LINKAGE CreatureCultivation
+{
+	int school = 0;
+	int realm = -1; ///< -1 表示不是修仙兵种
+	int branch = 0;
+	bool spiritBeast = false;
+
+	bool isCultivator() const { return realm >= 0 && !spiritBeast; }
+
+	static CreatureCultivation of(const CCreature * creature);
+	static CreatureCultivation of(const CreatureID & creature);
+};
+
+VCMI_LIB_NAMESPACE_END

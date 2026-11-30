@@ -11,6 +11,7 @@
 #include "ServerNetPackVisitors.h"
 
 #include "CGameHandler.h"
+#include "processors/CultivationProcessor.h"
 #include "battles/BattleProcessor.h"
 #include "processors/HeroPoolProcessor.h"
 #include "processors/PlayerMessageProcessor.h"
@@ -178,6 +179,14 @@ void ApplyGhNetPackVisitor::visitUpgradeCreature(UpgradeCreature & pack)
 	gh.throwIfPlayerNotActive(connection, &pack);
 
 	result = gh.upgradeCreature(pack.id, pack.pos, pack.cid);
+}
+
+void ApplyGhNetPackVisitor::visitCultivationAction(CultivationAction & pack)
+{
+	gh.throwIfWrongOwner(connection, &pack, pack.town);
+	gh.throwIfPlayerNotActive(connection, &pack);
+
+	result = gh.cultivation->handleAction(pack);
 }
 
 void ApplyGhNetPackVisitor::visitGarrisonHeroSwap(GarrisonHeroSwap & pack)

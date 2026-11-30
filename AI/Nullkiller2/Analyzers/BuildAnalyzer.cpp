@@ -158,8 +158,8 @@ BuildingInfo::BuildingInfo(
 	const std::unique_ptr<ArmyManager> & armyManager)
 {
 	id = building->bid;
-	buildCost = building->resources;
-	buildCostWithPrerequisites = building->resources;
+	buildCost = town->getBuildingCost(building->bid); // 修仙城另含本城灵脉稀有
+	buildCostWithPrerequisites = buildCost;
 	dailyIncome = building->produce;
 	isBuilt = town->hasBuilt(id);
 	prerequisitesCount = 1;

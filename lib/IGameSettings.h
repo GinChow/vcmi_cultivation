@@ -116,6 +116,8 @@ enum class EGameSettings
 	TOWNS_SPELL_RESEARCH_PER_DAY,
 	TOWNS_SPELL_RESEARCH_COST_MULTIPLIER_PER_RESEARCH,
 	TOWNS_SPELL_RESEARCH_COST_MULTIPLIER_PER_REROLL,
+	/// 修仙宗门玩法规则表（流派分支、修炼院培养、藏经阁研究、灵脉、坊市限购等），由 lib/cultivation/CultivationRules 解析；默认不启用
+	CULTIVATION_RULES,
 
 	OPTIONS_COUNT
 };

@@ -20,6 +20,7 @@
 #include "mapObjects/CGObjectInstance.h"
 #include "mapping/MapTilesStorage.h"
 #include "gameState/ScenarioEventJournalEntry.h"
+#include "cultivation/CultivationState.h"
 
 class CGObjectInstance;
 class CGHeroInstance;
@@ -142,7 +143,12 @@ public:
 		h & destroyedObjects;
 		if(h.hasFeature(Handler::Version::CONTROL_LOSS_TRACKING))
 			h & everControlledObjects;
+		if(h.hasFeature(Handler::Version::CULTIVATION_STATE))
+			h & cultivation;
 	}
+
+	/// 修仙宗门玩法的宗门状态（藏经阁研究、法修所选五行、坊市本周期额度）
+	SectCultivationState cultivation;
 
 	private:
 		std::set<ObjectInstanceID> everControlledObjects;

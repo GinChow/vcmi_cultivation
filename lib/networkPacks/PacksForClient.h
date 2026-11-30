@@ -14,6 +14,7 @@
 #include "EInfoWindowMode.h"
 #include "EOpenWindowMode.h"
 #include "EntityChanges.h"
+#include "../cultivation/CultivationState.h"
 #include "NetPacksBase.h"
 #include "ObjProperty.h"
 
@@ -397,6 +398,36 @@ struct DLL_LINKAGE SetResearchedSpells : public CPackForClient
 		h & tid;
 		h & spells;
 		h & accepted;
+	}
+};
+
+/// 修仙宗门玩法：整体替换一座城的修仙状态（灵脉、修炼院批次、散修池）
+struct DLL_LINKAGE SetTownCultivation : public CPackForClient
+{
+	void visitTyped(ICPackVisitor & visitor) override;
+
+	ObjectInstanceID town;
+	TownCultivationState state;
+
+	template <typename Handler> void serialize(Handler & h)
+	{
+		h & town;
+		h & state;
+	}
+};
+
+/// 修仙宗门玩法：整体替换一个宗门的修仙状态（研究进度、坊市额度等）
+struct DLL_LINKAGE SetSectCultivation : public CPackForClient
+{
+	void visitTyped(ICPackVisitor & visitor) override;
+
+	PlayerColor player;
+	SectCultivationState state;
+
+	template <typename Handler> void serialize(Handler & h)
+	{
+		h & player;
+		h & state;
 	}
 };
 

@@ -9,6 +9,7 @@
  */
 #include "StdInc.h"
 #include "ClientNetPackVisitors.h"
+#include "windows/cultivation/CultivationWindows.h"
 
 #include "Client.h"
 #include "CPlayerInterface.h"
@@ -645,6 +646,26 @@ void ApplyClientNetPackVisitor::visitSetAvailableCreatures(SetAvailableCreatures
 		p = dw->tempOwner;
 
 	callInterfaceIfPresent(cl, p, &IGameEventsReceiver::availableCreaturesChanged, dw);
+}
+
+void ApplyClientNetPackVisitor::visitSetTownCultivation(SetTownCultivation & pack)
+{
+	if(!ENGINE) // 无界面模式
+		return;
+	for(const auto & win : ENGINE->windows().findWindows<CultivationTrainingWindow>())
+		win->refresh(pack.town);
+	for(const auto & win : ENGINE->windows().findWindows<CultivationMercenaryWindow>())
+		win->refresh(pack.town);
+}
+
+void ApplyClientNetPackVisitor::visitSetSectCultivation(SetSectCultivation & pack)
+{
+	if(!ENGINE) // 无界面模式
+		return;
+	for(const auto & win : ENGINE->windows().findWindows<CultivationResearchWindow>())
+		win->refresh();
+	for(const auto & win : ENGINE->windows().findWindows<CultivationTrainingWindow>())
+		win->refresh(ObjectInstanceID());
 }
 
 void ApplyClientNetPackVisitor::visitChangeSpells(ChangeSpells & pack)

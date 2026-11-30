@@ -9,6 +9,7 @@
  */
 #include "StdInc.h"
 #include "CGameInfoCallback.h"
+#include "../cultivation/CultivationLogic.h"
 
 #include "../entities/building/CBuilding.h"
 #include "../gameState/CGameState.h"
@@ -557,6 +558,10 @@ EBuildingState CGameInfoCallback::canBuildStructure( const CGTownInstance *t, Bu
 	if (!t->genBuildingRequirements(ID, true).satisfiable(allowedTest, possiblyNotBuiltTest))
 		return EBuildingState::FORBIDDEN;
 
+	// 修仙宗门：特色建筑每城限 3 个流派（设定《城镇经营与资源体系 v0.3》§四）
+	if (!CultivationLogic::specialBuildingAllowed(t, ID))
+		return EBuildingState::FORBIDDEN;
+
 	if(ID == BuildingID::CAPITOL)
 	{
 		const PlayerState *ps = getPlayerState(t->tempOwner, false);
@@ -591,7 +596,7 @@ EBuildingState CGameInfoCallback::canBuildStructure( const CGTownInstance *t, Bu
 		return EBuildingState::CANT_BUILD_TODAY; //building limit
 
 	//checking resources
-	if(!building->resources.canBeAfforded(getPlayerState(t->tempOwner)->resources))
+	if(!t->getBuildingCost(ID).canBeAfforded(getPlayerState(t->tempOwner)->resources))
 		return EBuildingState::NO_RESOURCES; //lack of res
 
 	return EBuildingState::ALLOWED;

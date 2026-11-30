@@ -49,6 +49,7 @@ class TurnTimerHandler;
 class ActivityProcessor;
 class MapObjectVisitActivity;
 class NewTurnProcessor;
+class CultivationProcessor;
 class IGameServer;
 
 namespace scripting
@@ -67,6 +68,8 @@ public:
 	std::unique_ptr<TurnOrderProcessor> turnOrder;
 	std::unique_ptr<TurnTimerHandler> turnTimerHandler;
 	std::unique_ptr<NewTurnProcessor> newTurnProcessor;
+	/// 修仙宗门玩法：修炼院培养、藏经阁研究、灵脉、散修、坊市额度（规则未启用时不做任何事）
+	std::unique_ptr<CultivationProcessor> cultivation;
 	std::unique_ptr<GameRandomizer> randomizer;
 	std::unique_ptr<StatisticDataSet> statistics;
 	std::unique_ptr<SpellCastEnvironment> spellEnv;

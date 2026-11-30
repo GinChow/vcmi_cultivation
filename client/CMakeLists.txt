@@ -145,6 +145,7 @@ set(vcmiclientcommon_SRCS
 	windows/CStackExperienceDetailsWindow.cpp
 	windows/CExchangeWindow.cpp
 	windows/CHeroOverview.cpp
+	windows/cultivation/CultivationWindows.cpp
 	windows/CHeroWindow.cpp
 	windows/CKingdomInterface.cpp
 	windows/CMapOverview.cpp
@@ -370,6 +371,7 @@ set(vcmiclientcommon_HEADERS
 	windows/CStackExperienceDetailsWindow.h
 	windows/CExchangeWindow.h
 	windows/CHeroOverview.h
+	windows/cultivation/CultivationWindows.h
 	windows/CHeroWindow.h
 	windows/CKingdomInterface.h
 	windows/CMessage.h

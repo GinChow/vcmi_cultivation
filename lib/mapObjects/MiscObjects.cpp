@@ -32,6 +32,7 @@
 #include "../mapObjectConstructors/CommonConstructors.h"
 #include "CGHeroInstance.h"
 #include "../networkPacks/PacksForClient.h"
+#include "../cultivation/CultivationRules.h"
 #include "../networkPacks/PacksForClientBattle.h"
 #include "../networkPacks/StackLocation.h"
 #include "../gameState/UpgradeInfo.h"
@@ -172,6 +173,11 @@ ResourceSet CGMine::dailyIncome() const
 		result[k] += valOfBonuses(BonusType::GENERATE_RESOURCE, BonusSubtypeID(k));
 
 	result[producedResource] += defaultResProduction();
+
+	// 灵脉初醒（设定《城镇经营与资源体系 v0.3》§三）：前若干回合所有矿点产出翻倍；城镇收入、灵物库不经过这里
+	auto cultivation = CultivationRules::get(cb->getSettings());
+	if(cultivation->enabled && cultivation->awakeningMultiplier > 1 && cb->getCalendar().getCurrentDay() <= cultivation->awakeningLastDay)
+		result *= cultivation->awakeningMultiplier;
 
 	const auto & playerSettings = cb->getPlayerSettings(getOwner());
 	result.applyHandicap(playerSettings->handicap.percentIncome);
@@ -1383,6 +1389,10 @@ void HillFort::onHeroVisit(IGameEventCallback & gameEvents, const CGHeroInstance
 
 void HillFort::fillUpgradeInfo(UpgradeInfo & info, const CStackInstance &stack) const
 {
+	// 修仙兵种只能在修炼院培养（设定《城镇经营与资源体系 v0.3》§五），野外升级点不提供
+	if(CreatureCultivation::of(stack.getCreature()).isCultivator())
+		return;
+
 	int32_t level = stack.getType()->getLevel();
 	int32_t index = std::clamp<int32_t>(level - 1, 0, upgradeCostPercentage.size() - 1);
 

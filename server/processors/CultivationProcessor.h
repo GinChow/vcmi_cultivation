@@ -1,0 +1,73 @@
+/*
+ * CultivationProcessor.h, part of VCMI engine
+ *
+ * Authors: listed in file AUTHORS in main folder
+ *
+ * License: GNU General Public License v2.0 or later
+ * Full text of license available in license.txt file, in main folder
+ *
+ */
+#pragma once
+
+#include "../../lib/cultivation/CultivationState.h"
+#include "../../lib/ResourceSet.h"
+
+VCMI_LIB_NAMESPACE_BEGIN
+class CGTownInstance;
+class CArmedInstance;
+class CultivationRules;
+struct CultivationAction;
+class MetaString;
+VCMI_LIB_NAMESPACE_END
+
+class CGameHandler;
+
+/// 修仙宗门玩法的服务器端（2026-11-30，Claude）：唯一改修仙状态的地方。
+/// - 开局：给每座修仙城分配灵脉（主城 = 开局英雄流派的五行），按规则表重设起始资源，开局英雄的流派记为已研究炼气。
+/// - 每天：推进修炼院批次（到期升境、按阶段扣费、缺资源暂停）、推进藏经阁研究；电脑玩家按简单规则托管培养和研究。
+/// - 每周期：清零坊市额度，刷新散修池。
+/// - 处理玩家请求 CultivationAction。
+/// 状态变化一律整体打包成 SetTownCultivation、SetSectCultivation 发给客户端。
+class CultivationProcessor : boost::noncopyable
+{
+	CGameHandler * gameHandler;
+
+public:
+	explicit CultivationProcessor(CGameHandler * gameHandler);
+
+	/// 新的一天（NewTurn 已经应用之后调用）
+	void onNewTurn(bool firstTurn, bool newWeek);
+	/// 玩家请求；返回 false 表示请求不合法（已向客户端报错）
+	bool handleAction(const CultivationAction & action);
+	/// 坊市交易：按规则表把购买量限制在本周期剩余额度内，返回允许买入的单位数（-1 表示不限）
+	int marketRemaining(PlayerColor player, int marketCount, GameResID resource) const;
+	/// 坊市交易完成后记账
+	void recordMarketAcquisition(PlayerColor player, GameResID resource, int amount);
+
+private:
+	std::shared_ptr<const CultivationRules> rules() const;
+
+	void initializeGame(bool firstTurn);
+	void initializeSect(PlayerColor player);
+	void assignVeins(bool firstTurn);
+	void resetMarketQuotas();
+	void refreshMercenaries(const CGTownInstance * town);
+	void advanceResearch(PlayerColor player);
+	void advanceTown(const CGTownInstance * town);
+	void autoManage(PlayerColor player);
+
+	bool startTraining(const CGTownInstance * town, const CArmedInstance * army, SlotID slot, int count, CreatureID target, bool transfer);
+	bool cancelTraining(const CGTownInstance * town, int index);
+	bool collectFinished(const CGTownInstance * town, int index);
+	bool startResearch(const CGTownInstance * town, int school);
+	bool hireMercenary(const CGTownInstance * town, const CArmedInstance * army, int index, int count);
+
+	/// 把练成或招来的部队放回城里（驻守英雄或驻军，其次来访英雄）；没有空位返回 false
+	bool placeInTown(const CGTownInstance * town, const CreatureID & creature, int count);
+	/// 先付本阶段费用再开始；资源从 available 里扣（调用方统一结算）
+	bool tryStartStage(const CGTownInstance * town, CultivationBatch & batch, ResourceSet & available, int & freeQueues, int & freePeople);
+
+	void sendTown(const CGTownInstance * town, const TownCultivationState & state);
+	void sendSect(PlayerColor player, const SectCultivationState & state);
+	void notify(PlayerColor player, const MetaString & text);
+};

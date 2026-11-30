@@ -1,0 +1,422 @@
+/*
+ * CultivationRules.cpp, part of VCMI engine
+ *
+ * Authors: listed in file AUTHORS in main folder
+ *
+ * License: GNU General Public License v2.0 or later
+ * Full text of license available in license.txt file, in main folder
+ *
+ */
+#include "StdInc.h"
+#include "CultivationRules.h"
+
+#include "../CCreatureHandler.h"
+#include "../GameLibrary.h"
+#include "../entities/faction/CFaction.h"
+#include "../IGameSettings.h"
+#include "../bonuses/BonusEnum.h"
+#include "../bonuses/IBonusBearer.h"
+#include "../json/JsonNode.h"
+#include "../modding/IdentifierStorage.h"
+#include "../modding/ModScope.h"
+
+#include <boost/thread/mutex.hpp>
+
+VCMI_LIB_NAMESPACE_BEGIN
+
+namespace
+{
+/// 运行期按名字查标识符（规则表在模组加载完之后才解析，可以直接查）
+std::optional<si32> lookup(const std::string & type, const std::string & name)
+{
+	if(name.empty())
+		return std::nullopt;
+	return LIBRARY->identifiers()->getIdentifier(ModScope::scopeGame(), type, name, true);
+}
+
+GameResID lookupResource(const std::string & name)
+{
+	auto id = lookup("resource", name);
+	if(!id)
+	{
+		logMod->error("Cultivation rules: unknown resource '%s'", name);
+		return GameResID::NONE;
+	}
+	return GameResID(*id);
+}
+
+/// 解析费用表；键 main 单独返回（流派主资源，由调用方替换）
+ResourceSet parseCost(const JsonNode & node, int * mainCost = nullptr)
+{
+	ResourceSet result;
+	for(const auto & [key, value] : node.Struct())
+	{
+		if(key == "main")
+		{
+			if(mainCost)
+				*mainCost = static_cast<int>(value.Integer());
+			continue;
+		}
+		GameResID res = lookupResource(key);
+		if(res != GameResID::NONE)
+			result[res] += static_cast<int>(value.Integer());
+	}
+	return result;
+}
+
+std::vector<int> parseIntVector(const JsonNode & node)
+{
+	std::vector<int> result;
+	for(const auto & v : node.Vector())
+		result.push_back(static_cast<int>(v.Integer()));
+	return result;
+}
+
+std::vector<BuildingID> parseBuildings(const JsonNode & node, const std::string & buildingScope)
+{
+	std::vector<BuildingID> result;
+	for(const auto & v : node.Vector())
+	{
+		auto id = lookup(buildingScope, v.String());
+		if(!id)
+			logMod->error("Cultivation rules: unknown building '%s'", v.String());
+		result.push_back(id ? BuildingID(*id) : BuildingID::NONE);
+	}
+	return result;
+}
+
+int realmIndexByKey(const JsonNode & realms, const std::string & key)
+{
+	const auto & list = realms.Vector();
+	for(size_t i = 0; i < list.size(); ++i)
+		if(list[i].String() == key)
+			return static_cast<int>(i);
+	return -1;
+}
+}
+
+CultivationRules::CultivationRules(const JsonNode & config)
+{
+	enabled = config["enabled"].Bool();
+	if(!enabled)
+		return;
+
+	fingerprint = config["fingerprint"].String();
+	resourceScale = std::max<int>(1, config["resourceScale"].Integer());
+	heroLevelsPerRealm = std::max<int>(1, config["heroLevelsPerRealm"].Integer());
+	if(!config["aiAutoManage"].isNull())
+		aiAutoManage = config["aiAutoManage"].Bool();
+
+	std::string buildingScope;
+	for(const auto & f : config["factions"].Vector())
+	{
+		auto id = lookup("faction", f.String());
+		if(!id)
+		{
+			logMod->error("Cultivation rules: unknown faction '%s'", f.String());
+			continue;
+		}
+		factions.insert(FactionID(*id));
+		// 建筑标识符按阵营的完整键名分组，如 building.core:castle
+		if(buildingScope.empty())
+			buildingScope = "building." + FactionID(*id).toEntity(LIBRARY)->getJsonKey();
+	}
+
+	for(const auto & [key, value] : config["elements"].Struct())
+	{
+		elements[key] = lookupResource(value.String());
+		elementOrder.push_back(key);
+	}
+	// 五行固定顺序：金木水火土（JSON 对象本身无序，这里按约定重排）
+	static const std::vector<std::string> canonicalOrder = {"metal", "wood", "water", "fire", "earth"};
+	std::vector<std::string> ordered;
+	for(const auto & key : canonicalOrder)
+		if(elements.count(key))
+			ordered.push_back(key);
+	for(const auto & key : elementOrder)
+		if(!vstd::contains(ordered, key))
+			ordered.push_back(key);
+	elementOrder = ordered;
+
+	schools.resize(1);
+	for(const auto & [key, value] : config["schools"].Struct())
+	{
+		School s;
+		s.index = static_cast<int>(value["index"].Integer());
+		s.key = key;
+		s.name = value["name"].String();
+		s.element = value["element"].isNull() ? "" : value["element"].String();
+		s.specialBuildings = parseBuildings(value["specialBuildings"], buildingScope);
+		for(const auto & hc : value["heroClasses"].Vector())
+		{
+			auto id = lookup("heroClass", hc.String());
+			if(id)
+				s.heroClasses.insert(HeroClassID(*id));
+		}
+		for(const auto & b : value["branches"].Vector())
+			s.branches.push_back(b.String());
+		if(s.index <= 0)
+			continue;
+		if(schools.size() <= static_cast<size_t>(s.index))
+			schools.resize(s.index + 1);
+		schools[s.index] = s;
+	}
+
+	if(!config["startingResources"].isNull())
+	{
+		startingResources = parseCost(config["startingResources"]);
+		hasStartingResources = true;
+	}
+
+	const JsonNode & buildings = config["buildings"];
+	trainingHall = parseBuildings(buildings["trainingHall"], buildingScope);
+	library = parseBuildings(buildings["library"], buildingScope);
+	spiritVault = parseBuildings(buildings["spiritVault"], buildingScope);
+	guestPeak = parseBuildings(buildings["guestPeak"], buildingScope);
+	if(!buildings["specialLimit"].isNull())
+		specialLimit = static_cast<int>(buildings["specialLimit"].Integer());
+	for(const auto & [key, value] : buildings["veinCost"].Struct())
+	{
+		auto id = lookup(buildingScope, key);
+		if(id)
+			veinCost[BuildingID(*id)] = static_cast<int>(value.Integer());
+	}
+	for(const auto & [key, value] : buildings["specialSchool"].Struct())
+	{
+		auto id = lookup(buildingScope, key);
+		if(!id)
+			continue;
+		for(const auto & s : schools)
+			if(s.key == value.String())
+				specialSchool[BuildingID(*id)] = s.index;
+	}
+
+	spiritVaultPerTurn = parseIntVector(config["spiritVault"]["perTurn"]);
+	if(!config["recruit"]["carryOver"].isNull())
+		recruitCarryOver = config["recruit"]["carryOver"].Bool();
+	fortGrowthPercent = parseIntVector(config["recruit"]["fortPercent"]);
+
+	const JsonNode & training = config["training"];
+	for(const auto & st : training["stages"].Vector())
+	{
+		Stage stage;
+		stage.cost = parseCost(st["cost"], &stage.mainCost);
+		stage.cultivateTurns = static_cast<int>(st["cultivateTurns"].Integer());
+		stage.breakthroughTurns = static_cast<int>(st["breakthroughTurns"].Integer());
+		stages.push_back(stage);
+	}
+	trainingQueues = parseIntVector(training["queues"]);
+	trainingCapacity = parseIntVector(training["capacity"]);
+	specialTurnPercent = static_cast<int>(training["specialTurnPercent"].Integer());
+	veinTurnPercent = static_cast<int>(training["veinTurnPercent"].Integer());
+	specialCostPercent = static_cast<int>(training["specialCostPercent"].Integer());
+	roundNearest = training["rounding"].String() != "up";
+	if(!training["minStageTurns"].isNull())
+		minStageTurns = static_cast<int>(training["minStageTurns"].Integer());
+	refundOnCancel = training["refundOnCancel"].Bool();
+
+	const JsonNode & researchNode = config["research"];
+	research.resize(stages.size());
+	for(const auto & r : researchNode["realms"].Vector())
+	{
+		int realm = realmIndexByKey(config["realms"], r["realm"].String());
+		if(realm <= 0 || realm >= static_cast<int>(research.size()))
+			continue;
+		research[realm].cost = parseCost(r["cost"], &research[realm].mainCost);
+		research[realm].turns = r["turns"].Float();
+	}
+	researchSpeedPercent = parseIntVector(researchNode["speedPercent"]);
+	researchProjects = parseIntVector(researchNode["projects"]);
+	researchHeroBonusPercent = static_cast<int>(researchNode["heroBonusPercent"].Integer());
+
+	transfer.resize(stages.size());
+	for(const auto & t : config["transfer"].Vector())
+	{
+		int realm = realmIndexByKey(config["realms"], t["realm"].String());
+		if(realm <= 0 || realm >= static_cast<int>(transfer.size()))
+			continue;
+		transfer[realm].cost = parseCost(t["cost"], &transfer[realm].mainCost);
+		transfer[realm].turns = static_cast<int>(t["turns"].Integer());
+	}
+
+	for(const auto & m : config["mercenaries"].Vector())
+	{
+		Mercenary merc;
+		merc.realm = realmIndexByKey(config["realms"], m["realm"].String());
+		merc.price = static_cast<int>(m["price"].Integer());
+		merc.pool = static_cast<int>(m["pool"].Integer());
+		merc.guestPeakLevel = static_cast<int>(m["guestPeakLevel"].Integer());
+		if(merc.realm > 0)
+			mercenaries.push_back(merc);
+	}
+
+	awakeningLastDay = static_cast<int>(config["awakening"]["lastDay"].Integer());
+	awakeningMultiplier = std::max<int>(1, config["awakening"]["multiplier"].Integer());
+
+	const JsonNode & market = config["market"];
+	for(const auto & r : market["rates"].Vector())
+	{
+		MarketRate rate;
+		rate.buyBasic = static_cast<int>(r["buyBasic"].Integer());
+		rate.buyRare = static_cast<int>(r["buyRare"].Integer());
+		rate.sellBasic = static_cast<int>(r["sellBasic"].Integer());
+		rate.sellRare = static_cast<int>(r["sellRare"].Integer());
+		rate.rareSwap = std::max<int>(1, r["rareSwap"].Integer());
+		rate.basicToRare = std::max<int>(1, r["basicToRare"].Integer());
+		rate.rareCap = static_cast<int>(r["rareCap"].Integer());
+		rate.basicCap = static_cast<int>(r["basicCap"].Integer());
+		marketRates.push_back(rate);
+	}
+	for(const auto & r : market["noTrade"].Vector())
+		noTrade.insert(lookupResource(r.String()));
+	for(const auto & r : market["basic"].Vector())
+		basicResources.insert(lookupResource(r.String()));
+	for(const auto & r : market["rare"].Vector())
+		rareResources.insert(lookupResource(r.String()));
+}
+
+std::shared_ptr<const CultivationRules> CultivationRules::get(const IGameSettings & settings)
+{
+	// 按设置节点地址缓存；同一地址内容变了（换了模组组合）时靠 fingerprint 发现并重建
+	static boost::mutex cacheMutex;
+	static std::map<const JsonNode *, std::shared_ptr<const CultivationRules>> cache;
+
+	const JsonNode & node = settings.getValue(EGameSettings::CULTIVATION_RULES);
+	const std::string & fp = node["fingerprint"].String();
+
+	boost::mutex::scoped_lock lock(cacheMutex);
+	auto it = cache.find(&node);
+	if(it != cache.end() && it->second->fingerprint == fp && it->second->enabled == node["enabled"].Bool())
+		return it->second;
+
+	auto rules = std::make_shared<const CultivationRules>(node);
+	cache[&node] = rules;
+	return rules;
+}
+
+bool CultivationRules::appliesTo(FactionID faction) const
+{
+	return enabled && factions.count(faction);
+}
+
+const CultivationRules::School * CultivationRules::school(int index) const
+{
+	if(index <= 0 || index >= static_cast<int>(schools.size()) || schools[index].index != index)
+		return nullptr;
+	return &schools[index];
+}
+
+int CultivationRules::elementIndex(const std::string & key) const
+{
+	auto pos = vstd::find_pos(elementOrder, key);
+	return pos < 0 ? -1 : static_cast<int>(pos);
+}
+
+GameResID CultivationRules::elementResource(int index) const
+{
+	if(index < 0 || index >= static_cast<int>(elementOrder.size()))
+		return GameResID::NONE;
+	return elements.at(elementOrder[index]);
+}
+
+int CultivationRules::schoolElement(int schoolIndex, int spellElement) const
+{
+	const School * s = school(schoolIndex);
+	if(!s)
+		return -1;
+	if(s->element.empty())
+		return spellElement;
+	return elementIndex(s->element);
+}
+
+GameResID CultivationRules::schoolResource(int schoolIndex, int spellElement) const
+{
+	return elementResource(schoolElement(schoolIndex, spellElement));
+}
+
+int CultivationRules::schoolOfHeroClass(HeroClassID heroClass) const
+{
+	for(const auto & s : schools)
+		if(s.index > 0 && s.heroClasses.count(heroClass))
+			return s.index;
+	return 0;
+}
+
+const CultivationRules::MarketRate & CultivationRules::marketRate(int marketCount) const
+{
+	static const MarketRate none;
+	if(marketRates.empty())
+		return none;
+	int index = std::clamp(marketCount, 1, static_cast<int>(marketRates.size())) - 1;
+	return marketRates[index];
+}
+
+namespace
+{
+struct TagTypes
+{
+	std::optional<BonusType> school;
+	std::optional<BonusType> realm;
+	std::optional<BonusType> branch;
+	std::optional<BonusType> spiritBeast;
+};
+
+const TagTypes & tagTypes()
+{
+	// 标签加成类型由 cultivation-core 模组定义；按 LIBRARY 实例缓存（重新加载模组会换 LIBRARY）
+	static boost::mutex mutex;
+	static const void * owner = nullptr;
+	static TagTypes cached;
+
+	boost::mutex::scoped_lock lock(mutex);
+	if(owner != LIBRARY)
+	{
+		auto resolve = [](const std::string & name) -> std::optional<BonusType>
+		{
+			auto id = lookup("bonus", name);
+			if(!id)
+				return std::nullopt;
+			return static_cast<BonusType>(*id);
+		};
+		cached.school = resolve("CULTIVATION_SCHOOL");
+		cached.realm = resolve("CULTIVATION_REALM");
+		cached.branch = resolve("CULTIVATION_BRANCH");
+		cached.spiritBeast = resolve("CULTIVATION_SPIRIT_BEAST");
+		owner = LIBRARY;
+	}
+	return cached;
+}
+}
+
+CreatureCultivation CreatureCultivation::of(const CCreature * creature)
+{
+	CreatureCultivation result;
+	if(!creature)
+		return result;
+
+	const auto & tags = tagTypes();
+	if(!tags.realm)
+		return result;
+
+	const IBonusBearer * bearer = creature->getBonusBearer();
+	if(!bearer->hasBonusOfType(*tags.realm))
+		return result;
+
+	result.realm = bearer->valOfBonuses(*tags.realm);
+	if(tags.school)
+		result.school = bearer->valOfBonuses(*tags.school);
+	if(tags.branch)
+		result.branch = bearer->valOfBonuses(*tags.branch);
+	if(tags.spiritBeast)
+		result.spiritBeast = bearer->hasBonusOfType(*tags.spiritBeast);
+	return result;
+}
+
+CreatureCultivation CreatureCultivation::of(const CreatureID & creature)
+{
+	if(creature == CreatureID::NONE)
+		return {};
+	return of(creature.toCreature());
+}
+
+VCMI_LIB_NAMESPACE_END

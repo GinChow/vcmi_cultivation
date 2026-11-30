@@ -67,12 +67,13 @@ enum class ESerializationVersion : int32_t
 	BOAT_LAST_HERO, // boat remembers the last hero that used it, so Summon Boat can prefer boat of the caster
 	BATTLE_SIMULATION_COMMANDERS, // 仅战斗场景保存英雄肉身和起始灵力
 	BATTLE_DAMAGE_SOURCE, // 伤害包记录英雄施法来源
+	CULTIVATION_STATE, // 城镇存灵脉、修炼院批次、散修池；玩家存藏经阁研究与坊市额度（修仙宗门玩法）
 
 	RELEASE_170 = HOTA_MAP_STACK_COUNT,
 	RELEASE_174 = CUSTOM_GARRISON_TITLE,
 
 	MINIMAL = RELEASE_170,
-	CURRENT = BATTLE_DAMAGE_SOURCE,
+	CURRENT = CULTIVATION_STATE,
 };
 
 static_assert(ESerializationVersion::MINIMAL <= ESerializationVersion::CURRENT, "Invalid serialization version definition!");

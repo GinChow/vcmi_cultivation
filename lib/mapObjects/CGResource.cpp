@@ -15,6 +15,8 @@
 #include "../callback/IGameEventCallback.h"
 #include "../callback/IGameRandomizer.h"
 #include "../mapObjectConstructors/CommonConstructors.h"
+#include "../mapObjectConstructors/CObjectClassesHandler.h"
+#include "../GameLibrary.h"
 #include "../texts/CGeneralTextHandler.h"
 #include "../networkPacks/PacksForClient.h"
 #include "../networkPacks/PacksForClientBattle.h"
@@ -74,7 +76,16 @@ void CGResource::pickRandomObject(IGameRandomizer & gameRandomizer)
 	if (ID == Obj::RANDOM_RESOURCE)
 	{
 		ID = Obj::RESOURCE;
-		subID = gameRandomizer.getDefault().nextInt(EGameResID::WOOD, LIBRARY->resourceTypeHandler->getAllObjects().size() - 1);
+		// 只在有资源堆对象的资源里抽：模组新增的资源未必有资源堆（如修仙宗门的陨铁只来自事件），抽到会找不到对象
+		std::vector<MapObjectSubID> candidates;
+		auto withPiles = LIBRARY->objtypeh->knownSubObjects(Obj::RESOURCE);
+		for(const auto & res : LIBRARY->resourceTypeHandler->getAllObjects())
+			if(withPiles.count(MapObjectSubID(res.getNum())))
+				candidates.push_back(MapObjectSubID(res.getNum()));
+		if(candidates.empty())
+			subID = gameRandomizer.getDefault().nextInt(EGameResID::WOOD, LIBRARY->resourceTypeHandler->getAllObjects().size() - 1);
+		else
+			subID = candidates[gameRandomizer.getDefault().nextInt(0, static_cast<int>(candidates.size()) - 1)];
 		setType(ID, subID);
 
 		amount *= getAmountMultiplier();

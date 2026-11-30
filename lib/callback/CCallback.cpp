@@ -248,6 +248,11 @@ void CCallback::spellResearch( const CGTownInstance *town, SpellID spellAtSlot, 
 	sendRequest(pack);
 }
 
+void CCallback::cultivationAction(CultivationAction & action)
+{
+	sendRequest(action);
+}
+
 void CCallback::swapGarrisonHero( const CGTownInstance *town )
 {
 	if(town->tempOwner == getPlayerID() || (town->getGarrisonHero() && town->getGarrisonHero()->tempOwner == getPlayerID() ))

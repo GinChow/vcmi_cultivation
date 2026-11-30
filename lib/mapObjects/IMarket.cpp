@@ -17,6 +17,41 @@
 #include "../GameLibrary.h"
 #include "../entities/artifact/CArtHandler.h"
 #include "../entities/ResourceTypeHandler.h"
+#include "../callback/IGameInfoCallback.h"
+#include "../cultivation/CultivationRules.h"
+
+namespace
+{
+/// 修仙宗门坊市（设定《城镇经营与资源体系 v0.3》§七、数值表「坊市汇率」）：按全宗坊市数查表定价，不用原版按资源单价推算
+bool cultivationResourceOffer(const CultivationRules & rules, int marketCount, GameResID give, GameResID want, int & val1, int & val2)
+{
+	if(rules.marketRates.empty() || rules.noTrade.count(give) || rules.noTrade.count(want))
+		return false;
+	const auto & rate = rules.marketRate(marketCount);
+	auto isGold = [](GameResID r) { return r == GameResID::GOLD; };
+	auto isBasic = [&](GameResID r) { return rules.basicResources.count(r) > 0; };
+	auto isRare = [&](GameResID r) { return rules.rareResources.count(r) > 0; };
+	auto buyPrice = [&](GameResID r) { return isBasic(r) ? rate.buyBasic : rate.buyRare; };
+	auto sellPrice = [&](GameResID r) { return isBasic(r) ? rate.sellBasic : rate.sellRare; };
+
+	if(!(isGold(give) || isBasic(give) || isRare(give)) || !(isGold(want) || isBasic(want) || isRare(want)))
+		return false;
+
+	val1 = 1;
+	val2 = 1;
+	if(isGold(give))
+		val1 = std::max(1, buyPrice(want));
+	else if(isGold(want))
+		val2 = std::max(1, sellPrice(give));
+	else if(isRare(give) && isRare(want))
+		val1 = rate.rareSwap;
+	else if(isBasic(give) && isRare(want))
+		val1 = rate.basicToRare;
+	else // 其余（稀有换基础、基础互换）按先卖后买折算
+		val1 = std::max(1, (buyPrice(want) + sellPrice(give) - 1) / std::max(1, sellPrice(give)));
+	return true;
+}
+}
 
 bool IMarket::allowsTrade(const EMarketMode mode) const
 {
@@ -34,6 +69,14 @@ bool IMarket::getOffer(int id1, int id2, int &val1, int &val2, EMarketMode mode)
 	{
 	case EMarketMode::RESOURCE_RESOURCE:
 		{
+			const auto * cb = altarArtifactsStorage->getCallback();
+			if(cb)
+			{
+				auto cultivation = CultivationRules::get(cb->getSettings());
+				if(cultivation->enabled && cultivationResourceOffer(*cultivation, getMarketEfficiency(), GameResID(id1), GameResID(id2), val1, val2))
+					break;
+			}
+
 			double effectiveness = getMarketExchangeEffectiveness();
 
 			double r = GameResID(id1).toResource()->getPrice(); //value of given resource
@@ -166,8 +209,15 @@ std::vector<TradeItemBuy> IMarket::availableItemsIds(const EMarketMode mode) con
 	case EMarketMode::RESOURCE_RESOURCE:
 	case EMarketMode::ARTIFACT_RESOURCE:
 	case EMarketMode::CREATURE_RESOURCE:
+	{
+		// 修仙宗门：陨铁不进坊市，只能玩家间直接交易
+		std::shared_ptr<const CultivationRules> cultivation;
+		if(const auto * cb = altarArtifactsStorage->getCallback())
+			cultivation = CultivationRules::get(cb->getSettings());
 		for(const auto & res : LIBRARY->resourceTypeHandler->getAllObjects())
-			ret.push_back(res);
+			if(!cultivation || !cultivation->enabled || !cultivation->noTrade.count(res))
+				ret.push_back(res);
+	}
 	}
 	return ret;
 }

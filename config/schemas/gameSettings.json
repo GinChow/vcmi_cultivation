@@ -223,6 +223,13 @@
 			"properties" : {
 				"playerColoredBackground" : { "type" : "object" }
 			}
+		},
+		"cultivation": {
+			"type" : "object",
+			"additionalProperties" : false,
+			"properties" : {
+				"rules" : { "type" : "object", "description" : "修仙宗门玩法规则表，格式见 lib/cultivation/CultivationRules.h" }
+			}
 		}
 	}
 }

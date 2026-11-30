@@ -631,6 +631,21 @@ void UpgradeCreature::visitTyped(ICPackVisitor & visitor)
 	visitor.visitUpgradeCreature(*this);
 }
 
+void CultivationAction::visitTyped(ICPackVisitor & visitor)
+{
+	visitor.visitCultivationAction(*this);
+}
+
+void SetTownCultivation::visitTyped(ICPackVisitor & visitor)
+{
+	visitor.visitSetTownCultivation(*this);
+}
+
+void SetSectCultivation::visitTyped(ICPackVisitor & visitor)
+{
+	visitor.visitSetSectCultivation(*this);
+}
+
 void GarrisonHeroSwap::visitTyped(ICPackVisitor & visitor)
 {
 	visitor.visitGarrisonHeroSwap(*this);

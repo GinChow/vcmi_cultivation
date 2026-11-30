@@ -10,6 +10,8 @@
 #include "StdInc.h"
 #include "../../lib/json/JsonNode.h"
 #include "CCastleInterface.h"
+#include "cultivation/CultivationWindows.h"
+#include "../../lib/cultivation/CultivationLogic.h"
 
 #include "CHeroWindow.h"
 #include "CMarketWindow.h"
@@ -1065,6 +1067,22 @@ bool CCastleBuildings::buildingTryActivateCustomUI(BuildingID buildingToTest, Bu
 {
 	logGlobal->trace("You've clicked on %d", (int)buildingToTest.toEnum());
 	const auto & b = town->getTown()->buildings.at(buildingToTest);
+
+	// 修仙宗门：修炼院开培养窗口，藏经阁（法师公会位）开研究窗口
+	if (CultivationLogic::isCultivationTown(town) && town->getOwner() == GAME->interface()->playerID)
+	{
+		auto cultivation = CultivationLogic::rules(*GAME->interface()->cb);
+		if (vstd::contains(cultivation->trainingHall, buildingToTest))
+		{
+			ENGINE->windows().createAndPushWindow<CultivationTrainingWindow>(town);
+			return true;
+		}
+		if (vstd::contains(cultivation->library, buildingToTest))
+		{
+			ENGINE->windows().createAndPushWindow<CultivationResearchWindow>(town);
+			return true;
+		}
+	}
 
 	if (town->getWarMachineInBuilding(buildingToTest).hasValue())
 	{
@@ -2559,14 +2577,15 @@ CBuildWindow::CBuildWindow(const CGTownInstance *Town, const CBuilding * Buildin
 
 	//Create components for all required resources
 	std::vector<std::shared_ptr<CComponent>> components;
+	const ResourceSet buildingCost = town->getBuildingCost(building->bid); // 修仙城另含本城灵脉稀有
 
 	for(GameResID i : LIBRARY->resourceTypeHandler->getAllObjects())
 	{
-		if(building->resources[i])
+		if(buildingCost[i])
 		{
 			MetaString message;
 			int resourceAmount = GAME->interface()->cb->getResourceAmount(i);
-			bool canAfford = resourceAmount >= building->resources[i];
+			bool canAfford = resourceAmount >= buildingCost[i];
 
 			if(!canAfford && state != EBuildingState::ALREADY_PRESENT && settings["general"]["enableUiEnhancements"].Bool())
 			{
@@ -2576,7 +2595,7 @@ CBuildWindow::CBuildWindow(const CGTownInstance *Town, const CBuilding * Buildin
 			else
 				message.appendRawString("%d");
 
-			message.replaceNumber(building->resources[i]);
+			message.replaceNumber(buildingCost[i]);
 			components.push_back(std::make_shared<CComponent>(ComponentType::RESOURCE, i, message.toString(&GAME->translator()), CComponent::small));
 		}
 	}

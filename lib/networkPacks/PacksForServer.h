@@ -15,6 +15,7 @@
 
 #include "../int3.h"
 #include "../battle/BattleAction.h"
+#include "../cultivation/CultivationState.h"
 
 struct DLL_LINKAGE GamePause : public CPackForServer
 {
@@ -346,6 +347,44 @@ struct DLL_LINKAGE RecruitCreatures : public CPackForServer
 		h & crid;
 		h & amount;
 		h & level;
+	}
+};
+
+/// 修仙宗门玩法的玩家请求（2026-11-30，Claude）。一个包按 type 区分动作，服务器 CultivationProcessor 处理
+struct DLL_LINKAGE CultivationAction : public CPackForServer
+{
+	enum class EType : int8_t
+	{
+		TRAIN_START = 0, ///< 修炼院开批次：army 的 slot 部队中 count 人，最终练成 creature
+		TRAIN_CANCEL = 1, ///< 取消第 index 个批次，部队以当前境界回到驻军
+		TRAIN_COLLECT = 2, ///< 领取已练成、暂存在修炼院的第 index 项
+		TRANSFER_START = 3, ///< 转修：army 的 slot 部队中 count 人转成 creature（另一流派同境界）
+		RESEARCH_START = 4, ///< 藏经阁立项研究 school 流派的下一境界
+		HIRE_MERCENARY = 5 ///< 招第 index 项散修 count 人，放进 army（为空时放本城驻军）
+	};
+
+	EType type = EType::TRAIN_START;
+	ObjectInstanceID town;
+	ObjectInstanceID army;
+	SlotID slot;
+	CreatureID creature;
+	int32_t count = 0;
+	int32_t index = -1;
+	int32_t school = 0;
+
+	void visitTyped(ICPackVisitor & visitor) override;
+
+	template <typename Handler> void serialize(Handler & h)
+	{
+		h & static_cast<CPackForServer &>(*this);
+		h & type;
+		h & town;
+		h & army;
+		h & slot;
+		h & creature;
+		h & count;
+		h & index;
+		h & school;
 	}
 };
 
