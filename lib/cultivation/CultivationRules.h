@@ -92,6 +92,10 @@ public:
 	std::vector<std::string> elementOrder; ///< 五行键的固定顺序（灵脉序号 = 下标）
 	std::vector<School> schools; ///< 下标 = 流派序号，[0] 为空
 	int heroLevelsPerRealm = 5;
+	/// 英雄（2026-12-01 用户试玩反馈）：英雄本人以“肉身”上场，肉身借 VCMI 指挥官实现（由模组的英雄职业 commander 指定兵种）
+	bool hideBattleHeroes = false; ///< 战场两侧不画英雄形象
+	bool heroBodyLevels = true; ///< 为假时肉身不走指挥官升级：不弹选技能窗口、不加每级属性
+	std::vector<HeroTypeID> startingHeroes; ///< 具名宗主：随机开局英雄优先给人类玩家，电脑玩家尽量不抽到
 	ResourceSet startingResources;
 	bool hasStartingResources = false;
 

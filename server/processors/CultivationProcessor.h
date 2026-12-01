@@ -48,6 +48,8 @@ private:
 	std::shared_ptr<const CultivationRules> rules() const;
 
 	void initializeGame(bool firstTurn);
+	/// 回合开始时在本宗城镇（来访或驻守）的英雄，阵亡的肉身免费复原（复原要收费的指挥官仍走原版回城询问）
+	void reviveHeroBodies();
 	void initializeSect(PlayerColor player);
 	void assignVeins(bool firstTurn);
 	void resetMarketQuotas();

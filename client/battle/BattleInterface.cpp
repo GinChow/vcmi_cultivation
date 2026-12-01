@@ -37,6 +37,7 @@
 #include "render/Canvas.h"
 #include "../windows/CTutorialWindow.h"
 
+#include "../../lib/cultivation/CultivationLogic.h"
 #include "../../lib/BattleFieldHandler.h"
 #include "../../lib/CConfigHandler.h"
 #include "../../lib/CStack.h"
@@ -412,7 +413,7 @@ void BattleInterface::spellCast(const BattleSpellCast * sc)
 		const CStack * casterStack = getBattle()->battleGetStackByID(sc->casterStack);
 		const auto * casterHero = sc->side == BattleSide::DEFENDER ? defendingHeroInstance : attackingHeroInstance;
 		if(sc->castByHero && casterHero && casterHero->getCommander()
-			&& casterHero->getHeroType()->getJsonKey().starts_with("cultivation:"))
+			&& (casterHero->getHeroType()->getJsonKey().starts_with("cultivation:") || CultivationLogic::rules(*casterHero->cb)->enabled))
 		{
 			// The visible commander replaces the hidden battlefield-side hero animation.
 			for(const auto * unit : getBattle()->battleGetAllStacks())

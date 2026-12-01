@@ -13,6 +13,8 @@
 #include "../../GameLibrary.h"
 #include "../../callback/IGameInfoCallback.h"
 #include "../../entities/hero/CHeroHandler.h"
+#include "../../cultivation/CultivationRules.h"
+#include "../../IGameSettings.h"
 
 CCommanderInstance::CCommanderInstance(IGameInfoCallback * cb)
 	: CStackInstance(cb)
@@ -72,6 +74,9 @@ ArtBearer CCommanderInstance::bearerType() const
 
 bool CCommanderInstance::gainsLevel() const
 {
+	// 修仙：肉身数值由兵种表给定，不走指挥官升级（不弹选技能窗口、不加每级属性）
+	if(const auto rules = CultivationRules::get(cb->getSettings()); rules->enabled && !rules->heroBodyLevels)
+		return false;
 	return level < cb->getHeroLevelLimit() && getTotalExperience() >= LIBRARY->heroh->reqExp(level + 1);
 }
 

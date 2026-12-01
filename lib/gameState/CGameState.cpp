@@ -24,6 +24,7 @@
 #include "../CPlayerState.h"
 #include "../CStopWatch.h"
 #include "../IGameSettings.h"
+#include "../cultivation/CultivationRules.h"
 #include "../StartInfo.h"
 #include "../TerrainHandler.h"
 #include "../BattleFieldHandler.h"
@@ -116,6 +117,23 @@ HeroTypeID CGameState::pickUnusedHeroTypeRandomly(vstd::RNG & randomGenerator, c
 			factionHeroes.push_back(hid);
 		else if (isHeroAllowedForPlayer(hid, owner))
 			otherHeroes.push_back(hid);
+	}
+
+	// 修仙：具名宗主优先给人类玩家，电脑玩家尽量不抽到（规则表 heroes.startingHeroes）
+	if(const auto cultivation = CultivationRules::get(getSettings()); cultivation->enabled && !cultivation->startingHeroes.empty() && !factionHeroes.empty())
+	{
+		const auto isNamed = [&cultivation](const HeroTypeID & hid)
+		{
+			return vstd::contains(cultivation->startingHeroes, hid);
+		};
+		std::vector<HeroTypeID> named;
+		std::vector<HeroTypeID> unnamed;
+		for(const auto & hid : factionHeroes)
+			(isNamed(hid) ? named : unnamed).push_back(hid);
+		if(ps.isControlledByHuman() && !named.empty())
+			factionHeroes = named;
+		else if(!ps.isControlledByHuman() && !unnamed.empty())
+			factionHeroes = unnamed;
 	}
 
 	// select random hero native to "our" faction

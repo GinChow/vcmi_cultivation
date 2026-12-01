@@ -36,6 +36,8 @@
 #include "../../lib/CConfigHandler.h"
 #include "../../lib/CRandomGenerator.h"
 #include "../../lib/CStack.h"
+#include "../../lib/cultivation/CultivationLogic.h"
+#include "../../lib/mapObjects/CGHeroInstance.h"
 #include "../../lib/GameLibrary.h"
 #include "../../lib/filesystem/Filesystem.h"
 #include "../../lib/battle/BattleAction.h"
@@ -327,7 +329,9 @@ void BattleStacksController::showStackAmountBox(Canvas & canvas, const CStack * 
 	{
 		// 肉身使用常驻名牌和生命条，普通军队仍显示人数框。
 		const auto center = owner.fieldController->hexPositionLocal(stack->getPosition()).center();
-		const auto name = stack->unitType()->getNameSingularTranslated();
+		// 修仙宗门玩法的肉身名牌写英雄名（同流派英雄共用一个肉身兵种）；旧战斗模拟器仍写兵种名（宗门与境界）
+		const auto * bodyHero = stack->getMyHero();
+		const auto name = bodyHero && CultivationLogic::rules(*bodyHero->cb)->enabled ? GAME->translator().translate(bodyHero->getNameTextID()) : stack->unitType()->getNameSingularTranslated();
 		const auto font = ENGINE->renderHandler().loadFont(EFonts::FONT_TINY);
 		const int lineHeight = font->getLineHeight();
 		const int nameHeight = std::max(17, lineHeight + 4);

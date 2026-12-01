@@ -366,7 +366,18 @@ void CGTownInstance::onHeroVisit(IGameEventCallback & gameEvents, const CGHeroIn
 	{
 		assert(h->visitablePos() == this->visitablePos());
 		gameEvents.heroVisitCastle(this, h);
-		if(h->getCommander() && !h->getCommander()->alive)
+		if(h->getCommander() && !h->getCommander()->alive
+			&& !LIBRARY->creh->getCommanderResurrectionPrice(h->getCommander()->getCreature()).nonZero())
+		{
+			// 复原不收费时不必询问（修仙肉身：回到本宗城镇自动复原）
+			logGlobal->info("Hero %s: free commander restored on visiting %s", h->getNameTextID(), getNameTextID());
+			SetCommanderProperty property;
+			property.heroid = h->id;
+			property.which = SetCommanderProperty::ALIVE;
+			property.amount = 1;
+			gameEvents.sendAndApply(property);
+		}
+		else if(h->getCommander() && !h->getCommander()->alive)
 		{
 			BlockingDialog dialog(true, false);
 			dialog.player = h->tempOwner;

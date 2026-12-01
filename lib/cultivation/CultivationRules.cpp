@@ -162,6 +162,20 @@ CultivationRules::CultivationRules(const JsonNode & config)
 		schools[s.index] = s;
 	}
 
+	const JsonNode & heroes = config["heroes"];
+	if(!heroes["hideBattleImage"].isNull())
+		hideBattleHeroes = heroes["hideBattleImage"].Bool();
+	if(!heroes["bodyLevels"].isNull())
+		heroBodyLevels = heroes["bodyLevels"].Bool();
+	for(const auto & h : heroes["startingHeroes"].Vector())
+	{
+		auto id = lookup("hero", h.String());
+		if(id)
+			startingHeroes.push_back(HeroTypeID(*id));
+		else
+			logMod->error("Cultivation rules: unknown hero '%s'", h.String());
+	}
+
 	if(!config["startingResources"].isNull())
 	{
 		startingResources = parseCost(config["startingResources"]);

@@ -25,6 +25,7 @@
 #include "../windows/CSpellWindow.h"
 
 #include "../../lib/CConfigHandler.h"
+#include "../../lib/cultivation/CultivationLogic.h"
 #include "../../lib/battle/CPlayerBattleCallback.h"
 #include "../../lib/entities/hero/CHero.h"
 #include "../../lib/entities/hero/CHeroClass.h"
@@ -94,6 +95,9 @@ void BattleHero::collectRenderableObjects(BattleRenderer & renderer)
 {
 	// Cultivation commanders represent the hero on the battlefield; keep spell animation timing alive.
 	if(hero->getCommander() && hero->getHeroType()->getJsonKey().starts_with("cultivation:"))
+		return;
+	// 修仙宗门玩法：英雄本人以肉身上场，战场两侧不画英雄（规则表 heroes.hideBattleImage；有肉身时一律不画）
+	if(const auto cultivation = CultivationLogic::rules(*hero->cb); cultivation->enabled && (cultivation->hideBattleHeroes || hero->getCommander()))
 		return;
 
 	auto hex = defender ? BattleHex(GameConstants::BFIELD_WIDTH-1) : BattleHex(0);

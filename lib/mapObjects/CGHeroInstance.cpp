@@ -53,6 +53,7 @@
 #include "../networkPacks/PacksForClientBattle.h"
 #include "../constants/StringConstants.h"
 #include "../battle/Unit.h"
+#include "../cultivation/CultivationRules.h"
 #include "CConfigHandler.h"
 
 const ui32 CGHeroInstance::NO_PATROLLING = std::numeric_limits<ui32>::max();
@@ -509,8 +510,11 @@ void CGHeroInstance::initHero(IGameRandomizer & gameRandomizer, bool isFake)
 		commander->setArmy(getArmy()); //TODO: separate function for setting commanders
 		commander->giveTotalStackExperience(exp); //after our exp is set
 		const ui32 automaticLevelLimit = std::min(level, cb->getHeroLevelLimit());
-		while(commander->level < automaticLevelLimit)
-			commander->levelUpAutomatically(gameRandomizer.getDefault());
+		// 修仙肉身不走指挥官升级（见 CultivationRules::heroBodyLevels）
+		const auto cultivation = CultivationRules::get(cb->getSettings());
+		if(!cultivation->enabled || cultivation->heroBodyLevels)
+			while(commander->level < automaticLevelLimit)
+				commander->levelUpAutomatically(gameRandomizer.getDefault());
 		vstd::amax(commander->level, level);
 	}
 

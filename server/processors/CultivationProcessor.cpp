@@ -19,6 +19,7 @@
 #include "../../lib/cultivation/CultivationLogic.h"
 #include "../../lib/gameState/CGameState.h"
 #include "../../lib/mapObjects/CGHeroInstance.h"
+#include "../../lib/mapObjects/army/CCommanderInstance.h"
 #include "../../lib/mapObjects/CGTownInstance.h"
 #include "../../lib/mapping/CMap.h"
 #include "../../lib/networkPacks/PacksForClient.h"
@@ -78,6 +79,9 @@ void CultivationProcessor::onNewTurn(bool firstTurn, bool newWeek)
 	auto r = rules();
 	if(!r->enabled)
 		return;
+	// 纯战斗地图（--battle-scenario）没有宗门经营；发开局资源会触发胜负检查，纯战斗地图一检查就直接结束对局
+	if(gameHandler->gameInfo().getMapHeader()->battleOnly)
+		return;
 
 	initializeGame(firstTurn);
 
@@ -98,11 +102,39 @@ void CultivationProcessor::onNewTurn(bool firstTurn, bool newWeek)
 	for(const auto & townID : towns)
 		advanceTown(gameHandler->gameInfo().getTown(townID));
 
+	reviveHeroBodies();
+
 	if(r->aiAutoManage)
 	{
 		for(const auto & [color, state] : gameHandler->gameState().players)
 			if(color.isValidPlayer() && state.status == EPlayerStatus::INGAME && !state.isHuman())
 				autoManage(color);
+	}
+}
+
+void CultivationProcessor::reviveHeroBodies()
+{
+	for(const auto & [color, state] : gameHandler->gameState().players)
+	{
+		if(!color.isValidPlayer() || state.status != EPlayerStatus::INGAME)
+			continue;
+		for(const CGHeroInstance * hero : state.getHeroes())
+		{
+			const auto * commander = hero->getCommander();
+			if(!commander || commander->alive)
+				continue;
+			const auto * town = hero->getVisitedTown();
+			if(!town || town->getOwner() != color)
+				continue;
+			if(LIBRARY->creh->getCommanderResurrectionPrice(commander->getCreature()).nonZero())
+				continue;
+			logGlobal->info("Cultivation: body of hero %s restored at turn start in %s", hero->getNameTextID(), town->getNameTextID());
+			SetCommanderProperty property;
+			property.heroid = hero->id;
+			property.which = SetCommanderProperty::ALIVE;
+			property.amount = 1;
+			gameHandler->sendAndApply(property);
+		}
 	}
 }
 
