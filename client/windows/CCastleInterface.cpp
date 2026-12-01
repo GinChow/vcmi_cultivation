@@ -1747,8 +1747,11 @@ CTownBuildingList::CItem::CItem(CTownBuildingList * owner, size_t index, const R
 	pos.h = position.h;
 
 	const auto & entry = owner->entries.at(index);
-	const int indent = townLayout("buildingList")["itemIndent"].isNull() ? 8 : townLayout("buildingList")["itemIndent"].Integer();
-	name = std::make_shared<CLabel>(indent, pos.h / 2, FONT_SMALL, ETextAlignment::CENTERLEFT, entryColor(entry), entry.building->getNameTranslated(), pos.w - 44 - indent);
+	const JsonNode & listLayout = townLayout("buildingList");
+	const int indent = listLayout["itemIndent"].isNull() ? 8 : listLayout["itemIndent"].Integer();
+	// 布局 "badgeReserve"：名字右边给“可建 / 今日已建”留的宽度（条目收窄后可以少留一点，免得名字被截断）
+	const int badgeReserve = listLayout["badgeReserve"].isNull() ? 44 : listLayout["badgeReserve"].Integer();
+	name = std::make_shared<CLabel>(indent, pos.h / 2, FONT_SMALL, ETextAlignment::CENTERLEFT, entryColor(entry), entry.building->getNameTranslated(), pos.w - badgeReserve - indent);
 	auto badgeText = entryBadge(entry);
 	if(!badgeText.empty())
 		badge = std::make_shared<CLabel>(pos.w - 6, pos.h / 2, FONT_TINY, ETextAlignment::CENTERRIGHT, entryColor(entry), badgeText);
@@ -1934,6 +1937,10 @@ void CTownBuildingList::rebuildItems()
 	headers.clear();
 	items.clear();
 	const JsonNode & listLayout = townLayout("buildingList");
+	// 布局 "itemInset"：条目（悬停 / 选中框）离列表左右边的距离；"headerX"：小标题（或小标题前小图）的横坐标。
+	// 底图边框比原版宽时用它们把条目和小标题收进边框里面（只在非浮层模式用，浮层没有底图边框）
+	const int itemInset = (!overlayMode && !listLayout["itemInset"].isNull()) ? listLayout["itemInset"].Integer() : 4;
+	const int headerStart = (!overlayMode && !listLayout["headerX"].isNull()) ? listLayout["headerX"].Integer() : 8;
 
 	const int titleHeight = overlayMode ? 30 : 32;
 	const int headerHeight = 18;
@@ -1959,10 +1966,10 @@ void CTownBuildingList::rebuildItems()
 		{
 			if(lastGroup != -1)
 				y += groupGap;
-			int headerX = 8;
+			int headerX = headerStart;
 			if(!overlayMode && listLayout["headerBullet"].isString())
 			{
-				auto bullet = std::make_shared<CPicture>(ImagePath::fromJson(listLayout["headerBullet"]), Point(8, 0));
+				auto bullet = std::make_shared<CPicture>(ImagePath::fromJson(listLayout["headerBullet"]), Point(headerStart, 0));
 				bullet->moveBy(Point(0, y + (headerHeight - bullet->pos.h) / 2));
 				headerX += bullet->pos.w + 4;
 				headerIcons.push_back(bullet);
@@ -1971,7 +1978,7 @@ void CTownBuildingList::rebuildItems()
 			y += headerHeight;
 			lastGroup = group;
 		}
-		items.push_back(std::make_shared<CItem>(this, i, Rect(4, y, pos.w - 8, rowHeight)));
+		items.push_back(std::make_shared<CItem>(this, i, Rect(itemInset, y, pos.w - 2 * itemInset, rowHeight)));
 		if(background)
 			items.back()->setRedrawParent(true); // 半透明悬停色要连底图一起重画，不然越叠越深
 		y += rowHeight;

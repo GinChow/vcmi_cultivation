@@ -256,7 +256,9 @@ private:
 	Rect panelRect; // 列表底板（绝对坐标）
 
 	std::vector<Entry> entries;
-	/// 布局 "buildingList"."background"（只在非浮层模式用）：列表底图；有它时不填底色、不描边，条目悬停 / 选中用半透明色叠在底图上
+	/// 布局 "buildingList"."background"（只在非浮层模式用）：列表底图；有它时不填底色、不描边，条目悬停 / 选中用半透明色叠在底图上。
+	/// 底图边框较宽时配 "itemInset"（条目离左右边的距离，默认 4）、"headerX"（小标题横坐标，默认 8）、
+	/// "itemIndent"（条目内文字缩进）、"badgeReserve"（名字右边给“可建”留的宽度，默认 44）把内容收进边框里
 	std::shared_ptr<CPicture> background;
 	std::shared_ptr<CLabel> title;
 	std::vector<std::shared_ptr<CPicture>> headerIcons; ///< 布局 "headerBullet"：每组小标题前的小图
