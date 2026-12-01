@@ -205,6 +205,13 @@ void ScalableImageParameters::setShadowTransparency(const SDL_Palette * original
 	if (colorsSimilar(originalPalette->colors[3], sourcePalette[3]))
 		colorsSDL[3] = CSDL_Ext::toSDL(shadow50);
 
+	// 2026-12-01：少数原版图把透明青色放在特殊色区的其他位置，例如草地战场的池塘障碍物 OBGRS01.DEF
+	// （0 号黑、1 号白、2 号青，背景全是 2 号），按上面的规则 2 号保持原色，池塘带一整块青色方底。
+	// H3 只拿纯青色当透明色，所以特殊色区里的纯青色一律透明
+	for (size_t i = 1; i < colorsSDL.size(); ++i)
+		if (originalPalette->colors[i].r == 0 && originalPalette->colors[i].g == 255 && originalPalette->colors[i].b == 255)
+			colorsSDL[i] = CSDL_Ext::toSDL(Colors::TRANSPARENCY);
+
 	SDL_SetPaletteColors(palette, colorsSDL.data(), 0, colorsSDL.size());
 }
 
