@@ -256,7 +256,10 @@ private:
 	Rect panelRect; // 列表底板（绝对坐标）
 
 	std::vector<Entry> entries;
+	/// 布局 "buildingList"."background"（只在非浮层模式用）：列表底图；有它时不填底色、不描边，条目悬停 / 选中用半透明色叠在底图上
+	std::shared_ptr<CPicture> background;
 	std::shared_ptr<CLabel> title;
+	std::vector<std::shared_ptr<CPicture>> headerIcons; ///< 布局 "headerBullet"：每组小标题前的小图
 	std::vector<std::shared_ptr<CLabel>> headers;
 	std::vector<std::shared_ptr<CItem>> items;
 	std::shared_ptr<CToggle> toggle;
@@ -329,6 +332,7 @@ class CCastleInterface final : public CStatusbarWindow, public IGarrisonHolder, 
 
 	std::shared_ptr<CPicture> panel;
 	std::shared_ptr<CFilledTexture> around; ///< 布局 "screen"."around"：窗口四周铺满的底纹（不画原版金边时盖住下面的大地图）
+	std::shared_ptr<CPicture> frame; ///< 布局 "screen"."frame"：窗口外框（贴在窗口外沿，紧接四周底纹之后画）
 	std::shared_ptr<CResDataBar> resdatabar;
 
 	std::shared_ptr<CTownInfo> hall;

@@ -1514,16 +1514,18 @@ CCreaInfo::CCreaInfo(Point position, const CGTownInstance * Town, int Level, boo
 	else
 		value = std::string("+") + std::to_string(town->creatureGrowth(level));
 
+	// 布局 "screen"."creatureTextColor"：增长 / 可招数字的颜色（青金面板的格子是浅色，要用深色字）
+	const ColorRGBA textColor = WidgetLayout::color(townLayout("screen")["creatureTextColor"], Colors::WHITE);
 	if(compact)
 	{
-		label = std::make_shared<CLabel>(40, 32, FONT_TINY, ETextAlignment::BOTTOMRIGHT, Colors::WHITE, value);
+		label = std::make_shared<CLabel>(40, 32, FONT_TINY, ETextAlignment::BOTTOMRIGHT, textColor, value);
 		pos.x += 8;
 		pos.w = 32;
 		pos.h = 32;
 	}
 	else
 	{
-		label = std::make_shared<CLabel>(24, 40, FONT_SMALL, ETextAlignment::CENTER, Colors::WHITE, value);
+		label = std::make_shared<CLabel>(24, 40, FONT_SMALL, ETextAlignment::CENTER, textColor, value);
 		pos.w = 48;
 		pos.h = 48;
 	}
@@ -1745,7 +1747,8 @@ CTownBuildingList::CItem::CItem(CTownBuildingList * owner, size_t index, const R
 	pos.h = position.h;
 
 	const auto & entry = owner->entries.at(index);
-	name = std::make_shared<CLabel>(8, pos.h / 2, FONT_SMALL, ETextAlignment::CENTERLEFT, entryColor(entry), entry.building->getNameTranslated(), pos.w - 52);
+	const int indent = townLayout("buildingList")["itemIndent"].isNull() ? 8 : townLayout("buildingList")["itemIndent"].Integer();
+	name = std::make_shared<CLabel>(indent, pos.h / 2, FONT_SMALL, ETextAlignment::CENTERLEFT, entryColor(entry), entry.building->getNameTranslated(), pos.w - 44 - indent);
 	auto badgeText = entryBadge(entry);
 	if(!badgeText.empty())
 		badge = std::make_shared<CLabel>(pos.w - 6, pos.h / 2, FONT_TINY, ETextAlignment::CENTERRIGHT, entryColor(entry), badgeText);
@@ -1783,13 +1786,24 @@ void CTownBuildingList::CItem::showPopupWindow(const Point & cursorPosition)
 
 void CTownBuildingList::CItem::showAll(Canvas & to)
 {
+	// 有列表底图时：常态不填色（露出底图），悬停、选中用半透明色叠上去；没有底图时同原来，整块填色
+	const bool skinned = owner->background != nullptr;
+	const auto fill = [&](const ColorRGBA & color)
+	{
+		if(skinned)
+			to.drawColorBlended(pos, color);
+		else
+			to.drawColor(pos, color);
+	};
 	if(owner->selected == static_cast<int>(index))
 	{
-		to.drawColor(pos, listColor("selected", LIST_SELECTED));
+		fill(listColor("selected", LIST_SELECTED));
 		to.drawBorder(pos, listColor("selectedFrame", LIST_SELECTED_FRAME));
 	}
-	else
-		to.drawColor(pos, isHovered() ? listColor("hover", LIST_HOVER) : listColor("background", LIST_BACKGROUND));
+	else if(isHovered())
+		fill(listColor("hover", LIST_HOVER));
+	else if(!skinned)
+		to.drawColor(pos, listColor("background", LIST_BACKGROUND));
 	CIntObject::showAll(to);
 }
 
@@ -1839,6 +1853,11 @@ CTownBuildingList::CTownBuildingList(const CGTownInstance * town, CCastleBuildin
 	{
 		OBJECT_CONSTRUCTION;
 		toggle = std::make_shared<CToggle>(this, Rect(4, 4, 56, 20));
+	}
+	else if(townLayout("buildingList")["background"].isString())
+	{
+		OBJECT_CONSTRUCTION;
+		background = std::make_shared<CPicture>(ImagePath::fromJson(townLayout("buildingList")["background"]), Point(0, 0));
 	}
 
 	scene->onPinCleared = [this](){ onPinCleared(); };
@@ -1911,8 +1930,10 @@ void CTownBuildingList::rebuildItems()
 {
 	OBJECT_CONSTRUCTION;
 	title.reset();
+	headerIcons.clear();
 	headers.clear();
 	items.clear();
+	const JsonNode & listLayout = townLayout("buildingList");
 
 	const int titleHeight = overlayMode ? 30 : 32;
 	const int headerHeight = 18;
@@ -1938,11 +1959,21 @@ void CTownBuildingList::rebuildItems()
 		{
 			if(lastGroup != -1)
 				y += groupGap;
-			headers.push_back(std::make_shared<CLabel>(8, y + headerHeight / 2, FONT_TINY, ETextAlignment::CENTERLEFT, listColor("header", LIST_HEADER), listText(headerKeys[group])));
+			int headerX = 8;
+			if(!overlayMode && listLayout["headerBullet"].isString())
+			{
+				auto bullet = std::make_shared<CPicture>(ImagePath::fromJson(listLayout["headerBullet"]), Point(8, 0));
+				bullet->moveBy(Point(0, y + (headerHeight - bullet->pos.h) / 2));
+				headerX += bullet->pos.w + 4;
+				headerIcons.push_back(bullet);
+			}
+			headers.push_back(std::make_shared<CLabel>(headerX, y + headerHeight / 2, FONT_TINY, ETextAlignment::CENTERLEFT, listColor("header", LIST_HEADER), listText(headerKeys[group])));
 			y += headerHeight;
 			lastGroup = group;
 		}
 		items.push_back(std::make_shared<CItem>(this, i, Rect(4, y, pos.w - 8, rowHeight)));
+		if(background)
+			items.back()->setRedrawParent(true); // 半透明悬停色要连底图一起重画，不然越叠越深
 		y += rowHeight;
 	}
 }
@@ -1973,8 +2004,12 @@ void CTownBuildingList::update()
 void CTownBuildingList::setExpanded(bool on)
 {
 	expanded = on;
+	if(background)
+		background->setEnabled(expanded);
 	if(title)
 		title->setEnabled(expanded);
+	for(auto & icon : headerIcons)
+		icon->setEnabled(expanded);
 	for(auto & header : headers)
 		header->setEnabled(expanded);
 	for(auto & item : items)
@@ -2038,7 +2073,7 @@ void CTownBuildingList::activate()
 
 void CTownBuildingList::showAll(Canvas & to)
 {
-	if(expanded)
+	if(expanded && !background)
 	{
 		to.drawColor(pos, listColor("background", LIST_BACKGROUND));
 		to.drawBorder(pos, listColor("frame", LIST_FRAME));
@@ -2086,6 +2121,14 @@ CCastleInterface::CCastleInterface(const CGTownInstance * Town, const CGTownInst
 		vstd::erase(children, around.get());
 		children.insert(children.begin(), around.get());
 	}
+	// 窗口外框：{"image", "x", "y"}（窗口坐标，通常是负值，贴在窗口外沿），紧接四周底纹之后画，压在其余控件下面
+	if(townLayout("screen")["frame"]["image"].isString())
+	{
+		const JsonNode & frameLayout = townLayout("screen")["frame"];
+		frame = std::make_shared<CPicture>(ImagePath::fromJson(frameLayout["image"]), WidgetLayout::point(frameLayout, Point(-8, -8)));
+		vstd::erase(children, frame.get());
+		children.insert(children.begin() + (around ? 1 : 0), frame.get());
+	}
 
 	// 底部面板各控件的位置可由布局 "screen" 改（窗口坐标；不写时为原版位置）。
 	// "garrisonOffset" 是下排（来访修士的兵）相对上排（驻守）的偏移，给负值即可把来访排到驻守上面
@@ -2104,7 +2147,7 @@ CCastleInterface::CCastleInterface(const CGTownInstance * Town, const CGTownInst
 	if(town->tempOwner != GAME->interface()->playerID) // disable changing for allied towns
 		title->deactivate();
 	const Point incomePos = WidgetLayout::point(screenLayout["income"], Point(195, 443));
-	income = std::make_shared<CLabel>(incomePos.x, incomePos.y, FONT_SMALL, ETextAlignment::CENTER);
+	income = std::make_shared<CLabel>(incomePos.x, incomePos.y, FONT_SMALL, ETextAlignment::CENTER, WidgetLayout::color(screenLayout["incomeColor"], Colors::WHITE));
 	const Point portraitPos = WidgetLayout::point(screenLayout["portrait"], Point(15, 387));
 	icon = std::make_shared<CAnimImage>(AnimationPath::builtin("ITPT"), 0, 0, portraitPos.x, portraitPos.y);
 
@@ -2117,6 +2160,7 @@ CCastleInterface::CCastleInterface(const CGTownInstance * Town, const CGTownInst
 	Rect barRect(9, 182, 732, 18);
 	auto statusbarBackground = std::make_shared<CPicture>(panel->getSurface(), barRect, 9, 555);
 	statusbar = CGStatusBar::create(statusbarBackground);
+	statusbar->setTextColor(WidgetLayout::color(screenLayout["statusColor"], Colors::WHITE));
 	resdatabar = std::make_shared<CResDataBar>(ImagePath::builtin("ARESBAR"), 3, 575, 37, 3, 84, 78);
 
 	townlist = std::make_shared<CTownList>(3, Rect(Point(743, 414), Point(48, 128)), Point(1,16), Point(0, 32), GAME->interface()->localState->getOwnedTowns().size() );
