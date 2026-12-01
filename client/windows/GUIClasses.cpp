@@ -413,8 +413,17 @@ void CRecruitmentWindow::sliderMoved(int to)
 	totalCostValue->set(selected->creature->getFullRecruitCost() * to);
 }
 
+/// 拆分（分割兵马）窗布局：gameWindows.json 的 "split" 节（模组换皮用），没有时为空节点、一律按原版。
+/// "window"：窗口选项（见 WidgetLayout::windowOptions，换了不带玩家色的底图时给 "playerColored": false）；
+/// "title"：标题标签（位置、字体、颜色）；"inputColor"：左右两个数字框的字色；"sliderSkin"：滑条换皮；
+/// "ok"、"cancel"：确认、取消按钮换图换位（见 WidgetLayout::applyButton）
+static const JsonNode & splitLayout()
+{
+	return WidgetLayout::cached("config/widgets/gameWindows.json")["split"];
+}
+
 CSplitWindow::CSplitWindow(const CCreature * creature, std::function<void(int, int)> callback_, int leftMin_, int rightMin_, int leftAmount_, int rightAmount_)
-	: CWindowObject(PLAYER_COLORED, ImagePath::builtin("GPUCRDIV")),
+	: CWindowObject(WidgetLayout::windowOptions(splitLayout()["window"], PLAYER_COLORED), ImagePath::builtin("GPUCRDIV")),
 	callback(callback_),
 	leftAmount(leftAmount_),
 	rightAmount(rightAmount_),
@@ -434,11 +443,19 @@ CSplitWindow::CSplitWindow(const CCreature * creature, std::function<void(int, i
 
 	ok = std::make_shared<CButton>(Point(20, 263), AnimationPath::builtin("IOK6432"), CButton::tooltip(), std::bind(&CSplitWindow::apply, this), EShortcut::GLOBAL_ACCEPT);
 	cancel = std::make_shared<CButton>(Point(214, 263), AnimationPath::builtin("ICN6432"), CButton::tooltip(), std::bind(&CSplitWindow::close, this), EShortcut::GLOBAL_CANCEL);
+	const JsonNode & layout = splitLayout();
+	WidgetLayout::applyButton(ok, layout["ok"]);
+	WidgetLayout::applyButton(cancel, layout["cancel"]);
 
 	int sliderPosition = total - leftMin - rightMin;
 
 	leftInput = std::make_shared<CTextInput>(Rect(20, 218, 100, 36), FONT_BIG, ETextAlignment::CENTER, true);
 	rightInput = std::make_shared<CTextInput>(Rect(176, 218, 100, 36), FONT_BIG, ETextAlignment::CENTER, true);
+	if(!layout["inputColor"].isNull())
+	{
+		leftInput->setColor(WidgetLayout::color(layout["inputColor"], Colors::WHITE));
+		rightInput->setColor(WidgetLayout::color(layout["inputColor"], Colors::WHITE));
+	}
 
 	leftInput->setCallback(std::bind(&CSplitWindow::setAmountText, this, _1, true));
 	rightInput->setCallback(std::bind(&CSplitWindow::setAmountText, this, _1, false));
@@ -454,10 +471,11 @@ CSplitWindow::CSplitWindow(const CCreature * creature, std::function<void(int, i
 	animRight = std::make_shared<CCreaturePic>(177, 54,creature, true, false);
 
 	slider = std::make_shared<CSlider>(Point(21, 194), 257, std::bind(&CSplitWindow::sliderMoved, this, _1), 0, sliderPosition, defaultRightAmount - rightMin, Orientation::HORIZONTAL);
+	WidgetLayout::applySliderSkin(slider, layout["sliderSkin"]);
 
 	MetaString titleStr = MetaString::createFromTextID("core.genrltxt.256");
 	titleStr.replaceNamePlural(creature->getId());
-	title = std::make_shared<CLabel>(150, 34, FONT_BIG, ETextAlignment::CENTER, Colors::YELLOW, titleStr.toString(&GAME->translator()));
+	title = WidgetLayout::label(layout["title"], Point(150, 34), FONT_BIG, ETextAlignment::CENTER, Colors::YELLOW, titleStr.toString(&GAME->translator()));
 }
 
 void CSplitWindow::setAmountText(std::string text, bool left)
