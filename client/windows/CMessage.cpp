@@ -44,6 +44,8 @@ static std::array<std::vector<std::shared_ptr<IImage>>, PlayerColor::PLAYER_LIMI
 /// 信息弹窗外观：默认（大地图）与城镇各一份，第一次用到时读；dispose 时释放（边框图要在渲染器关掉前放掉）
 static std::optional<InfoWindowStyle> defaultStyleCache;
 static std::optional<InfoWindowStyle> townStyleCache;
+/// 按文件名读的外观（namedStyle），同样 dispose 时释放
+static std::map<std::string, InfoWindowStyle> namedStyleCache;
 
 namespace
 {
@@ -117,6 +119,14 @@ const InfoWindowStyle & CMessage::townInfoWindowStyle()
 	return *townStyleCache;
 }
 
+const InfoWindowStyle & CMessage::namedStyle(const std::string & file)
+{
+	auto it = namedStyleCache.find(file);
+	if(it == namedStyleCache.end())
+		it = namedStyleCache.emplace(file, loadInfoWindowStyle(file)).first;
+	return it->second;
+}
+
 const InfoWindowStyle & CMessage::dialogStyle()
 {
 	if(townInfoWindowStyle().custom && !ENGINE->windows().findWindows<CCastleInterface>().empty())
@@ -151,6 +161,7 @@ void CMessage::dispose()
 		item.clear();
 	defaultStyleCache.reset();
 	townStyleCache.reset();
+	namedStyleCache.clear();
 }
 
 /// State of line breaking after some symbols of the text were consumed

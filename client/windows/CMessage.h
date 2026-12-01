@@ -62,6 +62,9 @@ public:
 	static const InfoWindowStyle & infoWindowStyle();
 	/// 城镇里的信息弹窗外观（townInfoWindow.json；模组没给时 custom = false）
 	static const InfoWindowStyle & townInfoWindowStyle();
+	/// 按文件读一份外观（格式同 infoWindow.json），按文件名缓存，dispose 时释放；文件不存在时 custom = false。
+	/// 自带边框的窗口用（兵种详情窗读 gameWindows.json 的 creature.style）
+	static const InfoWindowStyle & namedStyle(const std::string & file);
 	/// 新开弹窗该用的外观：有城镇界面开着且模组给了城镇外观时用城镇外观，否则用默认外观。
 	/// 弹窗在构造时取一次并一直用它（关城镇界面前弹窗总是先关）
 	static const InfoWindowStyle & dialogStyle();

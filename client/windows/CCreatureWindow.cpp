@@ -52,7 +52,7 @@
 #include "../../lib/json/JsonNode.h"
 
 /// 弟子详情（兵种信息）窗口的模组布局：gameWindows.json 的 "creature" 节，没有时为空节点、一律按原版。
-/// "scroll": true 时改用信息弹窗的宣纸卷轴（底纹、八块边框，见 config/widgets/infoWindow.json）；
+/// "style": 外观 JSON 路径（格式同 config/widgets/infoWindow.json：底纹、八块边框、边距、正文 {} 高亮色），给了就用它画底纹和外框、不画原版金边；
 /// "colors": 原版写死字色换色（见 WidgetLayout::remapColor）；"bonusSource": 特性来源字色与框色、"outline": false 不描黑边；
 /// "buttons": {"dismiss", "exit", "upgrade"} 换图换位（见 WidgetLayout::applyButton）
 static const JsonNode & creatureLayout()
@@ -60,15 +60,20 @@ static const JsonNode & creatureLayout()
 	return WidgetLayout::cached("config/widgets/gameWindows.json")["creature"];
 }
 
-static bool creatureScroll()
+/// 布局 "style" 指的外观；没给或文件不存在时 nullptr（原版棕底金边）
+static const InfoWindowStyle * creatureStyle()
 {
-	return creatureLayout()["scroll"].Bool() && CMessage::infoWindowStyle().custom;
+	const JsonNode & style = creatureLayout()["style"];
+	if(!style.isString())
+		return nullptr;
+	const InfoWindowStyle & loaded = CMessage::namedStyle(style.String());
+	return loaded.custom ? &loaded : nullptr;
 }
 
-/// 卷轴样式不画原版金边、不要矩形投影（卷轴边框画在窗口外沿）
+/// 自带外观时不画原版金边、不要矩形投影（外框画在窗口外沿）
 static int creatureWindowOptions(int options)
 {
-	if(creatureScroll())
+	if(creatureStyle())
 		return (options & ~CWindowObject::BORDERED) | CWindowObject::SHADOW_DISABLED;
 	return options;
 }
@@ -369,6 +374,9 @@ CStackWindow::BonusLineSection::BonusLineSection(CStackWindow * owner, size_t li
 				icon[leftRight] = std::make_shared<CPicture>(bi.imagePath, position.x, position.y);
 
 			description[leftRight] = std::make_shared<CMultiLineLabel>(Rect(position.x + 60, position.y, 137, 50), FONT_TINY, ETextAlignment::TOPLEFT, creatureColor(Colors::WHITE), bi.description);
+			// 特性名写在 {} 里：原版黄字，换成外观的高亮色（纸底上黄字看不清）
+			if(const auto * style = creatureStyle())
+				description[leftRight]->highlightColor = style->highlightColor;
 			drawBonusSource(leftRight, Point(position.x - 1, position.y - 1), bi);
 		}
 	}
@@ -978,7 +986,8 @@ void CStackWindow::init()
 {
 	OBJECT_CONSTRUCTION;
 
-	backgroundTexture = std::make_shared<CFilledTexture>(creatureScroll() ? CMessage::infoWindowStyle().background : ImagePath::builtin("DIBOXBCK"), pos);
+	const InfoWindowStyle * style = creatureStyle();
+	backgroundTexture = std::make_shared<CFilledTexture>(style ? style->background : ImagePath::builtin("DIBOXBCK"), pos);
 
 	if(!info->stackNode)
 	{
@@ -1004,8 +1013,8 @@ void CStackWindow::init()
 void CStackWindow::showAll(Canvas & to)
 {
 	CWindowObject::showAll(to);
-	if(creatureScroll())
-		CMessage::drawInfoWindowBorder(GAME->interface() ? GAME->interface()->playerID : PlayerColor(1), to, pos.x, pos.y, pos.w, pos.h);
+	if(const auto * style = creatureStyle())
+		CMessage::drawInfoWindowBorder(*style, GAME->interface() ? GAME->interface()->playerID : PlayerColor(1), to, pos.x, pos.y, pos.w, pos.h);
 }
 
 void CStackWindow::keyPressed(EShortcut key)
