@@ -13,8 +13,10 @@
 
 #include "../../lib/texts/MetaString.h"
 #include "../../lib/filesystem/ResourcePath.h"
+#include "../../lib/battle/BattleSide.h"
 
 struct BattleResult;
+class JsonNode;
 
 class CLabel;
 class CButton;
@@ -44,12 +46,23 @@ private:
 	/// 折损兵头像下的框（模组布局 "casualtyFrame"），先于头像建、画在下面
 	std::vector<std::shared_ptr<CPicture>> casualtyFrames;
 	std::vector<std::shared_ptr<CAnimImage>> icons;
+	/// 折损兵头像上的罩（模组布局 "casualtyOverlay"，如把方头像罩成圆的泥金环），晚于头像建、画在上面
+	std::vector<std::shared_ptr<CPicture>> casualtyOverlays;
+	/// 两方头像角上的胜 / 败 / 遁 / 和印（模组布局 "seals"）
+	std::vector<std::shared_ptr<CPicture>> seals;
+	/// 本方修士的修为进度条：槽、填充（填充按进度裁宽）（模组布局 "experience"）
+	std::shared_ptr<CPicture> experienceTrack;
+	std::shared_ptr<CPicture> experienceFill;
 	std::shared_ptr<CTextBox> description;
 	std::shared_ptr<VideoWidget> videoPlayer;
 	std::shared_ptr<CPicture> resultArtwork;
 	CPlayerInterface & owner;
 
 	BattleResultResources getResources(const BattleResult & br);
+	/// 主将名下一行：修士写“流派 · N级”，野怪写“野生妖兽”，没有修士守城写“宗门驻守”
+	std::string sideSubtitle(const BattleResult & br, BattleSide side) const;
+	/// 本方修士得了修为时建“修为 +N”、进度条和“现有 / 下一级”（模组布局 "experience"）
+	void addExperience(const BattleResult & br, const JsonNode & node);
 
 	void buttonPressed(int button); //internal function for button callbacks
 public:
