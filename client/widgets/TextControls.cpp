@@ -479,7 +479,7 @@ void CGStatusBar::setEnteringMode(bool on)
 	else
 	{
 		//assert(enteringText == true);
-		alignment = ETextAlignment::CENTER;
+		alignment = defaultAlignment;
 		ENGINE->input().stopTextInput();
 		setText(hoverText);
 	}
@@ -515,6 +515,7 @@ void CGStatusBar::clear()
 CGStatusBar::CGStatusBar(std::shared_ptr<CIntObject> background_, EFonts Font, ETextAlignment Align, const ColorRGBA & Color)
 	: CLabel(background_->pos.x, background_->pos.y, Font, Align, Color, "", background_->pos.w)
 	, enteringText(false)
+	, defaultAlignment(Align)
 {
 	addUsedEvents(LCLICK);
 
@@ -528,6 +529,7 @@ CGStatusBar::CGStatusBar(std::shared_ptr<CIntObject> background_, EFonts Font, E
 CGStatusBar::CGStatusBar(int x, int y)
 	: CLabel(x, y, FONT_SMALL, ETextAlignment::CENTER)
 	, enteringText(false)
+	, defaultAlignment(ETextAlignment::CENTER)
 {
 	 // without background
 	addUsedEvents(LCLICK);
@@ -536,6 +538,7 @@ CGStatusBar::CGStatusBar(int x, int y)
 CGStatusBar::CGStatusBar(int x, int y, const ImagePath & name, int maxw)
 	: CLabel(x, y, FONT_SMALL, ETextAlignment::CENTER)
 	, enteringText(false)
+	, defaultAlignment(ETextAlignment::CENTER)
 {
 	addUsedEvents(LCLICK);
 
@@ -597,6 +600,11 @@ Point CGStatusBar::getBorderSize()
 	case ETextAlignment::TOPCENTER:   return Point(pos.w / 2, borderSize.y);
 	case ETextAlignment::CENTER:      return Point(pos.w / 2, pos.h / 2);
 	case ETextAlignment::BOTTOMRIGHT: return Point(pos.w - borderSize.x, pos.h - borderSize.y);
+	// 布局 JSON 可把状态栏改成靠左/靠右（竖直居中）：左右各留 borderSize.x 的边。
+	// blitLine 对靠右对齐是“加上边距再加宽度减字宽”，所以靠右时边距取负
+	case ETextAlignment::CENTERLEFT:  return Point(borderSize.x, 0);
+	case ETextAlignment::CENTERRIGHT: return Point(-borderSize.x, 0);
+	case ETextAlignment::TOPRIGHT:    return Point(-borderSize.x, borderSize.y);
 	}
 	assert(0);
 	return Point();

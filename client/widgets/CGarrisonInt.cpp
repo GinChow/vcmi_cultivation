@@ -496,7 +496,11 @@ CGarrisonSlot::CGarrisonSlot(CGarrisonInt * Owner, int x, int y, SlotID IID, EGa
 			? ETextAlignment::CENTER
 			: ETextAlignment::BOTTOMRIGHT;
 
-	stackCount = std::make_shared<CLabel>(labelPosW, labelPosH, owner->smallIcons ? FONT_TINY : FONT_MEDIUM, labelAlignment, Colors::WHITE);
+	// 布局给了兵数字幕样式（如信息栏宣纸底要深色字）时按布局，否则按原版
+	if(owner->stackCountStyle)
+		stackCount = owner->stackCountStyle->create("");
+	else
+		stackCount = std::make_shared<CLabel>(labelPosW, labelPosH, owner->smallIcons ? FONT_TINY : FONT_MEDIUM, labelAlignment, Colors::WHITE);
 
 	update();
 }
@@ -762,7 +766,7 @@ void CGarrisonInt::bulkSplitAndRebalanceStack(const CGarrisonSlot * selected)
 	GAME->interface()->cb->bulkSplitAndRebalanceStack(armedObjs[type]->id, selected->ID);
 }
 
-CGarrisonInt::CGarrisonInt(const Point & position, int inx, const Point & garsOffset, const CArmedInstance * s1, const CArmedInstance * s2, bool _removableUnits, bool smallImgs, ESlotsLayout _layout)
+CGarrisonInt::CGarrisonInt(const Point & position, int inx, const Point & garsOffset, const CArmedInstance * s1, const CArmedInstance * s2, bool _removableUnits, bool smallImgs, ESlotsLayout _layout, std::optional<WidgetLayout::TextStyle> countStyle)
 	: highlighted(nullptr)
 	, inSplittingMode(false)
 	, interx(inx)
@@ -770,6 +774,7 @@ CGarrisonInt::CGarrisonInt(const Point & position, int inx, const Point & garsOf
 	, smallIcons(smallImgs)
 	, removableUnits(_removableUnits)
 	, layout(_layout)
+	, stackCountStyle(std::move(countStyle))
 {
 	OBJECT_CONSTRUCTION;
 

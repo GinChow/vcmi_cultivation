@@ -10,6 +10,8 @@
 #pragma once
 
 #include "../gui/CIntObject.h"
+#include "../widgets/MiscWidgets.h"
+#include "../widgets/WidgetLayout.h"
 #include "CConfigHandler.h"
 #include "../../lib/filesystem/ResourcePath.h"
 #include "../../lib/gameState/InfoAboutArmy.h"
@@ -32,39 +34,92 @@ class CLabel;
 class CMultiLineLabel;
 class LRClickableArea;
 
+/// 大地图信息栏布局：大地图布局 JSON 里 adventureInfobar 控件的 "layout"（纯客户端显示）。
+/// 缺的项一律取原版写死的值（按 192×192 原版信息栏），所以不写 "layout" 时与原版逐像素一致。
+/// 坐标都相对内容原点（信息栏左上角 + offset）。完整键名见 fromJson 的注释。
+struct InfoBarLayout
+{
+	/// 各状态的底图："backgrounds": {"empty"|"hero"|"town"|"date"|"enemyTurn"|"gameStatus"|"components":
+	/// "图片路径" 或 {"image", "x", "y"} 或 false（不要底图）}
+	struct Background
+	{
+		ImagePath image;  ///< 为空时不画底图
+		Point position;
+	};
+
+	/// 一排图标：{"x", "y", "step"}，step 写整数是横向间距，写 {"x","y"} 是逐个偏移
+	struct IconRow
+	{
+		std::optional<int> x;          ///< 为空时按各处原版算法（如旗帜接在标签右边 4 像素）
+		int y = 0;
+		std::optional<Point> step;     ///< 为空时按各处原版算法（如旗帜按图宽紧挨）
+	};
+
+	Point offset;                      ///< 内容相对信息栏左上角的偏移，原版 (8,12)
+
+	Background emptyBackground;        ///< 原版无
+	Background heroBackground;         ///< 原版 ADSTATHR
+	Background townBackground;         ///< 原版 ADSTATCS
+	Background dateBackground;         ///< 原版无（新一天动画铺满）
+	Background enemyTurnBackground;    ///< 原版 ADSTATNX
+	Background gameStatusBackground;   ///< 原版 ADSTATIN
+	Background componentsBackground;   ///< 原版 ADSTATOT 画在 (1,0)
+
+	/// 英雄、城镇简介：同一份 "hero" / "town" 读两遍，没写的项各按普通版、拖兵版的原版值
+	HeroTooltipLayout hero;
+	HeroTooltipLayout heroInteractive;
+	TownTooltipLayout town;
+	TownTooltipLayout townInteractive;
+
+	std::optional<Point> dateAnimation;      ///< 新一天/新一周动画，原版 (1,0)；"animation": false 时为空（不画）
+	WidgetLayout::TextStyle dateLabel;       ///< 原版 (95,31) medium 白 居中
+
+	Point enemyBanner;                       ///< CREST58 旗，原版 (20,51)
+	Point enemyHourglass;                    ///< HOURGLAS 沙漏，原版 (99,51)
+	Point enemySand;                         ///< HOURSAND 沙，原版 (99,51)
+
+	WidgetLayout::TextStyle allyLabel;       ///< 原版 (10,106) small 白 左上对齐
+	WidgetLayout::TextStyle enemyLabel;      ///< 原版 (10,136) small 白 左上对齐
+	IconRow allyFlags;                       ///< ITGFLAGS，原版 x = 标签右缘 + 4，y 102，按旗宽紧挨
+	IconRow enemyFlags;                      ///< 原版 x = 标签右缘 + 4，y 132，按旗宽紧挨
+	IconRow halls;                           ///< itmtl 四级大厅图标，原版 (6,11) 间距 42
+	WidgetLayout::TextStyle hallCounts;      ///< 各级大厅数量，原版 (26,64) small 白 居中，间距跟大厅图标
+	Point hallCountStep;                     ///< 原版 (42,0)
+
+	Rect componentsArea;                     ///< 拾取提示的内容框，原版 (4,4,168,160)；有说明文字时图标排在文字下方
+	std::optional<Rect> componentsText;      ///< 写了时说明文字单独放这个框（竖直居中），图标占满 componentsArea
+	ColorRGBA componentsTextColor;           ///< 原版白
+
+	static std::shared_ptr<const InfoBarLayout> fromJson(const JsonNode & config);
+};
+
 /// Info box which shows next week/day information, hold the current date
 class CInfoBar : public CIntObject
 {
 private:
-	/// Infobar actually have a fixed size
-	/// Declare before to compute correct size of widgets
-	static constexpr int width = 192;
-	static constexpr int height = 192;
+	/// 拾取提示内容框的内边距（原版写死 4）
 	static constexpr int offset = 4;
 
 	//all visible information located in one object - for ease of replacing
 	class CVisibleInfo : public CIntObject
 	{
 	public:
-		static constexpr int offset_x = 8;
-		static constexpr int offset_y = 12;
-
 		void show(Canvas & to) override;
 
 	protected:
 		std::shared_ptr<CPicture> background;
 		std::list<std::shared_ptr<CIntObject>> forceRefresh;
 
-		CVisibleInfo();
+		/// 内容放在信息栏左上角 + layout.offset
+		explicit CVisibleInfo(const InfoBarLayout & layout);
+		/// 按布局建底图（要在派生类的 OBJECT_CONSTRUCTION 里最先调用，保证画在最底下）
+		void createBackground(const InfoBarLayout::Background & config);
 	};
-
-	static constexpr int data_width = width - 2 * CVisibleInfo::offset_x;
-	static constexpr int data_height = height - 2 * CVisibleInfo::offset_y;
 
 	class EmptyVisibleInfo : public CVisibleInfo
 	{
 	public:
-		EmptyVisibleInfo();
+		explicit EmptyVisibleInfo(const InfoBarLayout & layout);
 	};
 
 	class VisibleHeroInfo : public CVisibleInfo
@@ -72,14 +127,14 @@ private:
 		std::shared_ptr<CIntObject>      heroTooltip; //should have CHeroTooltip or CInteractableHeroTooltip;
 		std::shared_ptr<LRClickableArea> wikiPortrait;
 	public:
-		VisibleHeroInfo(const CGHeroInstance * hero);
+		VisibleHeroInfo(const CGHeroInstance * hero, const InfoBarLayout & layout);
 	};
 
 	class VisibleTownInfo : public CVisibleInfo
 	{
 		std::shared_ptr<CIntObject> townTooltip; //should have CTownTooltip or CInteractableTownTooltip;
 	public:
-		VisibleTownInfo(const CGTownInstance * town);
+		VisibleTownInfo(const CGTownInstance * town, const InfoBarLayout & layout);
 	};
 
 	class VisibleDateInfo : public CVisibleInfo
@@ -89,7 +144,7 @@ private:
 
 		AnimationPath getNewDayName();
 	public:
-		VisibleDateInfo();
+		explicit VisibleDateInfo(const InfoBarLayout & layout);
 	};
 
 	class VisibleEnemyTurnInfo : public CVisibleInfo
@@ -98,7 +153,7 @@ private:
 		std::shared_ptr<CShowableAnim> glass;
 		std::shared_ptr<CShowableAnim> sand;
 	public:
-		VisibleEnemyTurnInfo(PlayerColor player);
+		VisibleEnemyTurnInfo(PlayerColor player, const InfoBarLayout & layout);
 	};
 
 	class VisibleGameStatusInfo : public CVisibleInfo
@@ -110,7 +165,7 @@ private:
 		std::vector<std::shared_ptr<CAnimImage>> hallIcons;
 		std::vector<std::shared_ptr<CLabel>> hallLabels;
 	public:
-		VisibleGameStatusInfo();
+		explicit VisibleGameStatusInfo(const InfoBarLayout & layout);
 	};
 
 	class VisibleComponentInfo : public CVisibleInfo
@@ -131,8 +186,8 @@ private:
 				tiny(tiny)
 			{}
 		};
-		VisibleComponentInfo(const Cache & c): VisibleComponentInfo(c.compsToDisplay, c.message, c.textH, c.tiny) {}
-		VisibleComponentInfo(const std::vector<Component> & compsToDisplay, std::string message, int textH, bool tiny);
+		VisibleComponentInfo(const Cache & c, const InfoBarLayout & layout): VisibleComponentInfo(c.compsToDisplay, c.message, c.textH, c.tiny, layout) {}
+		VisibleComponentInfo(const std::vector<Component> & compsToDisplay, std::string message, int textH, bool tiny, const InfoBarLayout & layout);
 	};
 
 	enum class EState
@@ -151,6 +206,7 @@ private:
 		bool operator==(const HeroInfoSource & other) const = default;
 	};
 
+	std::shared_ptr<const InfoBarLayout> layout;
 	std::shared_ptr<CVisibleInfo> visibleInfo;
 	std::optional<HeroInfoSource> visibleHeroInfoSource;
 	EState state;
@@ -178,8 +234,8 @@ private:
 	void playNewDaySound();
 	void setTimer(uint32_t msToTrigger);
 public:
-	CInfoBar(const Rect & pos);
-	CInfoBar(const Point & pos);
+	/// 尺寸取 pos（布局 JSON 的 "area"）；layout 为空时按原版布局
+	explicit CInfoBar(const Rect & pos, std::shared_ptr<const InfoBarLayout> layout = nullptr);
 
 	/// show new day/week animation
 	void showDate();

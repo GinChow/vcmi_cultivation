@@ -27,6 +27,7 @@
 #include "../widgets/Buttons.h"
 #include "../widgets/Images.h"
 #include "../widgets/TextControls.h"
+#include "../widgets/WidgetLayout.h"
 
 #include "../CPlayerInterface.h"
 #include "../PlayerLocalState.h"
@@ -103,7 +104,9 @@ Rect AdventureMapWidget::readArea(const JsonNode & source, const Rect & bounding
 {
 	const auto & object = source.Struct();
 
-	if(object.count("left") + object.count("width") + object.count("right") != 2)
+	// 水平方向除了 left/width/right 三选二，还可写 "hcenter" + "width"：在外框里水平居中，hcenter 是居中后再向右挪的像素
+	if(object.count("left") + object.count("width") + object.count("right") + object.count("hcenter") != 2
+		|| (object.count("hcenter") && !object.count("width")))
 		logGlobal->error("Invalid area definition in widget! Unable to load width!");
 
 	if(object.count("top") + object.count("height") + object.count("bottom") != 2)
@@ -120,7 +123,9 @@ Rect AdventureMapWidget::readArea(const JsonNode & source, const Rect & bounding
 	Point topLeft(left, top);
 	Point dimensions(width, height);
 
-	if(source["left"].isNull())
+	if(!source["hcenter"].isNull())
+		topLeft.x = (boundingBox.w - width) / 2 + source["hcenter"].Integer();
+	else if(source["left"].isNull())
 		topLeft.x = boundingBox.w - right - width;
 
 	if(source["width"].isNull())
@@ -138,7 +143,8 @@ Rect AdventureMapWidget::readArea(const JsonNode & source, const Rect & bounding
 std::shared_ptr<CIntObject> AdventureMapWidget::buildInfobox(const JsonNode & input)
 {
 	Rect area = readTargetArea(input["area"]);
-	infoBar = std::make_shared<CInfoBar>(area);
+	// "layout"：信息栏内部排布（底图、各元素坐标、字体字色），不写时按原版
+	infoBar = std::make_shared<CInfoBar>(area, InfoBarLayout::fromJson(input["layout"]));
 	return infoBar;
 }
 
@@ -246,6 +252,9 @@ std::shared_ptr<CIntObject> AdventureMapWidget::buildMapHeroList(const JsonNode 
 
 	auto result = std::make_shared<CHeroList>(itemsCount, area, item.topLeft() - area.topLeft(), itemOffset, GAME->interface()->localState->getWanderingHeroes().size());
 
+	// 可选底图（贴在名册左上角，不平铺），不写时按原版整块涂黑
+	if(input["background"].isString())
+		result->setBackground(ImagePath::fromJson(input["background"]));
 
 	if(!input["scrollUp"].isNull())
 		result->setScrollUpButton(std::dynamic_pointer_cast<CButton>(buildMapButton(input["scrollUp"])));
@@ -279,6 +288,9 @@ std::shared_ptr<CIntObject> AdventureMapWidget::buildMapTownList(const JsonNode 
 
 	auto result = std::make_shared<CTownList>(itemsCount, area, item.topLeft() - area.topLeft(), itemOffset, GAME->interface()->localState->getOwnedTowns().size());
 
+	// 可选底图（贴在名册左上角，不平铺），不写时按原版整块涂黑
+	if(input["background"].isString())
+		result->setBackground(ImagePath::fromJson(input["background"]));
 
 	if(!input["scrollUp"].isNull())
 		result->setScrollUpButton(std::dynamic_pointer_cast<CButton>(buildMapButton(input["scrollUp"])));
@@ -328,7 +340,18 @@ std::shared_ptr<CIntObject> AdventureMapWidget::buildStatusBar(const JsonNode & 
 
 	auto background = std::make_shared<CFilledTexture>(image, area);
 
-	return CGStatusBar::create(background);
+	// 字体、字色、对齐可由布局改（浅色宣纸底上原版白字看不清）；不写时保持原版：小号字、白色、居中。
+	// 状态栏只有一行，"left" / "right" 按竖直居中处理（CENTERLEFT / CENTERRIGHT，左右各留 5 像素），
+	// 其余对齐名照 WidgetLayout::alignment
+	const EFonts font = WidgetLayout::font(input["font"], FONT_SMALL);
+	const ColorRGBA color = WidgetLayout::color(input["color"], Colors::WHITE);
+	ETextAlignment alignment = WidgetLayout::alignment(input["alignment"], ETextAlignment::CENTER);
+	if(input["alignment"].String() == "left")
+		alignment = ETextAlignment::CENTERLEFT;
+	else if(input["alignment"].String() == "right")
+		alignment = ETextAlignment::CENTERRIGHT;
+
+	return CGStatusBar::create(background, font, alignment, color);
 }
 
 std::shared_ptr<CIntObject> AdventureMapWidget::buildTexturePlayerColored(const JsonNode & input)

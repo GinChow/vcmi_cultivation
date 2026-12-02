@@ -10,6 +10,8 @@
 #pragma once
 
 #include "../gui/CIntObject.h"
+#include "CGarrisonInt.h"
+#include "WidgetLayout.h"
 #include "../../lib/networkPacks/Component.h"
 
 class CGGarrison;
@@ -58,16 +60,84 @@ public:
 	void showPopupWindow(const Point & cursorPosition) override;
 };
 
+/// 英雄/城镇简介（大地图信息栏、右键弹窗）的布局。
+/// 各 original() 是原版写死的坐标，read() 只覆盖布局 JSON 里写了的项，所以不给布局时与原版逐像素一致。
+/// 坐标都相对简介控件左上角。
+
+/// 兵格部分：名字 + 七个兵格 + 兵数字幕。JSON：
+/// "name": {文字样式}, "army": {"slots": [{"x","y"} ×7], "count": {文字样式，x/y 是相对兵格左上角的偏移}}
+struct ArmyTooltipLayout
+{
+	WidgetLayout::TextStyle name;     ///< 原版 (66,3) small 白 左上对齐
+	std::vector<Point> slots;         ///< 原版 (36,73)(72,73)(108,73)(18,122)(54,122)(90,122)(126,122)，CPRSMALL 小兵像
+	WidgetLayout::TextStyle count;    ///< 原版相对兵格 (17,39) tiny 白 居中
+
+	static const ArmyTooltipLayout & original();
+	static ArmyTooltipLayout read(const JsonNode & node, const ArmyTooltipLayout & fallback);
+};
+
+/// 勾了“信息栏拖兵”（gameTweaks.infoBarCreatureManagement）时的驻军格 CGarrisonInt。JSON：
+/// "garrison": {"x", "y", "layout": "oneRow"|"twoRows"|"reversedTwoRows", "interval", "count": {文字样式}}
+struct GarrisonLayout
+{
+	Point position;                                   ///< 原版 (0,73)
+	CGarrisonInt::ESlotsLayout layout;                ///< 原版 reversedTwoRows（上 3 下 4）
+	int interval = 4;                                 ///< 格距，原版 4（小图标 32 宽，格心距 36）
+	std::optional<WidgetLayout::TextStyle> count;     ///< 不写时 CGarrisonInt 按原版画兵数
+
+	static GarrisonLayout original();
+	static GarrisonLayout read(const JsonNode & node, const GarrisonLayout & fallback);
+};
+
+/// 英雄简介。JSON（各键都可省）：
+/// "portrait", "name", "primarySkills": {"positions": [{"x","y"} ×4], 字体/颜色/对齐/maxWidth},
+/// "mana", "morale", "luck", "army", "garrison"
+struct HeroTooltipLayout
+{
+	ArmyTooltipLayout army;                      ///< 名字 + 兵格（拖兵版只用其中的名字）
+	Point portrait;                              ///< PortraitsLarge 头像，原版 (3,2)
+	std::vector<Point> primarySkills;            ///< 四个主属性数字，原版 (77,60)(104,60)(132,60)(160,60)，拖兵版 y=59
+	WidgetLayout::TextStyle primarySkillText;    ///< 主属性数字共用样式（position 不用），原版 small 白 居中 maxWidth 25
+	WidgetLayout::TextStyle mana;                ///< 灵力，原版 (158,100) tiny 白 居中 maxWidth 30，拖兵版 y=99
+	Point morale;                                ///< IMRL22，原版 (5,74)
+	Point luck;                                  ///< ILCK22，原版 (5,91)
+	GarrisonLayout garrison;                     ///< 拖兵版驻军格
+
+	/// interactive = 拖兵版（CInteractableHeroTooltip）的原版坐标，与普通版差 1 像素
+	static const HeroTooltipLayout & original(bool interactive = false);
+	static HeroTooltipLayout read(const JsonNode & node, const HeroTooltipLayout & fallback);
+};
+
+/// 城镇简介。JSON（各键都可省）：
+/// "townImage", "name", "fort", "hall", "income", "garrisonedHero", "siloResource", "siloResourcePair": [{..},{..}],
+/// "marketArea": {"x","y","w","h"}, "army", "garrison"
+struct TownTooltipLayout
+{
+	ArmyTooltipLayout army;                      ///< 名字 + 兵格（拖兵版只用其中的名字）
+	Point townImage;                             ///< itpt 城镇图（本回合是否已建由图帧区分），原版 (3,2)；拖兵版百科点击区跟着它
+	Point fort;                                  ///< ITMCLS 要塞/城堡图标，原版 (105,31)；拖兵版快捷招兵点击区跟着它
+	Point hall;                                  ///< ITMTLS 大厅图标，原版 (67,31)；拖兵版快捷大厅点击区跟着它
+	WidgetLayout::TextStyle income;              ///< 每日金币收入，原版 (157,58) tiny 白 居中
+	Point garrisonedHero;                        ///< TOWNQKGH 驻城英雄标记，原版 (149,76)
+	Point siloResource;                          ///< 资源仓（单种资源）SMALRES，原版 (7,81)
+	std::array<Point, 2> siloResourcePair;       ///< 资源仓（木+石），原版 (7,75)(7,88)
+	Rect marketArea;                             ///< 拖兵版快捷坊市点击区，原版 (143,31,30,34)
+	GarrisonLayout garrison;                     ///< 拖兵版驻军格
+
+	static const TownTooltipLayout & original(bool interactive = false);
+	static TownTooltipLayout read(const JsonNode & node, const TownTooltipLayout & fallback);
+};
+
 /// base class for hero/town tooltips
 class CArmyTooltip : public CIntObject
 {
 	std::shared_ptr<CLabel> title;
 	std::vector<std::shared_ptr<CAnimImage>> icons;
 	std::vector<std::shared_ptr<CLabel>> subtitles;
-	void init(const InfoAboutArmy & army);
+	void init(const InfoAboutArmy & army, const ArmyTooltipLayout & layout);
 public:
-	CArmyTooltip(Point pos, const InfoAboutArmy & army);
-	CArmyTooltip(Point pos, const CArmedInstance * army);
+	CArmyTooltip(Point pos, const InfoAboutArmy & army, const ArmyTooltipLayout & layout = ArmyTooltipLayout::original());
+	CArmyTooltip(Point pos, const CArmedInstance * army, const ArmyTooltipLayout & layout = ArmyTooltipLayout::original());
 };
 
 /// base class garrison tooltips
@@ -91,10 +161,10 @@ class CHeroTooltip : public CArmyTooltip
 	std::shared_ptr<CAnimImage> morale;
 	std::shared_ptr<CAnimImage> luck;
 
-	void init(const InfoAboutHero & hero);
+	void init(const InfoAboutHero & hero, const HeroTooltipLayout & layout);
 public:
-	CHeroTooltip(Point pos, const InfoAboutHero & hero);
-	CHeroTooltip(Point pos, const CGHeroInstance * hero);
+	CHeroTooltip(Point pos, const InfoAboutHero & hero, const HeroTooltipLayout & layout = HeroTooltipLayout::original());
+	CHeroTooltip(Point pos, const CGHeroInstance * hero, const HeroTooltipLayout & layout = HeroTooltipLayout::original());
 };
 
 /// Class for HD mod-like interactable infobox tooltip. Does not have any background!
@@ -107,9 +177,9 @@ class CInteractableHeroTooltip : public CIntObject
 	std::shared_ptr<CAnimImage> luck;
 	std::shared_ptr<CGarrisonInt> garrison;
 
-	void init(const InfoAboutHero & hero);
+	void init(const InfoAboutHero & hero, const HeroTooltipLayout & layout);
 public:
-	CInteractableHeroTooltip(Point pos, const CGHeroInstance * hero);
+	CInteractableHeroTooltip(Point pos, const CGHeroInstance * hero, const HeroTooltipLayout & layout = HeroTooltipLayout::original(true));
 };
 
 /// Class for town tooltip. Does not have any background!
@@ -125,10 +195,10 @@ class CTownTooltip : public CArmyTooltip
 	std::shared_ptr<CAnimImage> res1;
 	std::shared_ptr<CAnimImage> res2;
 
-	void init(const InfoAboutTown & town);
+	void init(const InfoAboutTown & town, const TownTooltipLayout & layout);
 public:
-	CTownTooltip(Point pos, const InfoAboutTown & town);
-	CTownTooltip(Point pos, const CGTownInstance * town);
+	CTownTooltip(Point pos, const InfoAboutTown & town, const TownTooltipLayout & layout = TownTooltipLayout::original());
+	CTownTooltip(Point pos, const CGTownInstance * town, const TownTooltipLayout & layout = TownTooltipLayout::original());
 };
 
 /// Class for HD mod-like interactable infobox tooltip. Does not have any background!
@@ -149,9 +219,9 @@ class CInteractableTownTooltip : public CIntObject
 	std::shared_ptr<LRClickableArea> fastTownHall;
 	std::shared_ptr<LRClickableArea> fastArmyPurchase;
 
-	void init(const CGTownInstance * town);
+	void init(const CGTownInstance * town, const TownTooltipLayout & layout);
 public:
-	CInteractableTownTooltip(Point pos, const CGTownInstance * town);
+	CInteractableTownTooltip(Point pos, const CGTownInstance * town, const TownTooltipLayout & layout = TownTooltipLayout::original(true));
 };
 
 /// draws picture with creature on background, use Animated=true to get animation

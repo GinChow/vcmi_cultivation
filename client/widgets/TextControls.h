@@ -133,6 +133,8 @@ class CGStatusBar : public CLabel, public std::enable_shared_from_this<CGStatusB
 	std::string hoverText;
 	std::string consoleText;
 	bool enteringText;
+	/// 构造时给的对齐（布局 JSON 可改）；聊天输入结束后恢复成它，而不是写死的居中
+	ETextAlignment defaultAlignment;
 
 	CGStatusBar(std::shared_ptr<CIntObject> background_, EFonts Font = FONT_SMALL, ETextAlignment Align = ETextAlignment::CENTER, const ColorRGBA & Color = Colors::WHITE);
 	CGStatusBar(int x, int y, const ImagePath & name, int maxw = -1);

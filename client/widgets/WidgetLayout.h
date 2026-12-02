@@ -11,6 +11,7 @@
 
 #include "../render/EFont.h"
 #include "../render/Colors.h"
+#include "../gui/TextAlignment.h"
 #include "../../lib/Point.h"
 #include "../../lib/Rect.h"
 #include "../../lib/filesystem/ResourcePath.h"
@@ -22,7 +23,6 @@ VCMI_LIB_NAMESPACE_END
 class CLabel;
 class CSlider;
 class CButton;
-enum class ETextAlignment;
 
 /// 读窗口布局 JSON（模组换皮用，如 config/widgets/heroWindow.json）的小工具。
 /// 每个读取函数都带默认值：JSON 里没写这一项时返回默认值，所以引擎在没有布局文件时保持原版排布。
@@ -49,9 +49,10 @@ Point point(const JsonNode & node, const Point & fallback);
 Rect rect(const JsonNode & node, const Rect & fallback);
 /// "big" / "medium" / "small" / "tiny" / "calisto"
 EFonts font(const JsonNode & node, EFonts fallback);
-/// "left"（左上角定位）/ "center"（中心点定位）/ "right"（右上角定位）
+/// "left"（左上角定位）/ "center"（中心点定位）/ "right"（右上角定位）/ "centerLeft" / "centerRight" /
+/// "topCenter" / "bottomLeft" / "bottomCenter" / "bottomRight"
 ETextAlignment alignment(const JsonNode & node, ETextAlignment fallback);
-/// [r, g, b(, a)] 或颜色名
+/// [r, g, b(, a)]、"#RRGGBB"、"#RRGGBBAA" 或颜色名（config/textColors 里的）
 ColorRGBA color(const JsonNode & node, const ColorRGBA & fallback);
 AnimationPath animation(const JsonNode & node, const AnimationPath & fallback);
 ImagePath image(const JsonNode & node, const ImagePath & fallback);
@@ -61,6 +62,23 @@ void applySliderSkin(const std::shared_ptr<CSlider> & slider, const JsonNode & n
 
 /// 按钮换位置、换图：{"x", "y", "image"}，各项缺省时保持按钮原样；"hidden": true 时隐藏按钮
 void applyButton(const std::shared_ptr<CButton> & button, const JsonNode & node);
+
+/// 一段文字的样式：位置 + 字体 + 对齐 + 颜色 + 最大宽度。
+/// 布局 JSON 写作 {"x", "y", "font", "alignment", "color", "maxWidth"}，缺的项保持 fallback（原版写死的值）。
+/// 先解析成结构再建标签，用于要把布局一路传进子控件的场合（如大地图信息栏）
+struct TextStyle
+{
+	Point position;
+	EFonts font = FONT_SMALL;
+	ETextAlignment alignment = ETextAlignment::TOPLEFT;
+	ColorRGBA color = Colors::WHITE;
+	int maxWidth = 0;
+
+	/// node 不是对象时原样返回 fallback
+	static TextStyle read(const JsonNode & node, const TextStyle & fallback);
+	/// 按样式建标签，标签位置 = position + offset（offset 用于“相对某个格子”的字幕）
+	std::shared_ptr<CLabel> create(const std::string & text, const Point & offset = Point()) const;
+};
 
 /// 按 {"x", "y", "font", "alignment", "color", "highlightColor", "maxWidth"} 建标签，各项缺省时用给定的原版值
 std::shared_ptr<CLabel> label(const JsonNode & node, const Point & position, EFonts font, ETextAlignment alignment,

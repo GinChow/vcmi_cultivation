@@ -11,6 +11,7 @@
 
 #include "../widgets/Scrollable.h"
 #include "../../lib/FunctionList.h"
+#include "../../lib/filesystem/ResourcePath.h"
 
 class CGHeroInstance;
 class CGTownInstance;
@@ -18,6 +19,7 @@ class CGTownInstance;
 class CListBox;
 class CButton;
 class CAnimImage;
+class IImage;
 
 /// Base UI Element for hero\town lists
 class CList : public Scrollable
@@ -58,6 +60,13 @@ private:
 	std::shared_ptr<CButton> scrollUp;
 	std::shared_ptr<CButton> scrollDown;
 
+	/// 名册底图（布局 JSON 的 "background"）；为空时按原版整块涂黑
+	std::shared_ptr<IImage> background;
+
+	/// 有底图时，子控件自己重画要改为连带整张名册重画（先铺底图），
+	/// 否则底图透明处会留下旧项、旧选中框、按钮旧状态的残影
+	void redrawWithList(CIntObject * child) const;
+
 	void scrollBy(int distance) override;
 	void scrollPrev() override;
 	void scrollNext() override;
@@ -86,6 +95,9 @@ public:
 
 	void setScrollUpButton(std::shared_ptr<CButton> button);
 	void setScrollDownButton(std::shared_ptr<CButton> button);
+
+	/// 换底图：贴在名册左上角、按图原样（不平铺）画，代替整块涂黑
+	void setBackground(const ImagePath & image);
 
 
 	/// set of methods to switch selection

@@ -105,13 +105,30 @@ ETextAlignment alignment(const JsonNode & node, ETextAlignment fallback)
 		return ETextAlignment::CENTERLEFT;
 	if(node.String() == "centerRight")
 		return ETextAlignment::CENTERRIGHT;
+	if(node.String() == "topCenter")
+		return ETextAlignment::TOPCENTER;
+	if(node.String() == "bottomLeft")
+		return ETextAlignment::BOTTOMLEFT;
+	if(node.String() == "bottomCenter")
+		return ETextAlignment::BOTTOMCENTER;
+	if(node.String() == "bottomRight")
+		return ETextAlignment::BOTTOMRIGHT;
 	return fallback;
 }
 
 ColorRGBA color(const JsonNode & node, const ColorRGBA & fallback)
 {
 	if(node.isString())
-		return Colors::parseColor(node.String()).value_or(fallback);
+	{
+		// "#RRGGBBAA"：带透明度的十六进制色（Colors::parseColor 只认六位）
+		const std::string & text = node.String();
+		if(text.size() == 9 && text[0] == '#' && std::all_of(text.begin() + 1, text.end(), [](char c) { return std::isxdigit(static_cast<unsigned char>(c)); }))
+		{
+			const auto channel = [&text](int index) { return static_cast<ui8>(std::stoi(text.substr(1 + index * 2, 2), nullptr, 16)); };
+			return ColorRGBA(channel(0), channel(1), channel(2), channel(3));
+		}
+		return Colors::parseColor(text).value_or(fallback);
+	}
 	if(node.isVector() && node.Vector().size() >= 3)
 	{
 		const auto & v = node.Vector();
@@ -128,6 +145,27 @@ AnimationPath animation(const JsonNode & node, const AnimationPath & fallback)
 ImagePath image(const JsonNode & node, const ImagePath & fallback)
 {
 	return node.isString() ? ImagePath::fromJson(node) : fallback;
+}
+
+TextStyle TextStyle::read(const JsonNode & node, const TextStyle & fallback)
+{
+	if(!node.isStruct())
+		return fallback;
+
+	TextStyle result;
+	// 成员名与本命名空间的读取函数同名，这里要写全限定名
+	result.position = WidgetLayout::point(node, fallback.position);
+	result.font = WidgetLayout::font(node["font"], fallback.font);
+	result.alignment = WidgetLayout::alignment(node["alignment"], fallback.alignment);
+	result.color = WidgetLayout::color(node["color"], fallback.color);
+	result.maxWidth = node["maxWidth"].isNull() ? fallback.maxWidth : node["maxWidth"].Integer();
+	return result;
+}
+
+std::shared_ptr<CLabel> TextStyle::create(const std::string & text, const Point & offset) const
+{
+	const Point at = position + offset;
+	return std::make_shared<CLabel>(at.x, at.y, font, alignment, color, text, maxWidth);
 }
 
 std::shared_ptr<CLabel> label(const JsonNode & node, const Point & position, EFonts fontValue, ETextAlignment alignmentValue,

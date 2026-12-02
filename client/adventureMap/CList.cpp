@@ -27,6 +27,8 @@
 #include "../gui/WindowHandler.h"
 #include "render/Canvas.h"
 #include "render/Colors.h"
+#include "render/IImage.h"
+#include "render/IRenderHandler.h"
 
 #include "../../lib/callback/CCallback.h"
 #include "../../lib/texts/CGeneralTextHandler.h"
@@ -92,19 +94,49 @@ CList::CList(int Size, Rect widgetDimensions)
 
 void CList::showAll(Canvas & to)
 {
-	to.drawColor(pos, Colors::BLACK);
+	if(background)
+		to.draw(background, pos.topLeft());
+	else
+		to.drawColor(pos, Colors::BLACK);
 	CIntObject::showAll(to);
+}
+
+void CList::redrawWithList(CIntObject * child) const
+{
+	if(background && child)
+		child->setRedrawParent(true);
+}
+
+void CList::setBackground(const ImagePath & image)
+{
+	background = ENGINE->renderHandler().loadImage(image, EImageBlitMode::COLORKEY);
+
+	// 翻页（CListBox::updatePositions 只重画列表框）、选中变化与英雄行动力刷新（只重画该项）、
+	// 翻页按钮按下抬起（只重画按钮）都要改走 CList::showAll，先铺底图
+	redrawWithList(listBox.get());
+	for(const auto & item : listBox->getItems())
+		redrawWithList(item.get());
+	redrawWithList(scrollUp.get());
+	redrawWithList(scrollDown.get());
 }
 
 void CList::createList(Point firstItemPosition, Point itemPositionDelta, size_t listAmount)
 {
 	OBJECT_CONSTRUCTION;
-	listBox = std::make_shared<CListBox>(std::bind(&CList::createItem, this, _1), firstItemPosition, itemPositionDelta, size, listAmount);
+	// 翻页时新建的项也要跟着整张名册重画（见 redrawWithList）
+	auto create = [this](size_t index)
+	{
+		auto item = createItem(index);
+		redrawWithList(item.get());
+		return item;
+	};
+	listBox = std::make_shared<CListBox>(create, firstItemPosition, itemPositionDelta, size, listAmount);
 }
 
 void CList::setScrollUpButton(std::shared_ptr<CButton> button)
 {
 	addChild(button.get());
+	redrawWithList(button.get());
 
 	scrollUp = button;
 	scrollUp->addCallback(std::bind(&CList::scrollPrev, this));
@@ -114,6 +146,7 @@ void CList::setScrollUpButton(std::shared_ptr<CButton> button)
 void CList::setScrollDownButton(std::shared_ptr<CButton> button)
 {
 	addChild(button.get());
+	redrawWithList(button.get());
 
 	scrollDown = button;
 	scrollDown->addCallback(std::bind(&CList::scrollNext, this));

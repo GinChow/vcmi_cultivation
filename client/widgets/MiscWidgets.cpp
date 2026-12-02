@@ -31,6 +31,7 @@
 #include "render/Canvas.h"
 
 #include "../../lib/CConfigHandler.h"
+#include "../../lib/json/JsonNode.h"
 #include "../../lib/IGameSettings.h"
 #include "../../lib/GameLibrary.h"
 #include "../../lib/callback/CCallback.h"
@@ -262,7 +263,182 @@ CMinorResDataBar::CMinorResDataBar()
 
 CMinorResDataBar::~CMinorResDataBar() = default;
 
-void BuildArmyStacksUI(const InfoAboutArmy& army, const std::vector<Point>& slotsPos, std::vector<std::shared_ptr<CAnimImage>>& icons, std::vector<std::shared_ptr<CLabel>>& subtitles)
+namespace
+{
+/// [{"x","y"}, ...]：按下标覆盖 fallback 里的点，多写的忽略、少写的保持原值
+template<typename Container>
+void readPoints(const JsonNode & node, Container & points)
+{
+	const auto & entries = node.Vector();
+	for(size_t i = 0; i < std::min(entries.size(), std::size(points)); ++i)
+		points[i] = WidgetLayout::point(entries[i], points[i]);
+}
+
+/// 原版写死的一段文字样式
+WidgetLayout::TextStyle textStyle(const Point & position, EFonts font, ETextAlignment alignment, int maxWidth = 0)
+{
+	WidgetLayout::TextStyle result;
+	result.position = position;
+	result.font = font;
+	result.alignment = alignment;
+	result.color = Colors::WHITE;
+	result.maxWidth = maxWidth;
+	return result;
+}
+
+/// 原版兵数字幕在 CGarrisonSlot 里按排法写死（小图标 32×32）：
+/// REVERSED_TWO_ROWS 排在图标下方居中，其余排在图标右下角
+WidgetLayout::TextStyle garrisonCountOriginal(CGarrisonInt::ESlotsLayout layout)
+{
+	if(layout == CGarrisonInt::ESlotsLayout::REVERSED_TWO_ROWS)
+		return textStyle(Point(32 / 2 + 1, 32 + 7), FONT_TINY, ETextAlignment::CENTER);
+	return textStyle(Point(32, 32), FONT_TINY, ETextAlignment::BOTTOMRIGHT);
+}
+}
+
+const ArmyTooltipLayout & ArmyTooltipLayout::original()
+{
+	static const ArmyTooltipLayout result = []()
+	{
+		ArmyTooltipLayout layout;
+		layout.name = textStyle(Point(66, 3), FONT_SMALL, ETextAlignment::TOPLEFT);
+		layout.slots = {Point(36, 73), Point(72, 73), Point(108, 73), Point(18, 122), Point(54, 122), Point(90, 122), Point(126, 122)};
+		layout.count = textStyle(Point(17, 39), FONT_TINY, ETextAlignment::CENTER);
+		return layout;
+	}();
+	return result;
+}
+
+ArmyTooltipLayout ArmyTooltipLayout::read(const JsonNode & node, const ArmyTooltipLayout & fallback)
+{
+	ArmyTooltipLayout result = fallback;
+	if(!node.isStruct())
+		return result;
+
+	result.name = WidgetLayout::TextStyle::read(node["name"], fallback.name);
+	readPoints(node["army"]["slots"], result.slots);
+	result.count = WidgetLayout::TextStyle::read(node["army"]["count"], fallback.count);
+	return result;
+}
+
+GarrisonLayout GarrisonLayout::original()
+{
+	GarrisonLayout result;
+	result.position = Point(0, 73);
+	result.layout = CGarrisonInt::ESlotsLayout::REVERSED_TWO_ROWS;
+	result.interval = 4;
+	return result;
+}
+
+GarrisonLayout GarrisonLayout::read(const JsonNode & node, const GarrisonLayout & fallback)
+{
+	GarrisonLayout result = fallback;
+	if(!node.isStruct())
+		return result;
+
+	result.position = WidgetLayout::point(node, fallback.position);
+	if(!node["interval"].isNull())
+		result.interval = node["interval"].Integer();
+
+	static const std::map<std::string, CGarrisonInt::ESlotsLayout> layouts = {
+		{"oneRow", CGarrisonInt::ESlotsLayout::ONE_ROW},
+		{"twoRows", CGarrisonInt::ESlotsLayout::TWO_ROWS},
+		{"reversedTwoRows", CGarrisonInt::ESlotsLayout::REVERSED_TWO_ROWS}};
+	if(node["layout"].isString() && layouts.count(node["layout"].String()))
+		result.layout = layouts.at(node["layout"].String());
+
+	// 兵数字幕：写了 "count" 才接管，缺的项按所选排法的原版画法补齐
+	if(node["count"].isStruct())
+		result.count = WidgetLayout::TextStyle::read(node["count"], fallback.count.value_or(garrisonCountOriginal(result.layout)));
+	return result;
+}
+
+const HeroTooltipLayout & HeroTooltipLayout::original(bool interactive)
+{
+	static const auto make = [](bool interactiveVersion)
+	{
+		// 拖兵版（CInteractableHeroTooltip）的名字、主属性、灵力比普通版高 1 像素
+		const int shift = interactiveVersion ? -1 : 0;
+		HeroTooltipLayout layout;
+		layout.army = ArmyTooltipLayout::original();
+		layout.army.name.position.y += shift;
+		layout.portrait = Point(3, 2);
+		layout.primarySkills = {Point(77, 60 + shift), Point(104, 60 + shift), Point(132, 60 + shift), Point(160, 60 + shift)};
+		layout.primarySkillText = textStyle(Point(), FONT_SMALL, ETextAlignment::CENTER, 25);
+		layout.mana = textStyle(Point(158, 100 + shift), FONT_TINY, ETextAlignment::CENTER, 30);
+		layout.morale = Point(5, 74);
+		layout.luck = Point(5, 91);
+		layout.garrison = GarrisonLayout::original();
+		return layout;
+	};
+	static const HeroTooltipLayout plain = make(false);
+	static const HeroTooltipLayout interactiveLayout = make(true);
+	return interactive ? interactiveLayout : plain;
+}
+
+HeroTooltipLayout HeroTooltipLayout::read(const JsonNode & node, const HeroTooltipLayout & fallback)
+{
+	HeroTooltipLayout result = fallback;
+	if(!node.isStruct())
+		return result;
+
+	result.army = ArmyTooltipLayout::read(node, fallback.army);
+	result.portrait = WidgetLayout::point(node["portrait"], fallback.portrait);
+	readPoints(node["primarySkills"]["positions"], result.primarySkills);
+	result.primarySkillText = WidgetLayout::TextStyle::read(node["primarySkills"], fallback.primarySkillText);
+	result.mana = WidgetLayout::TextStyle::read(node["mana"], fallback.mana);
+	result.morale = WidgetLayout::point(node["morale"], fallback.morale);
+	result.luck = WidgetLayout::point(node["luck"], fallback.luck);
+	result.garrison = GarrisonLayout::read(node["garrison"], fallback.garrison);
+	return result;
+}
+
+const TownTooltipLayout & TownTooltipLayout::original(bool interactive)
+{
+	static const auto make = [](bool interactiveVersion)
+	{
+		TownTooltipLayout layout;
+		layout.army = ArmyTooltipLayout::original();
+		// 拖兵版（CInteractableTownTooltip）的名字比普通版高 1 像素
+		if(interactiveVersion)
+			layout.army.name.position.y -= 1;
+		layout.townImage = Point(3, 2);
+		layout.fort = Point(105, 31);
+		layout.hall = Point(67, 31);
+		layout.income = textStyle(Point(157, 58), FONT_TINY, ETextAlignment::CENTER);
+		layout.garrisonedHero = Point(149, 76);
+		layout.siloResource = Point(7, 81);
+		layout.siloResourcePair = {Point(7, 75), Point(7, 88)};
+		layout.marketArea = Rect(143, 31, 30, 34);
+		layout.garrison = GarrisonLayout::original();
+		return layout;
+	};
+	static const TownTooltipLayout plain = make(false);
+	static const TownTooltipLayout interactiveLayout = make(true);
+	return interactive ? interactiveLayout : plain;
+}
+
+TownTooltipLayout TownTooltipLayout::read(const JsonNode & node, const TownTooltipLayout & fallback)
+{
+	TownTooltipLayout result = fallback;
+	if(!node.isStruct())
+		return result;
+
+	result.army = ArmyTooltipLayout::read(node, fallback.army);
+	result.townImage = WidgetLayout::point(node["townImage"], fallback.townImage);
+	result.fort = WidgetLayout::point(node["fort"], fallback.fort);
+	result.hall = WidgetLayout::point(node["hall"], fallback.hall);
+	result.income = WidgetLayout::TextStyle::read(node["income"], fallback.income);
+	result.garrisonedHero = WidgetLayout::point(node["garrisonedHero"], fallback.garrisonedHero);
+	result.siloResource = WidgetLayout::point(node["siloResource"], fallback.siloResource);
+	readPoints(node["siloResourcePair"], result.siloResourcePair);
+	result.marketArea = WidgetLayout::rect(node["marketArea"], fallback.marketArea);
+	result.garrison = GarrisonLayout::read(node["garrison"], fallback.garrison);
+	return result;
+}
+
+void BuildArmyStacksUI(const InfoAboutArmy& army, const std::vector<Point>& slotsPos, std::vector<std::shared_ptr<CAnimImage>>& icons, std::vector<std::shared_ptr<CLabel>>& subtitles,
+	const WidgetLayout::TextStyle & countStyle = ArmyTooltipLayout::original().count)
 {
 	for(const auto& slot : army.army)
 	{
@@ -297,26 +473,18 @@ void BuildArmyStacksUI(const InfoAboutArmy& army, const std::vector<Point>& slot
 			}
 		}
 
-		subtitles.push_back(std::make_shared<CLabel>(slotsPos[slot.first.getNum()].x + 17, slotsPos[slot.first.getNum()].y + 39, FONT_TINY, ETextAlignment::CENTER, Colors::WHITE, subtitle));
+		// 兵数字幕：countStyle.position 是相对兵格左上角的偏移（原版 17,39 tiny 白 居中）
+		subtitles.push_back(countStyle.create(subtitle, slotsPos[slot.first.getNum()]));
 	}
 }
 
-void CArmyTooltip::init(const InfoAboutArmy &army)
+void CArmyTooltip::init(const InfoAboutArmy &army, const ArmyTooltipLayout & layout)
 {
 	OBJECT_CONSTRUCTION;
 
-	title = std::make_shared<CLabel>(66, 3, FONT_SMALL, ETextAlignment::TOPLEFT, Colors::WHITE, army.name.toString(&GAME->translator()));
+	title = layout.name.create(army.name.toString(&GAME->translator()));
 
-	std::vector<Point> slotsPos;
-	slotsPos.push_back(Point(36, 73));
-	slotsPos.push_back(Point(72, 73));
-	slotsPos.push_back(Point(108, 73));
-	slotsPos.push_back(Point(18, 122));
-	slotsPos.push_back(Point(54, 122));
-	slotsPos.push_back(Point(90, 122));
-	slotsPos.push_back(Point(126, 122));
-
-	BuildArmyStacksUI(army, slotsPos, icons, subtitles);
+	BuildArmyStacksUI(army, layout.slots, icons, subtitles, layout.count);
 }
 
 void CGarrisonTooltip::init(const InfoAboutArmy& army)
@@ -337,10 +505,10 @@ void CGarrisonTooltip::init(const InfoAboutArmy& army)
 	BuildArmyStacksUI(army, slotsPos, icons, subtitles);
 }
 
-CArmyTooltip::CArmyTooltip(Point pos, const InfoAboutArmy & army):
+CArmyTooltip::CArmyTooltip(Point pos, const InfoAboutArmy & army, const ArmyTooltipLayout & layout):
 	CIntObject(0, pos)
 {
-	init(army);
+	init(army, layout);
 }
 
 CGarrisonTooltip::CGarrisonTooltip(Point pos, const InfoAboutArmy & army)
@@ -349,137 +517,146 @@ CGarrisonTooltip::CGarrisonTooltip(Point pos, const InfoAboutArmy & army)
 	init(army);
 }
 
-CArmyTooltip::CArmyTooltip(Point pos, const CArmedInstance * army):
+CArmyTooltip::CArmyTooltip(Point pos, const CArmedInstance * army, const ArmyTooltipLayout & layout):
 	CIntObject(0, pos)
 {
-	init(InfoAboutArmy(army, true));
+	init(InfoAboutArmy(army, true), layout);
 }
 
-void CHeroTooltip::init(const InfoAboutHero & hero)
+namespace
+{
+/// 英雄简介的主属性、灵力、士气、幸运（普通版与拖兵版共用，坐标来自各自的布局）
+void buildHeroDetails(const InfoAboutHero & hero, const HeroTooltipLayout & layout, std::vector<std::shared_ptr<CLabel>> & labels,
+	std::shared_ptr<CAnimImage> & morale, std::shared_ptr<CAnimImage> & luck)
+{
+	for(size_t i = 0; i < layout.primarySkills.size() && i < hero.details->primskills.size(); ++i)
+	{
+		WidgetLayout::TextStyle style = layout.primarySkillText;
+		style.position = layout.primarySkills[i];
+		labels.push_back(style.create(std::to_string(hero.details->primskills[i])));
+	}
+
+	labels.push_back(layout.mana.create(std::to_string(hero.details->mana)));
+
+	morale = std::make_shared<CAnimImage>(AnimationPath::builtin("IMRL22"), std::clamp(hero.details->morale + 3, 0, 6), 0, layout.morale.x, layout.morale.y);
+	luck = std::make_shared<CAnimImage>(AnimationPath::builtin("ILCK22"), std::clamp(hero.details->luck + 3, 0, 6), 0, layout.luck.x, layout.luck.y);
+}
+}
+
+void CHeroTooltip::init(const InfoAboutHero & hero, const HeroTooltipLayout & layout)
 {
 	OBJECT_CONSTRUCTION;
-	portrait = std::make_shared<CAnimImage>(AnimationPath::builtin("PortraitsLarge"), hero.getIconIndex(), 0, 3, 2);
+	portrait = std::make_shared<CAnimImage>(AnimationPath::builtin("PortraitsLarge"), hero.getIconIndex(), 0, layout.portrait.x, layout.portrait.y);
 
 	if(hero.details)
-	{
-
-		labels.push_back(std::make_shared<CLabel>(77, 60, FONT_SMALL, ETextAlignment::CENTER, Colors::WHITE, std::to_string(hero.details->primskills[0]), 25));
-		labels.push_back(std::make_shared<CLabel>(104, 60, FONT_SMALL, ETextAlignment::CENTER, Colors::WHITE, std::to_string(hero.details->primskills[1]), 25));
-		labels.push_back(std::make_shared<CLabel>(132, 60, FONT_SMALL, ETextAlignment::CENTER, Colors::WHITE, std::to_string(hero.details->primskills[2]), 25));
-		labels.push_back(std::make_shared<CLabel>(160, 60, FONT_SMALL, ETextAlignment::CENTER, Colors::WHITE, std::to_string(hero.details->primskills[3]), 25));
-
-		labels.push_back(std::make_shared<CLabel>(158, 100, FONT_TINY, ETextAlignment::CENTER, Colors::WHITE, std::to_string(hero.details->mana), 30));
-
-		morale = std::make_shared<CAnimImage>(AnimationPath::builtin("IMRL22"), std::clamp(hero.details->morale + 3, 0 , 6), 0, 5, 74);
-		luck = std::make_shared<CAnimImage>(AnimationPath::builtin("ILCK22"), std::clamp(hero.details->luck + 3, 0, 6), 0, 5, 91);
-	}
+		buildHeroDetails(hero, layout, labels, morale, luck);
 }
 
-CHeroTooltip::CHeroTooltip(Point pos, const InfoAboutHero &hero):
-	CArmyTooltip(pos, hero)
+CHeroTooltip::CHeroTooltip(Point pos, const InfoAboutHero &hero, const HeroTooltipLayout & layout):
+	CArmyTooltip(pos, hero, layout.army)
 {
-	init(hero);
+	init(hero, layout);
 }
 
 // delegates rather than building InfoAboutHero twice - once for the army part and once for the
 // hero part. Each one queries the bonus system for luck, morale and all four primary skills
-CHeroTooltip::CHeroTooltip(Point pos, const CGHeroInstance * hero):
-	CHeroTooltip(pos, InfoAboutHero(hero, InfoAboutHero::EInfoLevel::DETAILED))
+CHeroTooltip::CHeroTooltip(Point pos, const CGHeroInstance * hero, const HeroTooltipLayout & layout):
+	CHeroTooltip(pos, InfoAboutHero(hero, InfoAboutHero::EInfoLevel::DETAILED), layout)
 {
 }
 
-CInteractableHeroTooltip::CInteractableHeroTooltip(Point pos, const CGHeroInstance * hero)
+CInteractableHeroTooltip::CInteractableHeroTooltip(Point pos, const CGHeroInstance * hero, const HeroTooltipLayout & layout)
 {
-	init(InfoAboutHero(hero, InfoAboutHero::EInfoLevel::DETAILED));
+	init(InfoAboutHero(hero, InfoAboutHero::EInfoLevel::DETAILED), layout);
 
 	OBJECT_CONSTRUCTION;
-	garrison = std::make_shared<CGarrisonInt>(pos + Point(0, 73), 4, Point(0, 0), hero, nullptr, true, true, CGarrisonInt::ESlotsLayout::REVERSED_TWO_ROWS);
+	const auto & cfg = layout.garrison;
+	garrison = std::make_shared<CGarrisonInt>(pos + cfg.position, cfg.interval, Point(0, 0), hero, nullptr, true, true, cfg.layout, cfg.count);
 }
 
-void CInteractableHeroTooltip::init(const InfoAboutHero & hero)
+void CInteractableHeroTooltip::init(const InfoAboutHero & hero, const HeroTooltipLayout & layout)
 {
 	OBJECT_CONSTRUCTION;
-	portrait = std::make_shared<CAnimImage>(AnimationPath::builtin("PortraitsLarge"), hero.getIconIndex(), 0, 3, 2);
-	title = std::make_shared<CLabel>(66, 2, FONT_SMALL, ETextAlignment::TOPLEFT, Colors::WHITE, hero.name.toString(&GAME->translator()));
+	portrait = std::make_shared<CAnimImage>(AnimationPath::builtin("PortraitsLarge"), hero.getIconIndex(), 0, layout.portrait.x, layout.portrait.y);
+	title = layout.army.name.create(hero.name.toString(&GAME->translator()));
 
 	if(hero.details)
-	{
-
-		labels.push_back(std::make_shared<CLabel>(77, 59, FONT_SMALL, ETextAlignment::CENTER, Colors::WHITE, std::to_string(hero.details->primskills[0]), 25));
-		labels.push_back(std::make_shared<CLabel>(104, 59, FONT_SMALL, ETextAlignment::CENTER, Colors::WHITE, std::to_string(hero.details->primskills[1]), 25));
-		labels.push_back(std::make_shared<CLabel>(132, 59, FONT_SMALL, ETextAlignment::CENTER, Colors::WHITE, std::to_string(hero.details->primskills[2]), 25));
-		labels.push_back(std::make_shared<CLabel>(160, 59, FONT_SMALL, ETextAlignment::CENTER, Colors::WHITE, std::to_string(hero.details->primskills[3]), 25));
-
-		labels.push_back(std::make_shared<CLabel>(158, 99, FONT_TINY, ETextAlignment::CENTER, Colors::WHITE, std::to_string(hero.details->mana), 30));
-
-		morale = std::make_shared<CAnimImage>(AnimationPath::builtin("IMRL22"), std::clamp(hero.details->morale + 3, 0 ,6), 0, 5, 74);
-		luck = std::make_shared<CAnimImage>(AnimationPath::builtin("ILCK22"), std::clamp(hero.details->luck + 3, 0, 6), 0, 5, 91);
-	}
+		buildHeroDetails(hero, layout, labels, morale, luck);
 }
 
-void CTownTooltip::init(const InfoAboutTown & town)
+namespace
+{
+/// 城镇简介里的大厅图标后面那组：收入、驻城英雄标记、资源仓（普通版与拖兵版共用）
+void buildTownDetails(const InfoAboutTown & town, const TownTooltipLayout & layout, std::shared_ptr<CLabel> & income,
+	std::shared_ptr<CPicture> & garrisonedHero, std::shared_ptr<CAnimImage> & res1, std::shared_ptr<CAnimImage> & res2)
+{
+	if(town.details->goldIncome)
+		income = layout.income.create(std::to_string(town.details->goldIncome));
+
+	if(town.details->garrisonedHero) //garrisoned hero icon
+		garrisonedHero = std::make_shared<CPicture>(ImagePath::builtin("TOWNQKGH"), layout.garrisonedHero.x, layout.garrisonedHero.y);
+
+	if(town.details->customRes)//silo is built
+	{
+		if(town.tType->primaryRes == EGameResID::WOOD_AND_ORE )// wood & ore
+		{
+			const auto & pair = layout.siloResourcePair;
+			res1 = std::make_shared<CAnimImage>(AnimationPath::builtin("SMALRES"), GameResID(EGameResID::WOOD), 0, pair[0].x, pair[0].y);
+			res2 = std::make_shared<CAnimImage>(AnimationPath::builtin("SMALRES"), GameResID(EGameResID::ORE), 0, pair[1].x, pair[1].y);
+		}
+		else
+		{
+			res1 = std::make_shared<CAnimImage>(AnimationPath::builtin("SMALRES"), town.tType->primaryRes, 0, layout.siloResource.x, layout.siloResource.y);
+		}
+	}
+}
+}
+
+void CTownTooltip::init(const InfoAboutTown & town, const TownTooltipLayout & layout)
 {
 	OBJECT_CONSTRUCTION;
 
 	//order of icons in def: fort, citadel, castle, no fort
 	size_t fortIndex = town.fortLevel ? town.fortLevel - 1 : 3;
 
-	fort = std::make_shared<CAnimImage>(AnimationPath::builtin("ITMCLS"), fortIndex, 0, 105, 31);
+	fort = std::make_shared<CAnimImage>(AnimationPath::builtin("ITMCLS"), fortIndex, 0, layout.fort.x, layout.fort.y);
 
 	assert(town.tType);
 
+	// 城镇图的帧按“有无城堡”“本回合是否已建”区分，没有单独的已建标记
 	size_t iconIndex = town.tType->clientInfo.icons[town.fortLevel > 0][town.built >= GAME->interface()->cb->getSettings().getInteger(EGameSettings::TOWNS_BUILDINGS_PER_TURN_CAP)];
 
-	build = std::make_shared<CAnimImage>(AnimationPath::builtin("itpt"), iconIndex, 0, 3, 2);
+	build = std::make_shared<CAnimImage>(AnimationPath::builtin("itpt"), iconIndex, 0, layout.townImage.x, layout.townImage.y);
 
 	if(town.details)
 	{
-		hall = std::make_shared<CAnimImage>(AnimationPath::builtin("ITMTLS"), town.details->hallLevel, 0, 67, 31);
-
-		if(town.details->goldIncome)
-		{
-			income = std::make_shared<CLabel>(157, 58, FONT_TINY, ETextAlignment::CENTER, Colors::WHITE,
-					   std::to_string(town.details->goldIncome));
-		}
-		if(town.details->garrisonedHero) //garrisoned hero icon
-			garrisonedHero = std::make_shared<CPicture>(ImagePath::builtin("TOWNQKGH"), 149, 76);
-
-		if(town.details->customRes)//silo is built
-		{
-			if(town.tType->primaryRes == EGameResID::WOOD_AND_ORE )// wood & ore
-			{
-				res1 = std::make_shared<CAnimImage>(AnimationPath::builtin("SMALRES"), GameResID(EGameResID::WOOD), 0, 7, 75);
-				res2 = std::make_shared<CAnimImage>(AnimationPath::builtin("SMALRES"), GameResID(EGameResID::ORE), 0, 7, 88);
-			}
-			else
-			{
-				res1 = std::make_shared<CAnimImage>(AnimationPath::builtin("SMALRES"), town.tType->primaryRes, 0, 7, 81);
-			}
-		}
+		hall = std::make_shared<CAnimImage>(AnimationPath::builtin("ITMTLS"), town.details->hallLevel, 0, layout.hall.x, layout.hall.y);
+		buildTownDetails(town, layout, income, garrisonedHero, res1, res2);
 	}
 }
 
-CTownTooltip::CTownTooltip(Point pos, const InfoAboutTown & town)
-	: CArmyTooltip(pos, town)
+CTownTooltip::CTownTooltip(Point pos, const InfoAboutTown & town, const TownTooltipLayout & layout)
+	: CArmyTooltip(pos, town, layout.army)
 {
-	init(town);
+	init(town, layout);
 }
 
-CTownTooltip::CTownTooltip(Point pos, const CGTownInstance * town)
-	: CArmyTooltip(pos, InfoAboutTown(town, true))
+CTownTooltip::CTownTooltip(Point pos, const CGTownInstance * town, const TownTooltipLayout & layout)
+	: CArmyTooltip(pos, InfoAboutTown(town, true), layout.army)
 {
-	init(InfoAboutTown(town, true));
+	init(InfoAboutTown(town, true), layout);
 }
 
-CInteractableTownTooltip::CInteractableTownTooltip(Point pos, const CGTownInstance * town)
+CInteractableTownTooltip::CInteractableTownTooltip(Point pos, const CGTownInstance * town, const TownTooltipLayout & layout)
 {
-	init(town);
+	init(town, layout);
 
 	OBJECT_CONSTRUCTION;
-	garrison = std::make_shared<CGarrisonInt>(pos + Point(0, 73), 4, Point(0, 0), town->getUpperArmy(), nullptr, true, true, CGarrisonInt::ESlotsLayout::REVERSED_TWO_ROWS);
+	const auto & cfg = layout.garrison;
+	garrison = std::make_shared<CGarrisonInt>(pos + cfg.position, cfg.interval, Point(0, 0), town->getUpperArmy(), nullptr, true, true, cfg.layout, cfg.count);
 }
 
-void CInteractableTownTooltip::init(const CGTownInstance * town)
+void CInteractableTownTooltip::init(const CGTownInstance * town, const TownTooltipLayout & layout)
 {
 	OBJECT_CONSTRUCTION;
 
@@ -489,8 +666,9 @@ void CInteractableTownTooltip::init(const CGTownInstance * town)
 	//order of icons in def: fort, citadel, castle, no fort
 	size_t fortIndex = townInfo.fortLevel ? townInfo.fortLevel - 1 : 3;
 
-	fort = std::make_shared<CAnimImage>(AnimationPath::builtin("ITMCLS"), fortIndex, 0, 105, 31);
-	fastArmyPurchase = std::make_shared<LRClickableArea>(Rect(105, 31, 34, 34), [townId]()
+	fort = std::make_shared<CAnimImage>(AnimationPath::builtin("ITMCLS"), fortIndex, 0, layout.fort.x, layout.fort.y);
+	// 快捷点击区跟着各自的图标走（尺寸按原版图标）
+	fastArmyPurchase = std::make_shared<LRClickableArea>(Rect(layout.fort, Point(34, 34)), [townId]()
 	{
 		std::vector<const CGTownInstance*> towns = GAME->interface()->cb->getTownsInfo(true);
 		for(auto & town : towns)
@@ -501,7 +679,7 @@ void CInteractableTownTooltip::init(const CGTownInstance * town)
 	});
 	{
 		const std::string factionKey = town->getTown()->faction->getJsonKey();
-		fastWiki = std::make_shared<LRClickableArea>(Rect(3, 2, 58, 64), [factionKey]()
+		fastWiki = std::make_shared<LRClickableArea>(Rect(layout.townImage, Point(58, 64)), [factionKey]()
 		{
 			ENGINE->windows().createAndPushWindow<WikiWindow>(
 				WikiWindow::Style::BROWN,
@@ -511,7 +689,7 @@ void CInteractableTownTooltip::init(const CGTownInstance * town)
 				CRClickPopup::createAndPush(town->getFaction()->getDescriptionTranslated());
 		});
 	}
-	fastMarket = std::make_shared<LRClickableArea>(Rect(143, 31, 30, 34), []()
+	fastMarket = std::make_shared<LRClickableArea>(layout.marketArea, []()
 	{
 		std::vector<const CGTownInstance*> towns = GAME->interface()->cb->getTownsInfo(true);
 		for(auto & town : towns)
@@ -529,13 +707,13 @@ void CInteractableTownTooltip::init(const CGTownInstance * town)
 
 	size_t iconIndex = townInfo.tType->clientInfo.icons[townInfo.fortLevel > 0][townInfo.built >= GAME->interface()->cb->getSettings().getInteger(EGameSettings::TOWNS_BUILDINGS_PER_TURN_CAP)];
 
-	build = std::make_shared<CAnimImage>(AnimationPath::builtin("itpt"), iconIndex, 0, 3, 2);
-	title = std::make_shared<CLabel>(66, 2, FONT_SMALL, ETextAlignment::TOPLEFT, Colors::WHITE, townInfo.name.toString(&GAME->translator()));
+	build = std::make_shared<CAnimImage>(AnimationPath::builtin("itpt"), iconIndex, 0, layout.townImage.x, layout.townImage.y);
+	title = layout.army.name.create(townInfo.name.toString(&GAME->translator()));
 
 	if(townInfo.details)
 	{
-		hall = std::make_shared<CAnimImage>(AnimationPath::builtin("ITMTLS"), townInfo.details->hallLevel, 0, 67, 31);
-		fastTownHall = std::make_shared<LRClickableArea>(Rect(67, 31, 34, 34), [townId]()
+		hall = std::make_shared<CAnimImage>(AnimationPath::builtin("ITMTLS"), townInfo.details->hallLevel, 0, layout.hall.x, layout.hall.y);
+		fastTownHall = std::make_shared<LRClickableArea>(Rect(layout.hall, Point(34, 34)), [townId]()
 		{
 			std::vector<const CGTownInstance*> towns = GAME->interface()->cb->getTownsInfo(true);
 			for(auto & town : towns)
@@ -545,26 +723,7 @@ void CInteractableTownTooltip::init(const CGTownInstance * town)
 			}
 		});
 
-		if(townInfo.details->goldIncome)
-		{
-			income = std::make_shared<CLabel>(157, 58, FONT_TINY, ETextAlignment::CENTER, Colors::WHITE,
-											  std::to_string(townInfo.details->goldIncome));
-		}
-		if(townInfo.details->garrisonedHero) //garrisoned hero icon
-			garrisonedHero = std::make_shared<CPicture>(ImagePath::builtin("TOWNQKGH"), 149, 76);
-
-		if(townInfo.details->customRes)//silo is built
-		{
-			if(townInfo.tType->primaryRes == EGameResID::WOOD_AND_ORE )// wood & ore
-			{
-				res1 = std::make_shared<CAnimImage>(AnimationPath::builtin("SMALRES"), GameResID(EGameResID::WOOD), 0, 7, 75);
-				res2 = std::make_shared<CAnimImage>(AnimationPath::builtin("SMALRES"), GameResID(EGameResID::ORE), 0, 7, 88);
-			}
-			else
-			{
-				res1 = std::make_shared<CAnimImage>(AnimationPath::builtin("SMALRES"), townInfo.tType->primaryRes, 0, 7, 81);
-			}
-		}
+		buildTownDetails(townInfo, layout, income, garrisonedHero, res1, res2);
 	}
 }
 

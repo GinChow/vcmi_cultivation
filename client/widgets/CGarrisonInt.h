@@ -10,6 +10,7 @@
 #pragma once
 
 #include "../gui/CIntObject.h"
+#include "WidgetLayout.h"
 
 class CArmedInstance;
 class CStackInstance;
@@ -113,6 +114,10 @@ public:
 
 	ESlotsLayout layout;
 
+	/// 兵数字幕样式（position 相对兵格左上角）；为空时按原版：白字，小图标用 tiny 字，
+	/// REVERSED_TWO_ROWS 排在图标下方居中，其余排在图标右下角
+	std::optional<WidgetLayout::TextStyle> stackCountStyle;
+
 	void selectSlot(CGarrisonSlot * slot); ///< @param slot null = deselect
 	const CGarrisonSlot * getSelection() const;
 
@@ -148,10 +153,12 @@ public:
 	/// @param _removableUnits You can take units from top
 	/// @param smallImgs Units images size 64x58 or 32x32
 	/// @param _layout - when TWO_ROWS - Display slots in 2 rows (1st row = 4 slots, 2nd = 3 slots), REVERSED_TWO_ROWS = 3 slots in 1st row
+	/// @param countStyle 兵数字幕样式，见 stackCountStyle；不给时按原版
 	CGarrisonInt(const Point & position, int slotInterval,
 				 const Point & secondGarrisonOffset,
 				 const CArmedInstance * upperArmy, const CArmedInstance * lowerArmy = nullptr,
 				 bool _removableUnits = true,
 				 bool smallImgs = false,
-				 ESlotsLayout _layout = ESlotsLayout::ONE_ROW);
+				 ESlotsLayout _layout = ESlotsLayout::ONE_ROW,
+				 std::optional<WidgetLayout::TextStyle> countStyle = std::nullopt);
 };
