@@ -470,7 +470,7 @@
 				},
 				"heroReminder" : {
 					"type" : "boolean",
-					"default" : true
+					"default" : false
 				},
 				"quickCombat" : {
 					"type" : "boolean",
