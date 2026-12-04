@@ -16,10 +16,12 @@ set(vcmiclientcommon_SRCS
 	battle/BattleActionsController.cpp
 	battle/BattleAnimationClasses.cpp
 	battle/BattleConsole.cpp
+	battle/BattleDesk.cpp
 	battle/BattleEffectsController.cpp
 	battle/BattleFieldController.cpp
 	battle/BattleHero.cpp
 	battle/BattleInterface.cpp
+	battle/BattleLogScroll.cpp
 	battle/BattleObstacleController.cpp
 	battle/BattleOverlayLogVisualizer.cpp
 	battle/BattleProjectileController.cpp
@@ -223,10 +225,12 @@ set(vcmiclientcommon_HEADERS
 	battle/BattleActionsController.h
 	battle/BattleAnimationClasses.h
 	battle/BattleConsole.h
+	battle/BattleDesk.h
 	battle/BattleEffectsController.h
 	battle/BattleFieldController.h
 	battle/BattleHero.h
 	battle/BattleInterface.h
+	battle/BattleLogScroll.h
 	battle/BattleObstacleController.h
 	battle/BattleOverlayLogVisualizer.h
 	battle/BattleProjectileController.h

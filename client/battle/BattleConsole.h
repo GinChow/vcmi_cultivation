@@ -52,6 +52,12 @@ private:
 	/// if true then we are currently entering console text
 	bool enteringText;
 
+	/// 整案模式（2026-12-04）：控件只是书案中段的一行悬停说明，战报正文由卷轴（BattleLogScroll）显示
+	bool deskMode = false;
+	/// 战报按这个宽度拆行（整案模式下是卷轴正文宽度），0 表示按控件宽
+	int wrapWidth = 0;
+	ColorRGBA statusColor = ColorRGBA(255, 255, 255);
+
 	/// splits text into individual strings for battle log
 	std::vector<std::string> splitText(const std::string & text) const;
 
@@ -60,6 +66,16 @@ private:
 
 public:
 	BattleConsole(const BattleInterface & owner, const std::shared_ptr<CPicture> & backgroundSource, const Point & objectPos, const Point & imagePos, const Point & size);
+	/// 整案模式：area 是书案上悬停说明那一行（屏幕坐标），wrap 是卷轴正文宽度
+	BattleConsole(const BattleInterface & owner, const Rect & area, int wrap, const ColorRGBA & textColor);
+
+	/// 整案模式：战报按卷轴正文宽度拆行
+	void setWrapWidth(int width) { wrapWidth = width; }
+
+	/// 整场战报（已按宽度拆好行）
+	const std::vector<std::string> & getLogEntries() const { return logEntries; }
+	/// 正显示悬停说明或在输入控制台文字（整案模式下这时书案不画段名）
+	bool hasStatusText() const { return enteringText || !hoverText.empty() || !consoleText.empty(); }
 
 	void showAll(Canvas & to) override;
 	void deactivate() override;

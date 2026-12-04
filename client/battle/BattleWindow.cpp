@@ -13,8 +13,11 @@
 
 #include "BattleActionsController.h"
 #include "BattleConsole.h"
+#include "BattleDesk.h"
 #include "BattleFieldController.h"
 #include "BattleInterface.h"
+#include "BattleLogScroll.h"
+#include "BattleSiegeController.h"
 #include "BattleStacksController.h"
 #include "HeroInfoWindow.h"
 #include "QuickSpellPanel.h"
@@ -33,6 +36,7 @@
 #include "render/CAnimation.h"
 #include "render/Canvas.h"
 #include "render/IRenderHandler.h"
+#include "render/IScreenHandler.h"
 #include "../widgets/Buttons.h"
 #include "../widgets/Images.h"
 #include "../windows/CCreatureWindow.h"
@@ -41,6 +45,7 @@
 #include "../windows/CSpellWindow.h"
 #include "../windows/settings/SettingsMainWindow.h"
 
+#include "../../lib/BattleFieldHandler.h"
 #include "../../lib/CConfigHandler.h"
 #include "../../lib/CStack.h"
 #include "../../lib/GameLibrary.h"
@@ -76,7 +81,14 @@ BattleWindow::BattleWindow(BattleInterface & Owner)
 	
 	const JsonNode config(JsonPath::builtin("config/widgets/BattleWindow2.json"));
 	jadeTheme = config["jadeTheme"].Bool();
-	horizontalQuickSpells = jadeTheme && ENGINE->screenDimensions().y >= 720;
+	deskMode = !config["desk"].isNull();
+	if(deskMode)
+	{
+		// 整案模式：战斗窗铺满全屏，布局在 createDesk 里按屏幕大小排
+		deskConfig = config["desk"];
+		pos = Rect(Point(0, 0), ENGINE->screenDimensions());
+	}
+	horizontalQuickSpells = !deskMode && jadeTheme && ENGINE->screenDimensions().y >= 720;
 	if(horizontalQuickSpells)
 	{
 		pos.h = 660;
@@ -127,7 +139,7 @@ BattleWindow::BattleWindow(BattleInterface & Owner)
 			GAME->interface()->proposeQuickLoadingGame(); });
 
 	build(config);
-	if(jadeTheme)
+	if(jadeTheme && !deskMode)
 	{
 		// Restore the background before drawing transparent button states and shifted text.
 		for(auto * child : children)
@@ -135,12 +147,21 @@ BattleWindow::BattleWindow(BattleInterface & Owner)
 				button->setRedrawParent(true);
 	}
 	
-	console = widget<BattleConsole>("console");
-
-	owner.console = console;
+	if(!deskMode)
+	{
+		console = widget<BattleConsole>("console");
+		owner.console = console;
+	}
 
 	owner.fieldController.reset( new BattleFieldController(owner));
 	owner.fieldController->createHeroes();
+
+	// 整案模式的书案、悬停说明、卷轴战报、书案上的按钮要在战场之后建，画的时候才盖在战场上
+	if(deskMode)
+	{
+		fieldImageSize = owner.fieldController->pos.dimensions();
+		createDesk();
+	}
 
 	createQueue();
 	createQuickSpellWindow();
@@ -155,9 +176,157 @@ BattleWindow::BattleWindow(BattleInterface & Owner)
 	addUsedEvents(LCLICK | KEYBOARD);
 }
 
+BattleWindow::~BattleWindow() = default;
+
+void BattleWindow::createDesk()
+{
+	OBJECT_CONSTRUCTION;
+
+	const Point screen = ENGINE->screenDimensions();
+	pos = Rect(Point(0, 0), screen);
+	const int deskHeight = deskConfig["height"].Integer();
+
+	// 战场按原大水平居中，最下一排格子压进书案；战场控件只到书案上沿（屏幕层只在这里挖洞，书案每帧不会被抹掉）
+	auto & field = owner.fieldController;
+	const Point fieldAt((screen.x - fieldImageSize.x) / 2, screen.y - deskHeight - deskConfig["fieldAboveDesk"].Integer());
+	field->moveTo(fieldAt);
+	field->pos.h = screen.y - deskHeight - fieldAt.y;
+
+	// 宽幅底图：按这块战场的底图名在 "wide" 表里找（攻城、原版地形没有，平铺底纹）
+	JsonNode wide;
+	if(!owner.siegeController)
+	{
+		const auto battlefield = owner.getBattle()->battleGetBattlefieldType();
+		if(battlefield != BattleField::NONE)
+		{
+			const auto graphics = battlefield.getInfo()->graphics;
+			for(const auto & entry : deskConfig["wide"].Struct())
+				if(ImagePath::builtin(entry.first) == graphics)
+					wide = entry.second;
+		}
+	}
+	backdrop = std::make_unique<BattleDeskBackdrop>(wide, ImagePath::fromJson(deskConfig["backdrop"]), Rect(fieldAt, fieldImageSize), screen);
+	// 战场底图换成合成时配过色的那一块，和四周的宽幅底图接得上
+	if(!wide.isNull())
+		field->replaceBackground(ImagePath::fromJson(wide["field"]));
+
+	desk = std::make_shared<BattleDesk>(owner, deskConfig);
+
+	// 悬停说明一行要画在书案之后；换分辨率重排时留着原来的控件（战报都在里面），挪到最上层
+	if(!console)
+	{
+		const auto statusColor = BattleDeskJson::color(deskConfig["center"]["colors"]["status"], ColorRGBA(46, 36, 28));
+		console = std::make_shared<BattleConsole>(owner, desk->statusArea(), 0, statusColor);
+		owner.console = console;
+	}
+	else
+	{
+		console->pos = desk->statusArea();
+		moveChildForeground(console.get());
+	}
+
+	logScroll = std::make_shared<BattleLogScroll>(owner, deskConfig["scroll"], console, backdrop.get(), field->pos);
+	console->setWrapWidth(logScroll->textWidth());
+
+	std::weak_ptr<BattleConsole> weakConsole = console;
+	desk->setStatusShown([weakConsole]()
+	{
+		auto status = weakConsole.lock();
+		return status && status->hasStatusText();
+	});
+
+	// 卷轴落在战场里的部分由战场那一层画；被卷轴、出手顺序、头像盖住的格子不接收点击。
+	// 回调只拿弱引用：战斗窗先于战场销毁时回调自动失效
+	std::weak_ptr<BattleLogScroll> weakScroll = logScroll;
+	std::weak_ptr<BattleDesk> weakDesk = desk;
+	field->backgroundOverlay = [weakScroll](Canvas & fieldCanvas)
+	{
+		if(auto scroll = weakScroll.lock())
+			scroll->paintSepiaInField(fieldCanvas);
+	};
+	field->fieldOverlay = [weakScroll](Canvas & canvas)
+	{
+		if(auto scroll = weakScroll.lock())
+			scroll->paintInField(canvas);
+	};
+	// GPU 合成：屏幕层的洞挖到书案上沿，宽幅底图和卷轴画心下的去色暖褐先画进战场层（见 BattleFieldController::layerHole）。
+	// backdrop 归战斗窗，战场先于战斗窗销毁；换分辨率重排时 createDesk 重设这几个回调
+	const BattleDeskBackdrop * layerBackdrop = backdrop.get();
+	field->layerHole = Rect(0, 0, screen.x, field->pos.bottom());
+	const Rect hole = field->layerHole;
+	field->layerUnderlay = [layerBackdrop, hole, weakScroll](Canvas & layer)
+	{
+		layerBackdrop->paint(layer, hole);
+		if(auto scroll = weakScroll.lock())
+			scroll->paintSepiaUnder(layer);
+	};
+	field->coveredAt = [this, weakScroll, weakDesk](const Point & position)
+	{
+		auto scroll = weakScroll.lock();
+		auto deskPanel = weakDesk.lock();
+		if(!scroll || !deskPanel)
+			return false;
+		if(scroll->covers(position) || deskPanel->portraitArea().isInside(position))
+			return true;
+		return queue && queue->isActive() && queue->pos.isInside(position);
+	};
+
+	createDeskButtons();
+}
+
+void BattleWindow::addDeskButton(const std::string & name, const Point & position, const JsonNode & image, const std::string & help, EShortcut key)
+{
+	auto button = std::make_shared<CButton>(position - pos.topLeft(), AnimationPath::fromJson(image), CButton::tooltipLocalized(help));
+	button->setHoverable(true);
+	addButtonWithHotkey(name, button, key);
+	deskButtonNames.push_back(name);
+}
+
+void BattleWindow::createDeskButtons()
+{
+	OBJECT_CONSTRUCTION;
+
+	for(const auto & name : deskButtonNames)
+		removeWidget(name);
+	deskButtonNames.clear();
+
+	// 右段下排：设置、议和、遁走、托管；右侧两枚长键：防御 / 待机（布阵时换成下一队 / 结束布阵）；中段左端功法谱
+	const auto & keys = deskConfig["right"]["keys"];
+	const int pitch = deskConfig["right"]["keyPitch"].Integer();
+	const Point system = desk->systemKeysPosition();
+	addDeskButton("deskOptions", system, keys["keySystem"], "core.help.381", EShortcut::GLOBAL_OPTIONS);
+	addDeskButton("deskSurrender", system + Point(pitch, 0), keys["keySurrender"], "core.help.379", EShortcut::BATTLE_SURRENDER);
+	addDeskButton("deskFlee", system + Point(2 * pitch, 0), keys["keyRetreat"], "core.help.380", EShortcut::BATTLE_RETREAT);
+	addDeskButton("deskAutofight", system + Point(3 * pitch, 0), keys["keyAuto"], "core.help.382", EShortcut::BATTLE_AUTOCOMBAT);
+	addDeskButton("deskDefence", desk->longKeyPosition(0), keys["longDefend"], "core.help.387", EShortcut::BATTLE_DEFEND);
+	addDeskButton("deskWait", desk->longKeyPosition(1), keys["longWait"], "core.help.386", EShortcut::BATTLE_WAIT);
+	addDeskButton("deskTacticNext", desk->longKeyPosition(0), keys["longTacticNext"], "core.help.388", EShortcut::BATTLE_TACTICS_NEXT);
+	addDeskButton("deskTacticEnd", desk->longKeyPosition(1), keys["longTacticEnd"], "core.help.389", EShortcut::BATTLE_TACTICS_END);
+	addDeskButton("deskCast", desk->bookPosition(), deskConfig["center"]["bookImage"], "core.help.385", EShortcut::BATTLE_CAST_SPELL);
+
+	setDeskTacticsMode(owner.isInTacticsMode());
+}
+
+void BattleWindow::setDeskTacticsMode(bool tactics)
+{
+	widget<CIntObject>("deskDefence")->setEnabled(!tactics);
+	widget<CIntObject>("deskWait")->setEnabled(!tactics);
+	widget<CIntObject>("deskTacticNext")->setEnabled(tactics);
+	widget<CIntObject>("deskTacticEnd")->setEnabled(tactics);
+}
+
 void BattleWindow::createQueue()
 {
 	OBJECT_CONSTRUCTION;
+
+	if(deskMode)
+	{
+		// 出手顺序在卷轴战报右边，整排按屏幕中线居中
+		queue = std::make_shared<StackQueue>(owner, deskConfig["queue"], logScroll->pos.right() + 4);
+		if(!settings["battle"]["showQueue"].Bool())
+			queue->disable();
+		return;
+	}
 
 	//create stack queue and adjust our own position
 	bool embedQueue;
@@ -186,6 +355,10 @@ void BattleWindow::createQueue()
 void BattleWindow::createStickyHeroInfoWindows()
 {
 	OBJECT_CONSTRUCTION;
+
+	// 整案模式：本方修士在书案修士卡上，不另开浮窗
+	if(deskMode)
+		return;
 
 	if(owner.defendingHeroInstance)
 	{
@@ -218,6 +391,21 @@ void BattleWindow::createQuickSpellWindow()
 {
 	OBJECT_CONSTRUCTION;
 
+	if(deskMode)
+	{
+		// 书案中段一排功法格、右段上排单兵动作方键，始终显示
+		quickSpellWindow = std::make_shared<QuickSpellPanel>(owner, deskConfig["center"], desk->visibleSpellSlots());
+		quickSpellWindow->moveTo(desk->spellSlotsPosition());
+		// 热座对战换边时这里会随出手顺序重建，修士卡也跟着换成当前一方
+		desk->refresh();
+
+		unitActionWindow = std::make_shared<UnitActionPanel>(owner, deskConfig["right"]);
+		unitActionWindow->moveTo(desk->actionKeysPosition());
+		if(owner.actionsController)
+			owner.actionsController->activateStack();
+		return;
+	}
+
 	// 两侧上下叠放时：快捷功法排成两列六行，单位动作面板只占修士浮窗下面那一段
 	const bool compact = compactSidePanels();
 	quickSpellWindow = std::make_shared<QuickSpellPanel>(owner, compact);
@@ -234,6 +422,10 @@ void BattleWindow::createQuickSpellWindow()
 
 void BattleWindow::toggleStickyQuickSpellVisibility()
 {
+	// 整案模式功法格、动作键长在书案上，不能收
+	if(deskMode)
+		return;
+
 	if(settings["battle"]["enableQuickSpellPanel"].Bool())
 		hideStickyQuickSpellWindow();
 	else
@@ -277,6 +469,21 @@ void BattleWindow::showStickyQuickSpellWindow()
 void BattleWindow::createTimerInfoWindows()
 {
 	OBJECT_CONSTRUCTION;
+
+	if(deskMode)
+	{
+		// 整案模式：计时器放在右上角出手顺序下面
+		if(GAME->interface()->cb->getStartInfo()->turnTimerInfo.battleTimer != 0 || GAME->interface()->cb->getStartInfo()->turnTimerInfo.unitTimer != 0)
+		{
+			PlayerColor attacker = owner.getBattle()->sideToPlayer(BattleSide::ATTACKER);
+			PlayerColor defender = owner.getBattle()->sideToPlayer(BattleSide::DEFENDER);
+			if(attacker.isValidPlayer())
+				attackerTimerWidget = std::make_shared<TurnTimerWidget>(Point(pos.w - 164, 72), attacker);
+			if(defender.isValidPlayer())
+				defenderTimerWidget = std::make_shared<TurnTimerWidget>(Point(pos.w - 82, 72), defender);
+		}
+		return;
+	}
 
 	// 上下叠放时计时器和修士浮窗一样贴着战场
 	int xOffsetAttacker = horizontalQuickSpells || quickSpellWindow->isDisabled() || compactSidePanels() ? 0 : -51;
@@ -367,6 +574,12 @@ void BattleWindow::hideQueue()
 
 	queue->disable();
 
+	if(deskMode)
+	{
+		ENGINE->windows().totalRedraw();
+		return;
+	}
+
 	if (!queue->embedded)
 	{
 		//re-center, taking into account stack queue position
@@ -440,6 +653,10 @@ void BattleWindow::updateQueue()
 
 void BattleWindow::setPositionInfoWindow()
 {
+	// 整案模式没有修士、兵种浮窗
+	if(deskMode)
+		return;
+
 	if(compactSidePanels() && !unitActionWindow->isDisabled())
 	{
 		setPositionCompactSides();
@@ -489,12 +706,18 @@ void BattleWindow::setPositionInfoWindow()
 void BattleWindow::updateHeroInfoWindow(uint8_t side, const InfoAboutHero & hero)
 {
 	std::shared_ptr<HeroInfoBasicPanel> panelToUpdate = side == 0 ? attackerHeroWindow : defenderHeroWindow;
-	panelToUpdate->update(hero);
+	// 整案模式没有修士浮窗，书案修士卡自己定时刷新
+	if(panelToUpdate)
+		panelToUpdate->update(hero);
 }
 
 void BattleWindow::updateStackInfoWindow(const CStack * stack)
 {
 	OBJECT_CONSTRUCTION;
+
+	// 整案模式不开兵种浮窗（右键兵种看详情）
+	if(deskMode)
+		return;
 
 	bool showInfoWindows = settings["battle"]["stackInfoBasicPanel"].Bool();
 
@@ -575,6 +798,12 @@ void BattleWindow::clickPressed(const Point & cursorPosition)
 
 void BattleWindow::tacticPhaseStarted()
 {
+	if(deskMode)
+	{
+		setDeskTacticsMode(true);
+		return;
+	}
+
 	auto menuBattle = widget<CIntObject>("menuBattle");
 	auto console = widget<CIntObject>("console");
 	auto menuTactics = widget<CIntObject>("menuTactics");
@@ -593,6 +822,12 @@ void BattleWindow::tacticPhaseStarted()
 
 void BattleWindow::tacticPhaseEnded()
 {
+	if(deskMode)
+	{
+		setDeskTacticsMode(false);
+		return;
+	}
+
 	auto menuBattle = widget<CIntObject>("menuBattle");
 	auto console = widget<CIntObject>("console");
 	auto menuTactics = widget<CIntObject>("menuTactics");
@@ -891,6 +1126,8 @@ void BattleWindow::bConsoleUpf()
 		return;
 
 	console->scrollUp();
+	if(logScroll)
+		logScroll->scrollBy(1);
 }
 
 void BattleWindow::bConsoleDownf()
@@ -899,6 +1136,8 @@ void BattleWindow::bConsoleDownf()
 		return;
 
 	console->scrollDown();
+	if(logScroll)
+		logScroll->scrollBy(-1);
 }
 
 void BattleWindow::bTacticNextStack()
@@ -995,6 +1234,16 @@ void BattleWindow::endWithAutocombat()
 
 void BattleWindow::showAll(Canvas & to)
 {
+	if(deskMode)
+	{
+		// 先铺宽幅底图（战场那块战场自己画），再按建的顺序画战场、书案、卷轴、按钮、出手顺序。
+		// GPU 合成时底图画在战场层上（屏幕层书案以上整片挖空），这里只铺软件渲染的
+		if(!ENGINE->screenHandler().isGpuRenderingEnabled())
+			backdrop->paint(to, pos);
+		CIntObject::showAll(to);
+		return;
+	}
+
 	if(owner.curInt->cb->getMapHeader()->battleOnly)
 		to.fillTexture(ENGINE->renderHandler().loadImage(BattleTheme::image("backdrop", jadeTheme ? "cultivation/ui/jade/backdrop" : "DiBoxBck"), EImageBlitMode::OPAQUE));
 	CIntObject::showAll(to);
@@ -1005,12 +1254,33 @@ void BattleWindow::showAll(Canvas & to)
 
 void BattleWindow::show(Canvas & to)
 {
+	if(deskMode)
+	{
+		// 整案模式每帧整窗重画：半透明的件（悬停发光的方键、卷轴动画）不会叠出残影
+		showAll(to);
+		GAME->interface()->cingconsole->show(to);
+		return;
+	}
+
 	CIntObject::show(to);
 	GAME->interface()->cingconsole->show(to);
 }
 
 void BattleWindow::onScreenResize()
 {
+	if(deskMode)
+	{
+		// 整案布局全按屏幕大小排：书案、卷轴、按钮、出手顺序、功法格都重建
+		desk.reset();
+		logScroll.reset();
+		createDesk();
+		createQueue();
+		updateQueue();
+		createTimerInfoWindows();
+		ENGINE->windows().totalRedraw();
+		return;
+	}
+
 	const bool horizontal = jadeTheme && ENGINE->screenDimensions().y >= 720;
 	if(horizontal != horizontalQuickSpells)
 	{

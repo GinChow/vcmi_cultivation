@@ -9,6 +9,7 @@
  */
 #include "StdInc.h"
 #include "StackQueue.h"
+#include "BattleDesk.h"
 #include "BattleTheme.h"
 
 #include "BattleActionsController.h"
@@ -29,6 +30,8 @@
 
 #include "../../lib/CConfigHandler.h"
 #include "../../lib/CStack.h"
+#include "../../lib/GameLibrary.h"
+#include "../../lib/texts/CGeneralTextHandler.h"
 #include "../../lib/battle/CPlayerBattleCallback.h"
 #include "../../lib/mapObjects/CGTownInstance.h"
 #include "../../lib/texts/TextOperations.h"
@@ -71,6 +74,121 @@ StackQueue::StackQueue(bool Embedded, BattleInterface & owner)
 	}
 }
 
+StackQueue::StackQueue(BattleInterface & owner, const JsonNode & queue, int leftLimit)
+	: owner(owner)
+	, desk(true)
+	, deskStyle(queue)
+	, leftLimit(leftLimit)
+	, embedded(true)
+{
+	OBJECT_CONSTRUCTION;
+
+	const Point card = BattleDeskJson::point(queue["card"]);
+	const Point active = BattleDeskJson::point(queue["cardActive"]);
+	const Point plaque = BattleDeskJson::point(queue["round"]);
+	const int gap = queue["gap"].Integer();
+	const int width = ENGINE->screenDimensions().x - 8 - leftLimit;
+
+	// 最多插三块轮次牌（当前轮 + 后面两轮），其余位置全给头像卡
+	static constexpr int plaqueCount = 3;
+	const int forCards = width - active.x - gap - plaqueCount * (plaque.x + gap);
+	const int queueSize = std::clamp(1 + forCards / (card.x + gap), 1, 19);
+
+	pos = Rect(leftLimit, queue["y"].Integer(), width, active.y);
+
+	for(int i = 0; i < plaqueCount; i++)
+	{
+		auto picture = std::make_shared<CPicture>(ImagePath::fromJson(queue["roundImage"]), Point(0, 0));
+		auto label = std::make_shared<CLabel>(0, 0, FONT_SMALL, ETextAlignment::CENTER, BattleDeskJson::color(queue["colors"]["round"], ColorRGBA(240, 224, 178)));
+		picture->disable();
+		label->disable();
+		roundPlaques.push_back(picture);
+		roundLabels.push_back(label);
+	}
+
+	stackBoxes.resize(queueSize);
+	for(int i = 0; i < queueSize; i++)
+		stackBoxes[i] = std::make_shared<StackBox>(this, i == 0);
+}
+
+void StackQueue::updateDesk()
+{
+	std::vector<battle::Units> queueData;
+	owner.getBattle()->battleGetTurnOrder(queueData, stackBoxes.size(), 0);
+
+	const Point card = BattleDeskJson::point(deskStyle["card"]);
+	const Point active = BattleDeskJson::point(deskStyle["cardActive"]);
+	const Point plaque = BattleDeskJson::point(deskStyle["round"]);
+	const int gap = deskStyle["gap"].Integer();
+
+	// 先按相对位置排一遍（轮次牌、卡片），再整体挪到居中位置
+	struct Item
+	{
+		CIntObject * object;
+		Point at;
+	};
+	std::vector<Item> items;
+	size_t plaqueIndex = 0;
+	int x = 0;
+	const auto addPlaque = [&](uint32_t roundNumber) -> bool
+	{
+		if(plaqueIndex >= roundPlaques.size())
+			return false;
+		roundLabels[plaqueIndex]->setText(boost::str(boost::format(LIBRARY->generaltexth->translate("cultivation.battleDesk.queueRound")) % roundNumber));
+		items.push_back({roundPlaques[plaqueIndex].get(), Point(x, (active.y - plaque.y) / 2)});
+		items.push_back({roundLabels[plaqueIndex].get(), Point(x + plaque.x / 2, active.y / 2)});
+		roundPlaques[plaqueIndex]->enable();
+		roundLabels[plaqueIndex]->enable();
+		plaqueIndex++;
+		x += plaque.x + gap;
+		return true;
+	};
+
+	// 开头一块是当前这一轮（布阵阶段还没开轮，不插）
+	if(owner.round > 0)
+		addPlaque(owner.round);
+
+	size_t boxIndex = 0;
+	bool full = false;
+	for(size_t turn = 0; turn < queueData.size() && !full; turn++)
+	{
+		for(size_t unitIndex = 0; unitIndex < queueData[turn].size() && boxIndex < stackBoxes.size(); unitIndex++)
+		{
+			if(turn > 0 && unitIndex == 0 && !addPlaque(owner.round + turn))
+			{
+				full = true;
+				break;
+			}
+			auto & box = stackBoxes[boxIndex];
+			box->setUnit(queueData[turn][unitIndex], turn);
+			box->enable();
+			const Point size = boxIndex == 0 ? active : card;
+			items.push_back({box.get(), Point(x, (active.y - size.y) / 2)});
+			x += size.x + gap;
+			boxIndex++;
+		}
+	}
+
+	for(; boxIndex < stackBoxes.size(); boxIndex++)
+	{
+		stackBoxes[boxIndex]->setUnit(nullptr);
+		stackBoxes[boxIndex]->disable();
+	}
+	for(; plaqueIndex < roundPlaques.size(); plaqueIndex++)
+	{
+		roundPlaques[plaqueIndex]->disable();
+		roundLabels[plaqueIndex]->disable();
+	}
+
+	// 整排按屏幕中线居中，左边不压卷轴、右边留 8
+	const int total = std::max(0, x - gap);
+	const int screenWidth = ENGINE->screenDimensions().x;
+	const int left = std::max(leftLimit, std::min(screenWidth / 2 - total / 2, screenWidth - 8 - total));
+	pos = Rect(left, pos.y, total, active.y);
+	for(const auto & item : items)
+		item.object->moveTo(pos.topLeft() + item.at);
+}
+
 void StackQueue::show(Canvas & to)
 {
 	// the battlefield erases its own area every frame, so only a queue above it must repaint
@@ -81,6 +199,12 @@ void StackQueue::show(Canvas & to)
 
 void StackQueue::update()
 {
+	if(desk)
+	{
+		updateDesk();
+		return;
+	}
+
 	std::vector<battle::Units> queueData;
 
 	owner.getBattle()->battleGetTurnOrder(queueData, stackBoxes.size(), 0);
@@ -122,11 +246,25 @@ std::optional<uint32_t> StackQueue::getHoveredUnitIdIfAny() const
 	return std::nullopt;
 }
 
-StackQueue::StackBox::StackBox(StackQueue * owner)
+StackQueue::StackBox::StackBox(StackQueue * owner, bool large)
 	: CIntObject(LCLICK | SHOW_POPUP | HOVER)
 	, owner(owner)
 {
 	OBJECT_CONSTRUCTION;
+
+	if(owner->desk)
+	{
+		// 整案样式：卡片图里已画好米色头像底、泥金框（当前出手朱砂框）和石青数量牌，头像、数量由这里叠上去
+		const auto & style = owner->deskStyle;
+		background = std::make_shared<CPicture>(ImagePath::fromJson(large ? style["cardActiveImage"] : style["cardImage"]), Point(0, 0));
+		pos.w = background->pos.w;
+		pos.h = background->pos.h;
+		tabHeight = large ? 14 : 13;
+		const int iconSize = pos.w - 6;
+		icon = std::make_shared<CAnimImage>(AnimationPath::builtin("CPRSMALL"), 0, Rect(3, 3, iconSize, iconSize));
+		amount = std::make_shared<CLabel>(pos.w / 2, pos.h - tabHeight / 2, FONT_SMALL, ETextAlignment::CENTER, BattleDeskJson::color(style["colors"]["amount"], ColorRGBA(243, 236, 214)));
+		return;
+	}
 	background = std::make_shared<CPicture>(ImagePath::builtin(owner->jadeTheme ? (owner->embedded ? "cultivation/ui/jade/queue-small" : "cultivation/ui/jade/queue") : (owner->embedded ? "StackQueueSmall" : "StackQueueLarge")));
 
 	pos.w = background->pos.w;
@@ -163,6 +301,22 @@ StackQueue::StackBox::StackBox(StackQueue * owner)
 
 void StackQueue::StackBox::setUnit(const battle::Unit * unit, size_t turn, std::optional<ui32> currentTurn)
 {
+	if(owner->desk)
+	{
+		boundUnitID = unit ? std::optional<uint32_t>(unit->unitId()) : std::nullopt;
+		icon->visible = unit != nullptr;
+		if(unit)
+		{
+			icon->setFrame(unit->creatureIconIndex(), 0);
+			if(unit->isTurret())
+				icon->setFrame(owner->getSiegeShooterIconID(), 1);
+			amount->setText(TextOperations::formatMetric(unit->getCount(), 4));
+		}
+		else
+			amount->setText("");
+		return;
+	}
+
 	if(unit)
 	{
 		boundUnitID = unit->unitId();
@@ -234,6 +388,25 @@ bool StackQueue::StackBox::isBoundUnitHighlighted() const
 void StackQueue::StackBox::showAll(Canvas & to)
 {
 	CIntObject::showAll(to);
+
+	if(owner->desk)
+	{
+		// 数量牌上沿一道细线标阵营；悬停（或战场上悬停到这一队）时描一圈泥金
+		if(boundUnitID)
+		{
+			const auto * unit = owner->owner.getBattle()->battleGetUnitByID(*boundUnitID);
+			if(unit)
+			{
+				const auto & colors = owner->deskStyle["colors"];
+				const auto side = unit->unitSide() == BattleSide::ATTACKER ? BattleDeskJson::color(colors["attacker"], ColorRGBA(100, 160, 140)) : BattleDeskJson::color(colors["defender"], ColorRGBA(196, 84, 64));
+				to.drawColor(Rect(pos.x + 3, pos.y + pos.h - tabHeight - 3, pos.w - 6, 2), side);
+			}
+			if(vstd::contains(owner->owner.stacksController->getHoveredStacksUnitIds(), *boundUnitID))
+				to.drawBorder(pos, ColorRGBA(236, 204, 132), 2);
+		}
+		return;
+	}
+
 	if(owner->jadeTheme && boundUnitID)
 	{
 		const auto * unit = owner->owner.getBattle()->battleGetUnitByID(*boundUnitID);

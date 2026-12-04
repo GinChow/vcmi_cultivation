@@ -1,0 +1,378 @@
+/*
+ * BattleLogScroll.cpp, part of VCMI engine
+ *
+ * Authors: listed in file AUTHORS in main folder
+ *
+ * License: GNU General Public License v2.0 or later
+ * Full text of license available in license.txt file, in main folder
+ *
+ */
+#include "StdInc.h"
+#include "BattleLogScroll.h"
+
+#include "BattleConsole.h"
+#include "BattleDesk.h"
+#include "BattleInterface.h"
+
+#include "../GameEngine.h"
+#include "../gui/WindowHandler.h"
+#include "render/CAnimation.h"
+#include "render/Canvas.h"
+#include "render/EFont.h"
+#include "render/IImage.h"
+#include "render/IRenderHandler.h"
+#include "render/IScreenHandler.h"
+
+#include "../../lib/GameLibrary.h"
+#include "../../lib/json/JsonNode.h"
+#include "../../lib/texts/CGeneralTextHandler.h"
+
+namespace
+{
+int readInt(const JsonNode & node, int fallback)
+{
+	return node.isNull() ? fallback : static_cast<int>(node.Integer());
+}
+
+double readFloat(const JsonNode & node, double fallback)
+{
+	return node.isNull() ? fallback : node.Float();
+}
+
+/// 同 scroll_log.ease_in_out
+double easeInOut(double t)
+{
+	return t < 0.5 ? 4 * t * t * t : 1 - std::pow(-2 * t + 2, 3) / 2;
+}
+
+/// 同 scroll_log.ease_out_back：末尾回弹，s=0.55 时纸多放出约 2.8 逻辑像素再收回（画心图多留了 6）
+double easeOutBack(double t, double s = 0.55)
+{
+	t -= 1;
+	return 1 + t * t * ((s + 1) * t + s);
+}
+}
+
+BattleLogScroll::BattleLogScroll(BattleInterface & owner, const JsonNode & config, std::shared_ptr<BattleConsole> console, const BattleDeskBackdrop * backdrop, const Rect & field)
+	: CIntObject(LCLICK | HOVER | WHEEL | TIME)
+	, owner(owner)
+	, console(std::move(console))
+	, backdrop(backdrop)
+	, field(field)
+{
+	x0 = readInt(config["x0"], x0);
+	x1 = readInt(config["x1"], x1);
+	rodY = readInt(config["rodY"], rodY);
+	paperY = readInt(config["paperY"], paperY);
+	length = readInt(config["length"], length);
+	edge = readInt(config["edge"], edge);
+	tuck = readInt(config["tuck"], tuck);
+	cap = readInt(config["cap"], cap);
+	diameterOpen = readFloat(config["dOpen"], diameterOpen);
+	diameterShut = readFloat(config["dShut"], diameterShut);
+	rollerCenter = readInt(config["rollerCenter"], rollerCenter);
+	rollerFrames = readInt(config["rollerFrames"], rollerFrames);
+	lineHeight = readInt(config["lineHeight"], lineHeight);
+	textTop = readInt(config["textTop"], textTop);
+	textX = readInt(config["textX"], textX);
+	rollUpMs = readInt(config["rollUpMs"], rollUpMs);
+	unrollMs = readInt(config["unrollMs"], unrollMs);
+	hoverMs = readInt(config["hoverMs"], hoverMs);
+	hoverAlpha = readFloat(config["hoverAlpha"], hoverAlpha);
+	// 没有去色暖褐底时纸芯直接盖在彩色战场上，画得更实才压得住
+	baseAlpha = backdrop && backdrop->hasSepia() ? readFloat(config["alpha"], baseAlpha) : readFloat(config["fallbackAlpha"], 0.8);
+	hoverAlpha = std::max(hoverAlpha, baseAlpha);
+	alpha = baseAlpha;
+
+	const auto & colors = config["colors"];
+	ink = BattleDeskJson::color(colors["ink"], ColorRGBA(46, 36, 28));
+	gray = BattleDeskJson::color(colors["gray"], ColorRGBA(118, 96, 72));
+	track = BattleDeskJson::color(colors["scrollTrack"], ColorRGBA(206, 170, 104, 170));
+	thumb = BattleDeskJson::color(colors["scrollThumb"], ColorRGBA(38, 92, 96, 235));
+	sealText = BattleDeskJson::color(colors["sealText"], ColorRGBA(250, 238, 214));
+
+	const auto load = [&config](const std::string & key)
+	{
+		return ENGINE->renderHandler().loadImage(ImagePath::fromJson(config[key]), EImageBlitMode::COLORKEY);
+	};
+	head = load("head");
+	headShut = load("headShut");
+	paperCore = ENGINE->renderHandler().loadImage(ImagePath::fromJson(config["paperCore"]), EImageBlitMode::OPAQUE);
+	paperEdge = load("paperEdge");
+	curl = load("curl");
+	seal = load("seal");
+	roller = ENGINE->renderHandler().loadAnimation(AnimationPath::fromJson(config["roller"]), EImageBlitMode::COLORKEY);
+
+	const Point region = BattleDeskJson::point(config["region"]);
+	pos = Rect(0, 0, region.x, region.y);
+
+	seenEntries = this->console->getLogEntries().size();
+}
+
+double BattleLogScroll::visibleLength() const
+{
+	return length * (1 - progress);
+}
+
+double BattleLogScroll::rollerDiameter() const
+{
+	return diameterOpen + (diameterShut - diameterOpen) * std::clamp(progress, 0.0, 1.0);
+}
+
+double BattleLogScroll::rollerY() const
+{
+	return paperY + visibleLength() + rollerDiameter() / 2 - tuck;
+}
+
+int BattleLogScroll::shownLines() const
+{
+	return std::max(1, (length - textTop - 8) / lineHeight);
+}
+
+int BattleLogScroll::textWidth() const
+{
+	return x1 - x0 - textX - edge - 8;
+}
+
+Rect BattleLogScroll::headRect() const
+{
+	return Rect(x0 - 3, rodY, x1 - x0 + 6, paperY + 2 - rodY);
+}
+
+Rect BattleLogScroll::paperRect() const
+{
+	return Rect(x0, paperY, x1 - x0, std::max(0, static_cast<int>(std::lround(visibleLength()))));
+}
+
+Rect BattleLogScroll::coreRect() const
+{
+	const Rect paper = paperRect();
+	return Rect(paper.x + edge, paper.y + 1, paper.w - 2 * edge, std::max(0, paper.h - 1));
+}
+
+Rect BattleLogScroll::rollerRect() const
+{
+	const double d = rollerDiameter();
+	return Rect(x0 - cap - 1, static_cast<int>(std::floor(rollerY() - d / 2)), x1 - x0 + 2 * cap + 2, static_cast<int>(std::ceil(d)) + 1);
+}
+
+std::vector<Rect> BattleLogScroll::outsideField() const
+{
+	std::vector<Rect> result;
+	const Rect region(0, 0, pos.w, pos.h);
+	if(field.x > 0)
+	{
+		const Rect left = Rect(0, 0, field.x, pos.h).intersect(region);
+		if(left.w > 0 && left.h > 0)
+			result.push_back(left);
+	}
+	if(field.y > 0)
+	{
+		const Rect top = Rect(field.x, 0, field.w, field.y).intersect(region);
+		if(top.w > 0 && top.h > 0)
+			result.push_back(top);
+	}
+	return result;
+}
+
+bool BattleLogScroll::covers(const Point & position) const
+{
+	if(headRect().isInside(position) || rollerRect().isInside(position))
+		return true;
+	const Rect paper = paperRect();
+	return paper.h > 0 && paper.isInside(position);
+}
+
+void BattleLogScroll::scrollBy(int lines)
+{
+	const int total = static_cast<int>(console->getLogEntries().size());
+	scrollOffset = std::clamp(scrollOffset + lines, 0, std::max(0, total - shownLines()));
+}
+
+void BattleLogScroll::toggle()
+{
+	open = !open;
+	animFrom = progress;
+	animTime = 0;
+	animDuration = std::max<uint32_t>(1, open ? unrollMs : rollUpMs);
+	animating = true;
+	if(open)
+		unread = 0;
+}
+
+void BattleLogScroll::paint(Canvas & to) const
+{
+	const Rect paper = paperRect();
+	if(paper.h > 0)
+	{
+		const int height = std::min(paper.h, paperCore->dimensions().y);
+		paperCore->setAlpha(static_cast<uint8_t>(std::clamp(alpha, 0.0, 1.0) * 255));
+		to.draw(paperCore, paper.topLeft(), Rect(0, 0, paper.w, height));
+		to.draw(paperEdge, paper.topLeft(), Rect(0, 0, paper.w, height));
+
+		{
+			CanvasClipRectGuard guard(to, Rect(paper.x + edge, paper.y + 1, paper.w - 2 * edge, height - 1));
+
+			// 正文：一屏放 shownLines 行，默认停在最新（最下面）
+			const auto & entries = console->getLogEntries();
+			const int total = static_cast<int>(entries.size());
+			const int shown = shownLines();
+			const int last = total - scrollOffset;
+			const int first = std::max(0, last - shown);
+			const int middle = (x0 + x1) / 2;
+			for(int i = first; i < last; i++)
+			{
+				const auto & line = entries[i];
+				const int y = paperY + textTop + (i - first) * lineHeight + lineHeight / 2;
+				// 回合分隔“— 第 N 轮 —”居中、灰字
+				if(boost::algorithm::starts_with(line, "—"))
+					to.drawText(Point(middle, y), FONT_SMALL, gray, ETextAlignment::CENTER, line);
+				else
+					BattleDeskDraw::textLeftCentered(to, Point(x0 + textX, y), FONT_SMALL, ink, line);
+			}
+
+			// 滚动条：泥金细轨 + 石青滑块
+			if(total > shown)
+			{
+				const int x = x1 - edge - 4;
+				const int top = paperY + 8;
+				const int bottom = paperY + length - 8;
+				const int rail = bottom - top;
+				const int thumbHeight = std::max(8, rail * shown / total);
+				const int thumbBottom = bottom - (rail - thumbHeight) * scrollOffset / std::max(1, total - shown);
+				to.drawColorBlended(Rect(x, top, 1, rail), track);
+				to.drawColorBlended(Rect(x - 1, thumbBottom - thumbHeight, 3, thumbHeight), thumb);
+			}
+		}
+
+		// 纸快卷进轴里的那几像素弯过去压暗
+		const int curlHeight = curl->dimensions().y;
+		if(height > curlHeight)
+			to.draw(curl, Point(paper.x, paper.y + height - curlHeight));
+	}
+
+	// 天杆 + 天头（收起后箭头朝下）
+	to.draw(progress >= 0.999 ? headShut : head, Point(0, 0));
+	if(unread > 0)
+	{
+		const Point sealSize = seal->dimensions();
+		const Rect h = headRect();
+		const Point at(x1 - 36, h.y + (paperY - h.y) / 2 + 1 - sealSize.y / 2);
+		to.draw(seal, at);
+		to.drawText(at + Point(sealSize.x / 2, sealSize.y / 2), FONT_TINY, sealText, ETextAlignment::CENTER, std::to_string(std::min(unread, 99)));
+	}
+
+	// 地轴（含投影）：按卷起进度取帧，轴面纹理跟着转
+	const int frame = std::clamp(static_cast<int>(std::lround(std::clamp(progress, 0.0, 1.0) * rollerFrames)), 0, rollerFrames);
+	if(auto image = roller->getImage(frame))
+		to.draw(image, Point(0, static_cast<int>(std::lround(rollerY() - rollerCenter))));
+}
+
+void BattleLogScroll::paintSepiaInField(Canvas & fieldCanvas) const
+{
+	if(!backdrop)
+		return;
+	const Rect area = coreRect().intersect(field);
+	if(area.w <= 0 || area.h <= 0)
+		return;
+	// fieldCanvas 以战场左上角为原点
+	const Point origin = field.topLeft();
+	backdrop->paintSepia(fieldCanvas, area - origin, Point(0, 0) - origin);
+}
+
+void BattleLogScroll::paintSepiaUnder(Canvas & layer) const
+{
+	const Rect core = coreRect();
+	if(backdrop && core.w > 0 && core.h > 0)
+		backdrop->paintSepia(layer, core, Point(0, 0));
+}
+
+void BattleLogScroll::paintInField(Canvas & canvas) const
+{
+	paint(canvas);
+}
+
+void BattleLogScroll::showAll(Canvas & to)
+{
+	// GPU 合成时整个卷轴画在战场层上（见类说明）
+	if(ENGINE->screenHandler().isGpuRenderingEnabled())
+		return;
+
+	const Rect core = coreRect();
+	for(const auto & area : outsideField())
+	{
+		CanvasClipRectGuard guard(to, area);
+		if(backdrop && core.h > 0)
+			backdrop->paintSepia(to, core.intersect(area), Point(0, 0));
+		paint(to);
+	}
+}
+
+void BattleLogScroll::tick(uint32_t msPassed)
+{
+	// 新战报：收起时记未读；往上翻着看时保持看的那几行不动
+	const size_t total = console->getLogEntries().size();
+	if(total > seenEntries)
+	{
+		const int added = static_cast<int>(total - seenEntries);
+		if(!open)
+			unread += added;
+		if(scrollOffset > 0)
+			scrollOffset += added;
+		seenEntries = total;
+	}
+	else if(total < seenEntries)
+		seenEntries = total;
+
+	if(animating)
+	{
+		animTime += msPassed;
+		const double t = std::min(1.0, static_cast<double>(animTime) / animDuration);
+		progress = open ? animFrom * (1 - easeOutBack(t)) : animFrom + (1 - animFrom) * easeInOut(t);
+		if(t >= 1)
+		{
+			animating = false;
+			progress = open ? 0 : 1;
+		}
+	}
+
+	const double target = hovered ? hoverAlpha : baseAlpha;
+	const double step = (hoverAlpha - baseAlpha) * msPassed / std::max<uint32_t>(1, hoverMs);
+	if(alpha < target)
+		alpha = std::min(target, alpha + std::max(step, 0.001));
+	else if(alpha > target)
+		alpha = std::max(target, alpha - std::max(step, 0.001));
+}
+
+void BattleLogScroll::clickPressed(const Point & cursorPosition)
+{
+	if(headRect().isInside(cursorPosition) || rollerRect().isInside(cursorPosition))
+	{
+		toggle();
+		return;
+	}
+
+	// 点画心：打开整份战报（同原版点战报栏）
+	if(owner.makingTurn() && !owner.openingPlaying())
+		ENGINE->windows().createAndPushWindow<BattleConsoleWindow>(boost::algorithm::join(console->getLogEntries(), "\n"));
+}
+
+void BattleLogScroll::wheelScrolled(int distance)
+{
+	scrollBy(distance > 0 ? 2 : -2);
+}
+
+void BattleLogScroll::hover(bool on)
+{
+	hovered = on;
+	const auto hint = LIBRARY->generaltexth->translate("cultivation.battleDesk.logToggle");
+	if(on)
+		ENGINE->statusbar()->write(hint);
+	else
+		ENGINE->statusbar()->clearIfMatching(hint);
+}
+
+bool BattleLogScroll::receiveEvent(const Point & position, int eventType) const
+{
+	return covers(position);
+}

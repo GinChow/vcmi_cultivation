@@ -841,6 +841,31 @@ void InterfaceObjectConfigurable::addShortcut(EShortcut shortcut, std::function<
 	shortcuts[shortcut].callback = callback;
 }
 
+void InterfaceObjectConfigurable::addButtonWithHotkey(const std::string & name, std::shared_ptr<CButton> button, EShortcut shortcut)
+{
+	button->assignedKey = shortcut;
+
+	auto target = shortcuts.find(shortcut);
+	if(target != shortcuts.end())
+	{
+		button->addCallback(target->second.callback);
+		target->second.assignedButtons.push_back(button);
+	}
+	widgets[name] = button;
+}
+
+void InterfaceObjectConfigurable::removeWidget(const std::string & name)
+{
+	auto it = widgets.find(name);
+	if(it == widgets.end())
+		return;
+
+	if(auto button = std::dynamic_pointer_cast<CButton>(it->second))
+		for(auto & entry : shortcuts)
+			std::erase(entry.second.assignedButtons, button);
+	widgets.erase(it);
+}
+
 void InterfaceObjectConfigurable::keyPressed(EShortcut key)
 {
 	auto target = shortcuts.find(key);

@@ -11,6 +11,7 @@
 
 #include "../gui/CIntObject.h"
 #include "../gui/InterfaceObjectConfigurable.h"
+#include "../../lib/json/JsonNode.h"
 #include "../../lib/battle/CBattleInfoCallback.h"
 #include "../../lib/battle/PossiblePlayerBattleAction.h"
 
@@ -27,6 +28,9 @@ class HeroInfoBasicPanel;
 class StackInfoBasicPanel;
 class QuickSpellPanel;
 class UnitActionPanel;
+class BattleDesk;
+class BattleDeskBackdrop;
+class BattleLogScroll;
 
 /// GUI object that handles functionality of panel at the bottom of combat screen
 class BattleWindow : public InterfaceObjectConfigurable
@@ -34,6 +38,23 @@ class BattleWindow : public InterfaceObjectConfigurable
 	BattleInterface & owner;
 	bool jadeTheme = false;
 	bool horizontalQuickSpells = false;
+
+	/// 整案模式（2026-12-04）：布局 JSON 有 "desk" 段时战斗窗铺满全屏，底部书案、左上卷轴战报、顶上出手顺序，
+	/// 战场按原大放在水平正中、底边压进书案，四周画宽幅底图（见 BattleDesk.h）
+	bool deskMode = false;
+	JsonNode deskConfig;
+	/// 战场底图整张的尺寸（战场控件的高度在整案模式下截到书案上沿，这里记原图大小）
+	Point fieldImageSize;
+	std::shared_ptr<BattleDesk> desk;
+	std::shared_ptr<BattleLogScroll> logScroll;
+	std::unique_ptr<BattleDeskBackdrop> backdrop;
+	/// 书案上代码建的按钮（系统方键、防御 / 待机、布阵的两枚长键、功法谱），重建时按名字摘掉
+	std::vector<std::string> deskButtonNames;
+
+	void createDesk();
+	void createDeskButtons();
+	void addDeskButton(const std::string & name, const Point & position, const JsonNode & image, const std::string & help, EShortcut key);
+	void setDeskTacticsMode(bool tactics);
 
 	std::shared_ptr<StackQueue> queue;
 	std::shared_ptr<BattleConsole> console;
@@ -104,6 +125,10 @@ class BattleWindow : public InterfaceObjectConfigurable
 
 public:
 	BattleWindow(BattleInterface & owner );
+	~BattleWindow();
+
+	/// 整案模式（书案底栏、卷轴战报）
+	bool isDeskMode() const { return deskMode; }
 
 	/// Closes window once battle finished
 	void close();

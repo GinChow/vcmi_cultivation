@@ -11,6 +11,7 @@
 
 #include "../../lib/battle/BattleHexArray.h"
 #include "../../lib/Point.h"
+#include "../../lib/filesystem/ResourcePath.h"
 #include "../gui/CIntObject.h"
 
 class CStack;
@@ -44,6 +45,15 @@ class BattleFieldController : public CIntObject
 	/// Whether backgroundWithHexes was built as a GPU render target; compared against usesGpuLayer()
 	/// on each rebuild since a colour-scheme change can flip GPU rendering mid-battle
 	bool backgroundOnGpu = false;
+
+	/// 整案模式在矮屏上（屏高不到 640）战场顶边伸出屏幕：Canvas 子画布会被裁进屏幕、原点跟着挪，整片战场就往下错开。
+	/// 这时战场先画进与战场同大的离屏画布，再整张贴到屏幕上（离屏画布也要在界面线程建）
+	std::unique_ptr<Canvas> fieldCanvas;
+	bool fieldCanvasOnGpu = false;
+	/// 战场露在屏幕外（pos 有负坐标）时走离屏画布
+	bool needsFieldCanvas() const;
+	/// 把战场画到 target（屏幕层或 GPU 战场层，屏幕坐标），按需绕道离屏画布
+	void renderFieldTo(Canvas & target);
 
 	/// Allocates backgroundWithHexes on first use, or recreates it if the GPU/software mode changed.
 	/// Deferred out of the constructor, which runs on the network thread where creating a render
@@ -131,7 +141,8 @@ public:
 	void createHeroes();
 
 	void redrawBackgroundWithHexes();
-	void renderBattlefield(Canvas & canvas);
+	/// origin：战场左上角在 canvas 里的位置（直接画到屏幕时是 pos 加震屏偏移，画进离屏画布时是 0,0）
+	void renderBattlefield(Canvas & canvas, const Point & origin);
 
 	/// Returns position of hex relative to owner (BattleInterface)
 	Rect hexPositionLocal(const BattleHex & hex) const;
@@ -155,6 +166,24 @@ public:
 
 	/// starts screen shake effect (used by earthquake spell)
 	void startShakeAnimation();
+
+	/// 整案模式（2026-12-04）：换掉战场底图（宽幅底图合成时配过色的那一块，和四周接得上）
+	void replaceBackground(const ImagePath & image);
+
+	/// 整案模式：画完战场背景（格子、障碍、范围）后、画单位前调用；fieldCanvas 以战场左上角为原点（随震屏移动）。
+	/// 卷轴战报用它把画心底下换成去色暖褐（宣纸透光）
+	std::function<void(Canvas & fieldCanvas)> backgroundOverlay;
+	/// 整案模式：战场整层画完后调用，canvas 是屏幕坐标。GPU 合成时 canvas 是战场层、不裁（卷轴整个画在这层上，
+	/// 半透明的纸画在屏幕层的洞里颜色会乘两遍 alpha）；软件渲染时 canvas 是屏幕、裁到战场（战场外的部分卷轴自己画）
+	std::function<void(Canvas & canvas)> fieldOverlay;
+	/// 整案模式：GPU 合成时屏幕层挖洞的范围（空就是战场本身）。
+	/// 屏幕层按直通 alpha 叠在战场层上，洞边经非整数缩放取样成半透明后颜色被乘两遍，战场两侧会各有一条暗线；
+	/// 所以整案模式把宽幅底图、卷轴战报都画进战场层，洞挖到书案上沿，战场边上就没有洞边了
+	Rect layerHole;
+	/// 整案模式（GPU）：画战场之前在战场层上先画的东西（宽幅底图、卷轴画心下的去色暖褐）；layer 是战场层，屏幕坐标
+	std::function<void(Canvas & layer)> layerUnderlay;
+	/// 整案模式：战场上被界面件（卷轴、出手顺序、探出案沿的头像）盖住的点，点击和悬停不落到格子上
+	std::function<bool(const Point & position)> coveredAt;
 
 private:
 	void updateShake();

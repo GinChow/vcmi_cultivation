@@ -53,6 +53,28 @@ void BattleConsole::showAll(Canvas & to)
 {
 	CIntObject::showAll(to);
 
+	if(deskMode)
+	{
+		// 只画悬停说明 / 控制台输入，一行居中，放不下拆两行
+		std::vector<std::string> lines;
+		for(const auto & text : {consoleText, hoverText})
+		{
+			if(text.empty())
+				continue;
+			lines = CMessage::breakText(boost::algorithm::replace_all_copy(text, "\n", " "), pos.w, FONT_SMALL);
+			break;
+		}
+		if(lines.size() > 2)
+			lines.resize(2);
+		const int centerY = pos.y + pos.h / 2;
+		for(size_t i = 0; i < lines.size(); i++)
+		{
+			const int y = lines.size() == 1 ? centerY : centerY - 8 + static_cast<int>(i) * 16;
+			to.drawText(Point(pos.x + pos.w / 2, y), FONT_SMALL, statusColor, ETextAlignment::CENTER, lines[i]);
+		}
+		return;
+	}
+
 	Point line1(pos.x + pos.w / 2, pos.y + 8);
 	Point line2(pos.x + pos.w / 2, pos.y + 24);
 
@@ -102,15 +124,16 @@ std::vector<std::string> BattleConsole::splitText(const std::string & text) cons
 	boost::split(lines, text, boost::is_any_of("\n"));
 
 	const auto & font = ENGINE->renderHandler().loadFont(FONT_SMALL);
+	const int width = wrapWidth > 0 ? wrapWidth : pos.w;
 	for(const auto & line : lines)
 	{
-		if(font->getStringWidth(text) < pos.w)
+		if(font->getStringWidth(line) < width)
 		{
 			output.push_back(line);
 		}
 		else
 		{
-			std::vector<std::string> substrings = CMessage::breakText(line, pos.w, FONT_SMALL);
+			std::vector<std::string> substrings = CMessage::breakText(line, width, FONT_SMALL);
 			output.insert(output.end(), substrings.begin(), substrings.end());
 		}
 	}
@@ -154,6 +177,18 @@ BattleConsole::BattleConsole(const BattleInterface & owner, const std::shared_pt
 	pos.h = size.y;
 
 	background = std::make_shared<CPicture>(backgroundSource->getSurface(), Rect(imagePos, size), 0, 0);
+}
+
+BattleConsole::BattleConsole(const BattleInterface & owner, const Rect & area, int wrap, const ColorRGBA & textColor)
+	: CIntObject(LCLICK)
+	, owner(owner)
+	, scrollPosition(-1)
+	, enteringText(false)
+	, deskMode(true)
+	, wrapWidth(wrap)
+	, statusColor(textColor)
+{
+	pos = area;
 }
 
 void BattleConsole::deactivate()

@@ -255,7 +255,7 @@ void BattleFieldController::mouseMoved(const Point & cursorPosition, const Point
 	// This handler is also invoked when the cursor is over the battle queue: in that case keep the cursor and
 	// status bar in sync with the queue-hovered stack, so that pointing at the queue is equivalent to pointing
 	// at the stack on the battlefield.
-	if (pos.isInside(cursorPosition))
+	if (pos.isInside(cursorPosition) && !(coveredAt && coveredAt(cursorPosition)))
 	{
 		hoveredHex = getHexAtPosition(cursorPosition);
 		owner.actionsController->onHexHovered(getHoveredHex());
@@ -295,14 +295,14 @@ void BattleFieldController::showPopupWindow(const Point & cursorPosition)
 		owner.actionsController->onHexRightClicked(selectedHex);
 }
 
-void BattleFieldController::renderBattlefield(Canvas & canvas)
+void BattleFieldController::renderBattlefield(Canvas & canvas, const Point & origin)
 {
-	Rect renderPos = pos;
-	renderPos.x += shakeOffset.x;
-	renderPos.y += shakeOffset.y;
-	Canvas clippedCanvas(canvas, renderPos);
+	Canvas clippedCanvas(canvas, Rect(origin, pos.dimensions()));
 
 	showBackground(clippedCanvas);
+
+	if(backgroundOverlay)
+		backgroundOverlay(clippedCanvas);
 
 	BattleRenderer renderer(owner);
 
@@ -924,34 +924,87 @@ void BattleFieldController::show(Canvas & to)
 	{
 		// the battlefield is composited from its own GPU layer, so the software screen only
 		// has to stop covering it. Safe from any thread - it only writes into the surface.
-		to.drawColor(pos, ColorRGBA(0, 0, 0, 0));
+		to.drawColor(layerHole.w > 0 ? layerHole : pos, ColorRGBA(0, 0, 0, 0));
 
 		// a redraw arriving from another thread is queued by CIntObject::redraw() and reaches us
 		// from the next frame instead, so by here the GL context is ours
 		assert(ENGINE->amIGuiThread());
 
 		Canvas layer = ENGINE->screenHandler().getLayerCanvas(GpuRenderLayer::BATTLE);
-		CanvasClipRectGuard guard(layer, pos);
+		if(layerUnderlay)
+			layerUnderlay(layer);
 
-		renderBattlefield(layer);
+		{
+			CanvasClipRectGuard guard(layer, pos);
+			renderFieldTo(layer);
+		}
+
+		if(fieldOverlay)
+			fieldOverlay(layer);
 
 		if (isActive() && isGesturing() && getHoveredHex() != BattleHex::INVALID)
+		{
+			CanvasClipRectGuard guard(layer, pos);
 			layer.draw(ENGINE->cursor().getCurrentImage(), hexPositionAbsolute(getHoveredHex()).center() - ENGINE->cursor().getPivotOffset());
+		}
 
 		return;
 	}
 
 	CanvasClipRectGuard guard(to, pos);
 
-	renderBattlefield(to);
+	renderFieldTo(to);
+
+	if(fieldOverlay)
+		fieldOverlay(to);
 
 	if (isActive() && isGesturing() && getHoveredHex() != BattleHex::INVALID)
 		to.draw(ENGINE->cursor().getCurrentImage(), hexPositionAbsolute(getHoveredHex()).center() - ENGINE->cursor().getPivotOffset());
+}
+
+bool BattleFieldController::needsFieldCanvas() const
+{
+	return pos.x < 0 || pos.y < 0;
+}
+
+void BattleFieldController::renderFieldTo(Canvas & target)
+{
+	if(!needsFieldCanvas())
+	{
+		fieldCanvas.reset();
+		renderBattlefield(target, pos.topLeft() + shakeOffset);
+		return;
+	}
+
+	// 离屏画布与战场露出的部分同大；震屏偏移在贴回去时加，离屏里每帧都由不透明底图整张盖满，不必先清
+	const bool gpu = usesGpuLayer();
+	if(!fieldCanvas || fieldCanvasOnGpu != gpu || fieldCanvas->getRenderArea().dimensions() != pos.dimensions() * ENGINE->screenHandler().getScalingFactor())
+	{
+		fieldCanvasOnGpu = gpu;
+		fieldCanvas = std::make_unique<Canvas>(ENGINE->screenHandler().createOffscreenCanvas(pos.dimensions()));
+	}
+
+	renderBattlefield(*fieldCanvas, Point(0, 0));
+	target.draw(*fieldCanvas, pos.topLeft() + shakeOffset);
 }
 
 bool BattleFieldController::receiveEvent(const Point & position, int eventType) const
 {
 	if (eventType == HOVER)
 		return true;
+	// 整案模式：卷轴、出手顺序盖住的地方点击归它们
+	if(coveredAt && coveredAt(position))
+		return false;
 	return CIntObject::receiveEvent(position, eventType);
+}
+
+void BattleFieldController::replaceBackground(const ImagePath & image)
+{
+	auto replacement = ENGINE->renderHandler().loadImage(image, EImageBlitMode::OPAQUE);
+	if(!replacement)
+		return;
+	background = replacement;
+	backgroundNeedsRebuild = true;
+	// 带格子的离屏底图下次画的时候按新图重建（建离屏画布要在界面线程）
+	backgroundWithHexes.reset();
 }

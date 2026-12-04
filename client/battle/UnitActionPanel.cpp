@@ -54,6 +54,36 @@ UnitActionPanel::UnitActionPanel(BattleInterface & owner, int height)
 	rect = std::make_shared<TransparentFilledRectangle>(Rect(0, 0, pos.w + 1, pos.h + 1), ColorRGBA(0, 0, 0, 0), BattleTheme::color("panelBorder", jadeTheme ? ColorRGBA(201, 205, 190, 0) : ColorRGBA(241, 216, 120, 255)));
 }
 
+UnitActionPanel::UnitActionPanel(BattleInterface & owner, const JsonNode & right)
+	: CIntObject(0)
+	, owner(owner)
+	, desk(true)
+	, deskStyle(right)
+{
+	OBJECT_CONSTRUCTION;
+
+	addUsedEvents(LCLICK | SHOW_POPUP | MOVE);
+
+	const int key = right["key"].Integer();
+	const int pitch = right["keyPitch"].Integer();
+	pos = Rect(pos.topLeft(), Point(deskSlots * pitch - (pitch - key), key));
+}
+
+Point UnitActionPanel::slotPosition(int index) const
+{
+	if(desk)
+		return Point(index * deskStyle["keyPitch"].Integer(), 0);
+	return Point(2, 7 + 50 * index);
+}
+
+AnimationPath UnitActionPanel::buttonImage(const std::string & deskKey) const
+{
+	const auto & keys = deskStyle["keys"];
+	if(!keys[deskKey].isNull())
+		return AnimationPath::fromJson(keys[deskKey]);
+	return AnimationPath::fromJson(keys["keyBlank"]);
+}
+
 void UnitActionPanel::restoreAllActions()
 {
 	owner.actionsController->resetCurrentStackPossibleActions();
@@ -71,7 +101,7 @@ void UnitActionPanel::setActions(int buttonIndex, const std::vector<PossiblePlay
 	owner.actionsController->setPriorityActions(filteredActions);
 }
 
-void UnitActionPanel::testAndAddAction(const std::vector<PossiblePlayerBattleAction> & allActions, const std::vector<PossiblePlayerBattleAction::Actions> & actionFilter, const ImagePath & iconPath, const std::string & descriptionTextID)
+void UnitActionPanel::testAndAddAction(const std::vector<PossiblePlayerBattleAction> & allActions, const std::vector<PossiblePlayerBattleAction::Actions> & actionFilter, const ImagePath & iconPath, const std::string & descriptionTextID, const std::string & deskKey)
 {
 	std::vector<PossiblePlayerBattleAction> filteredActions;
 
@@ -89,8 +119,18 @@ void UnitActionPanel::testAndAddAction(const std::vector<PossiblePlayerBattleAct
 	MetaString tooltip;
 	tooltip.appendTextID(descriptionTextID);
 
+	if(desk)
+	{
+		// 键上的图标是烘焙好的；选中时用悬停帧（描金发亮），不另描边
+		auto button = std::make_shared<CToggleButton>(slotPosition(index), buttonImage(deskKey), CButton::tooltip(tooltip.toString(&GAME->translator())), callback);
+		button->setHoverable(true);
+		button->setAllowDeselection(true);
+		buttons.push_back(button);
+		return;
+	}
+
 	const bool jadeTheme = JsonNode(JsonPath::builtin("config/widgets/BattleWindow2.json"))["jadeTheme"].Bool();
-	auto button = std::make_shared<CToggleButton>(Point(2, 7 + 50 * index), BattleTheme::animation("unitActionButton", jadeTheme ? "cultivation/ui/jade/action" : "battleUnitAction"), CButton::tooltip(tooltip.toString(&GAME->translator())), callback);
+	auto button = std::make_shared<CToggleButton>(slotPosition(index), BattleTheme::animation("unitActionButton", jadeTheme ? "cultivation/ui/jade/action" : "battleUnitAction"), CButton::tooltip(tooltip.toString(&GAME->translator())), callback);
 	button->setOverlay(std::make_shared<CPicture>(iconPath));
 	button->setHighlightedBorderColor(selectedBorderColor());
 	button->setAllowDeselection(true);
@@ -119,8 +159,19 @@ void UnitActionPanel::testAndAddSpell(const std::vector<PossiblePlayerBattleActi
 	std::string description = spellFilter.toSpell()->getDescriptionTranslated(0);
 
 
+	if(desk)
+	{
+		// 兵种法术：空芯键上叠功法小图
+		const int key = deskStyle["key"].Integer();
+		auto button = std::make_shared<CToggleButton>(slotPosition(index), buttonImage("keyBlank"), CButton::tooltip(hoverText, description), callback);
+		button->setHoverable(true);
+		button->setOverlay(std::make_shared<CAnimImage>(AnimationPath::builtin("spellint"), spellFilter.getNum() + 1, Rect(0, 0, key - 12, (key - 12) * 3 / 4)));
+		buttons.push_back(button);
+		return;
+	}
+
 	const bool jadeTheme = JsonNode(JsonPath::builtin("config/widgets/BattleWindow2.json"))["jadeTheme"].Bool();
-	auto button = std::make_shared<CToggleButton>(Point(2, 7 + 50 * index), BattleTheme::animation("unitActionButton", jadeTheme ? "cultivation/ui/jade/action" : "battleUnitAction"), CButton::tooltip(hoverText, description), callback);
+	auto button = std::make_shared<CToggleButton>(slotPosition(index), BattleTheme::animation("unitActionButton", jadeTheme ? "cultivation/ui/jade/action" : "battleUnitAction"), CButton::tooltip(hoverText, description), callback);
 	button->setOverlay(std::make_shared<CAnimImage>(AnimationPath::builtin("spellint"), spellFilter.getNum() + 1));
 	button->setHighlightedBorderColor(selectedBorderColor());
 	buttons.push_back(button);
@@ -142,12 +193,12 @@ void UnitActionPanel::setPossibleActions(const std::vector<PossiblePlayerBattleA
 
 	const bool jadeTheme = JsonNode(JsonPath::builtin("config/widgets/BattleWindow2.json"))["jadeTheme"].Bool();
 
-	testAndAddAction(newActions, actionsMove, ImagePath::builtin(jadeTheme ? "cultivation/ui/jade/actionMove" : "battle/actionMove"), "vcmi.battle.action.move");
-	testAndAddAction(newActions, actionsReturn, ImagePath::builtin(jadeTheme ? "cultivation/ui/jade/actionReturn" : "battle/actionReturn"), "vcmi.battle.action.return");
-	testAndAddAction(newActions, actionsAttack, ImagePath::builtin(jadeTheme ? "cultivation/ui/jade/actionAttack" : "battle/actionAttack"), "vcmi.battle.action.attack");
-	testAndAddAction(newActions, actionsShoot, ImagePath::builtin(jadeTheme ? "cultivation/ui/jade/actionShoot" : "battle/actionShoot"), "vcmi.battle.action.shoot");
-	testAndAddAction(newActions, actionsGenie, ImagePath::builtin(jadeTheme ? "cultivation/ui/jade/actionGenie" : "battle/actionGenie"), "vcmi.battle.action.genie");
-	testAndAddAction(newActions, actionsAttackLongWeapon, ImagePath::builtin(jadeTheme ? "cultivation/ui/jade/actionLongWeapon" : "battle/actionLongWeapon"), "vcmi.battle.action.attackLongWeapon");
+	testAndAddAction(newActions, actionsMove, ImagePath::builtin(jadeTheme ? "cultivation/ui/jade/actionMove" : "battle/actionMove"), "vcmi.battle.action.move", "keyMove");
+	testAndAddAction(newActions, actionsReturn, ImagePath::builtin(jadeTheme ? "cultivation/ui/jade/actionReturn" : "battle/actionReturn"), "vcmi.battle.action.return", "keyReturn");
+	testAndAddAction(newActions, actionsAttack, ImagePath::builtin(jadeTheme ? "cultivation/ui/jade/actionAttack" : "battle/actionAttack"), "vcmi.battle.action.attack", "keyAttack");
+	testAndAddAction(newActions, actionsShoot, ImagePath::builtin(jadeTheme ? "cultivation/ui/jade/actionShoot" : "battle/actionShoot"), "vcmi.battle.action.shoot", "keyShoot");
+	testAndAddAction(newActions, actionsGenie, ImagePath::builtin(jadeTheme ? "cultivation/ui/jade/actionGenie" : "battle/actionGenie"), "vcmi.battle.action.genie", "keyBlank");
+	testAndAddAction(newActions, actionsAttackLongWeapon, ImagePath::builtin(jadeTheme ? "cultivation/ui/jade/actionLongWeapon" : "battle/actionLongWeapon"), "vcmi.battle.action.attackLongWeapon", "keyAttack");
 
 	std::vector<SpellID> spells;
 
@@ -160,13 +211,30 @@ void UnitActionPanel::setPossibleActions(const std::vector<PossiblePlayerBattleA
 		testAndAddSpell(newActions, spell);
 
 	// Not really a unit action, so place it at the end
-	testAndAddAction(newActions, actionsInfo, ImagePath::builtin(jadeTheme ? "cultivation/ui/jade/actionInfo" : "battle/actionInfo"), "vcmi.battle.action.info");
+	const size_t beforeInfo = buttons.size();
+	testAndAddAction(newActions, actionsInfo, ImagePath::builtin(jadeTheme ? "cultivation/ui/jade/actionInfo" : "battle/actionInfo"), "vcmi.battle.action.info", "keyInspect");
+
+	// 整案上排只有 deskSlots 枚键：放不下时先去掉“察看”（右键兵种同样能看），再从后往前去掉
+	if(desk && static_cast<int>(buttons.size()) > deskSlots)
+	{
+		if(buttons.size() > beforeInfo)
+			buttons.pop_back();
+		if(static_cast<int>(buttons.size()) > deskSlots)
+			buttons.resize(deskSlots);
+	}
 
 	redraw();
 }
 
 void UnitActionPanel::show(Canvas & to)
 {
+	// 整案模式整窗每帧重画
+	if(desk)
+	{
+		CIntObject::show(to);
+		return;
+	}
+
 	showAll(to);
 	CIntObject::show(to);
 }

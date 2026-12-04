@@ -238,6 +238,13 @@ void BattleInterface::newRoundFirst()
 
 void BattleInterface::newRound()
 {
+	// 整案模式的卷轴战报按轮分段：“— 第 N 轮 —”（N 从 1 数，布阵阶段不算）
+	if(windowObject && windowObject->isDeskMode())
+	{
+		round++;
+		console->addText(boost::str(boost::format(LIBRARY->generaltexth->translate("cultivation.battleDesk.round")) % round));
+		return;
+	}
 	console->addText(LIBRARY->generaltexth->allTexts[412]);
 	round++;
 }

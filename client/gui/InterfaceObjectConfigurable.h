@@ -47,6 +47,12 @@ protected:
 	/// Registers provided callback to be called whenever specified shortcut is triggered
 	void addShortcut(EShortcut shortcut, std::function<void()> callback);
 
+	/// 代码里建的按钮也像布局 JSON 里带 "hotkey" 的按钮一样接上快捷键（按键时由按钮触发、setShortcutBlocked 一并禁用），
+	/// 并按名字登记（2026-12-04，整案战斗界面的方键、长键）
+	void addButtonWithHotkey(const std::string & name, std::shared_ptr<CButton> button, EShortcut shortcut);
+	/// 去掉按名字登记的控件（按钮同时从快捷键上摘下）
+	void removeWidget(const std::string & name);
+
 	void keyPressed(EShortcut key) override;
 
 	using BuilderFunction = std::function<std::shared_ptr<CIntObject>(const JsonNode &)>;

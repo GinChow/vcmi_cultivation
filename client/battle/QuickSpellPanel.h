@@ -10,6 +10,7 @@
 #pragma once
 
 #include "../gui/CIntObject.h"
+#include "../../lib/json/JsonNode.h"
 
 class CFilledTexture;
 class TransparentFilledRectangle;
@@ -32,6 +33,12 @@ private:
 	bool horizontal = false;
 	/// 竖排时排几列：1 为原版一列十二格，2 为两列六行（战斗窗两侧上下叠放时用）
 	int columns = 1;
+	/// 整案模式（2026-12-04）：书案中段一排功法格，格样式读布局 JSON 的 "desk"/"center" 段
+	bool desk = false;
+	JsonNode deskStyle;
+	int deskSlots = 0;
+
+	void createDesk();
 
 	static void changeSelectedSpell(int index, SpellID newSpell);
 
@@ -39,6 +46,8 @@ public:
 	static constexpr int QUICKSPELL_SLOTS = 12;
 
 	QuickSpellPanel(BattleInterface & owner, bool twoColumns = false);
+	/// 整案模式：center 是 "desk"/"center" 段，slots 是书案放得下的格数
+	QuickSpellPanel(BattleInterface & owner, const JsonNode & center, int slots);
 
 	void create();
 
