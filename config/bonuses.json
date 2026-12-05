@@ -25,6 +25,11 @@
 	{
 	},
 
+	// 修仙普攻范围形状（直线贯穿、扇形、周身），见 lib/battle/AttackShape.h
+	"ATTACK_SHAPE":
+	{
+	},
+
 	"ALWAYS_MAXIMUM_DAMAGE":
 	{
 	},

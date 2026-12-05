@@ -339,7 +339,7 @@ BattleAction BattleEvaluator::selectStackAction(const CStack * stack)
 				moveTarget.cachedAttack->attack.defender->getPosition(),
 				moveTarget.score);
 
-			const auto primaryTargetHexes = moveTarget.cachedAttack->attack.defender->getAttackableHexes(stack);
+			const auto primaryTargetHexes = cb->getBattle(battleID)->battleGetMeleeAttackPositions(stack, moveTarget.cachedAttack->attack.defender);
 
 			return goTowardsNearest(stack, moveTarget.positions, *targets, primaryTargetHexes);
 		}

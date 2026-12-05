@@ -53,6 +53,7 @@ set(lib_MAIN_SRCS
 	battle/AccessibilityInfo.cpp
 	battle/BattleAction.cpp
 	battle/BattleAttackInfo.cpp
+	battle/AttackShape.cpp
 	battle/BattleHex.cpp
 	battle/BattleHexArray.cpp
 	battle/BattleInfo.cpp
@@ -464,6 +465,7 @@ set(lib_MAIN_HEADERS
 	battle/BattleAction.h
 	battle/BattleAttackInfo.h
 	battle/BattleHex.h
+	battle/AttackShape.h
 	battle/BattleHexArray.h
 	battle/BattleInfo.h
 	battle/BattleLayout.h

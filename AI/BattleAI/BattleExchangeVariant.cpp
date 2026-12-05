@@ -222,7 +222,11 @@ EvaluationResult BattleExchangeEvaluator::findBestTarget(
 {
 	EvaluationResult result(targets.bestAction());
 
-	if(!activeStack->waited() && !activeStack->acquireState()->hadMorale)
+	// 修仙两步回合：走过一段的单位不能再待机，不评估“等一等再打”
+	const auto activeState = activeStack->acquireState();
+	const bool canStillWait = !activeStack->waited() && !activeState->hadMorale && !activeState->walkedThisTurn;
+
+	if(canStillWait)
 	{
 #if BATTLE_TRACE_LEVEL>=1
 		logAi->trace("Evaluating waited attack for %s", activeStack->getDescription());
@@ -263,6 +267,7 @@ EvaluationResult BattleExchangeEvaluator::findBestTarget(
 	if(result.bestAttack.attack.shooting
 		&& !result.bestAttack.defenderDead
 		&& !activeStack->waited()
+		&& !activeState->walkedThisTurn
 		&& hb->battleHasShootingPenalty(activeStack, result.bestAttack.dest))
 	{
 		if(!canBeHitThisTurn(result.bestAttack))
@@ -389,7 +394,8 @@ MoveTarget BattleExchangeEvaluator::findMoveTowardsUnreachable(
 		}
 
 		auto turnsToReach = (distance - 1) / speed + 1;
-		const BattleHexArray & hexes = enemy->getAttackableHexes(activeStack);
+		// 修仙普攻形状：直线单位可以隔格出手，候选站位比目标身边一圈多
+		const BattleHexArray hexes = cb->battleGetMeleeAttackPositions(activeStack, enemy);
 		auto enemySpeed = enemy->getMovementRange();
 		auto speedRatio = speed / static_cast<float>(enemySpeed);
 		auto multiplier = (speedRatio > 1 ? 1 : speedRatio) * penaltyMultiplier;
@@ -435,7 +441,7 @@ MoveTarget BattleExchangeEvaluator::findMoveTowardsUnreachable(
 							
 							if(defenderToBypass &&
 							   defenderToBypass != enemy &&
-							   vstd::contains(defenderToBypass->getAttackableHexes(activeStack), attackHex))
+							   hb->battleGetMeleeAttackPositions(activeStack, defenderToBypass).contains(attackHex))
 							{
 #if BATTLE_TRACE_LEVEL >= 1
 								logAi->trace("Found target to bypass at %d", enemyHex.toInt());

@@ -426,8 +426,47 @@ void BattleFieldController::rebuildBackgroundWithHexes()
 
 	BattleHexArray highlightedHexes;
 	BattleHexArray enemyHexes;
+	// 修仙两步回合：点了行动菜单的“攻击”，范围格画站在原地够得着的范围（近战按攻击形状、远程按射程），
+	// 红格只标原地就能打的敌人
+	if(activeStack && owner.actionsController->attackModeActive())
+	{
+		BattleHexArray reach;
+		if(owner.getBattle()->battleCanShoot(activeStack))
+		{
+			// 没有射程限制（LIMITED_SHOOTING_RANGE）的远程单位全场都打得到，不铺范围格
+			const int range = activeStack->hasBonusOfType(BonusType::LIMITED_SHOOTING_RANGE) ? activeStack->getShootingRangeDistance() : -1;
+			for(si16 hex = 0; hex < GameConstants::BFIELD_SIZE; hex++)
+				if(BattleHex(hex).isAvailable() && BattleHex::getDistance(activeStack->getPosition(), hex) <= range && !activeStack->coversPos(hex))
+					reach.insert(hex);
+		}
+		else
+			reach = owner.getBattle()->battleGetMeleeTargetableHexes(activeStack);
+
+		BattleHexArray targets;
+		for(const auto * unit : owner.getBattle()->battleGetUnitsIf([&](const battle::Unit * u) { return u->alive() && owner.getBattle()->battleCanAttackUnit(activeStack, u); }))
+		{
+			const bool shootable = owner.getBattle()->battleCanShoot(activeStack, unit->getPosition());
+			if(shootable || owner.getBattle()->isMeleeAttackPossible(activeStack, unit))
+				for(const auto & unitHex : unit->getHexes())
+					targets.insert(unitHex);
+		}
+
+		for(si16 hex = 0; hex < GameConstants::BFIELD_SIZE; hex++)
+		{
+			if(targets.contains(hex))
+			{
+				showHighlightedHex(*backgroundWithHexes, cellEnemyShade ? cellEnemyShade : cellRangeShade, hex, false);
+				enemyHexes.insert(hex);
+			}
+			else if(reach.contains(hex))
+			{
+				showHighlightedHex(*backgroundWithHexes, cellRangeShade, hex, false);
+				highlightedHexes.insert(hex);
+			}
+		}
+	}
 	// show shaded hexes for active's stack valid movement and the hexes that it can attack
-	if(activeStack && settings["battle"]["stackRange"].Bool())
+	else if(activeStack && settings["battle"]["stackRange"].Bool())
 	{
 		auto occupiableHexes = owner.getBattle()->battleGetOccupiableHexes(availableHexes, activeStack);
 		BattleHexArray attackableHexes;
@@ -554,6 +593,10 @@ BattleHexArray BattleFieldController::getHighlightedHexesForMovementTarget()
 	auto hoveredHex = getHoveredHex();
 
 	if(!stack)
+		return {};
+
+	// 原地出手（菜单“攻击”或走过一段之后）没有“走到哪一格”可预览
+	if(owner.actionsController->attackInPlaceOnly())
 		return {};
 
 	auto hoveredStack = owner.getBattle()->battleGetStackByPos(hoveredHex, false);
@@ -760,6 +803,13 @@ void BattleFieldController::showHighlightedHexes(Canvas & canvas)
 		hoveredMouseHexes = useSpellRangeForMouse
 			? hoveredSpellHexes
 			: ( useMoveRangeForMouse ? hoveredMoveHexes : hoveredMouseHex);
+	}
+
+	// 修仙攻击形状：悬停在能打的敌人上时，把这一击盖到的格子一并压暗（直线贯穿、扇形、周身）
+	if(hoveredHex != BattleHex::INVALID && !useSpellRangeForMouse)
+	{
+		for(const auto & hex : owner.actionsController->attackShapePreview(hoveredHex))
+			hoveredMouseHexes.insert(hex);
 	}
 
 	for(int hex = 0; hex < GameConstants::BFIELD_SIZE; ++hex)

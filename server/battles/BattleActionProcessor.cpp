@@ -70,6 +70,13 @@ bool BattleActionProcessor::doWaitAction(const CBattleInfoCallback & battle, con
 	if (!canStackAct(battle, stack))
 		return false;
 
+	// 修仙两步回合：待机只能在还没走、还没出手时选
+	if (stack->walkedThisTurn)
+	{
+		gameHandler->complain("Unit has already moved this turn and can not wait!");
+		return false;
+	}
+
 	processBattleEventTriggers(battle, CombatEventType::WAIT, stack, nullptr);
 	return true;
 }
@@ -156,6 +163,13 @@ bool BattleActionProcessor::doWalkAction(const CBattleInfoCallback & battle, con
 	if(target.empty())
 	{
 		gameHandler->complain("Destination required for move action.");
+		return false;
+	}
+
+	// 修仙两步回合：一次行动只能走一段
+	if(stack->walkedThisTurn && target.at(0).hexValue != stack->getPosition())
+	{
+		gameHandler->complain("Unit has already moved this turn!");
 		return false;
 	}
 
@@ -313,6 +327,14 @@ bool BattleActionProcessor::doAttackAction(const CBattleInfoCallback & battle, c
 	BattleHex startingPos = stack->getPosition();
 	int beforeAttackSpeed = stack->getMovementRange(0);
 
+	// 修仙两步回合：已经走过一段的单位只能原地出手
+	if(stack->walkedThisTurn && attackPos != startingPos)
+	{
+		gameHandler->complain("Unit has already moved this turn and can only attack from its place!");
+		return false;
+	}
+	const bool walkedBefore = stack->walkedThisTurn;
+
 	const auto movementResult = moveStack(battle, ba.stackNumber, attackPos);
 
 	logGlobal->trace("%s will attack %s", stack->nodeName(), destinationStack->nodeName());
@@ -350,7 +372,10 @@ bool BattleActionProcessor::doAttackAction(const CBattleInfoCallback & battle, c
 		return false;
 	}
 
-	performAttackSequence(battle, stack, destinationStack, destinationTile, movementResult.distance, longWeaponAttack);
+	// 修仙普攻形状：直线隔格出手时，目标自己的普攻够不着攻击者就不反击（《战斗系统设定》4.1）
+	const bool outOfRetaliationReach = !battle.battleCanRetaliateReach(destinationStack, stack);
+
+	performAttackSequence(battle, stack, destinationStack, destinationTile, movementResult.distance, longWeaponAttack || outOfRetaliationReach);
 
 	//return
 	if(stack->hasBonusOfType(BonusType::RETURN_AFTER_STRIKE)
@@ -371,7 +396,8 @@ bool BattleActionProcessor::doAttackAction(const CBattleInfoCallback & battle, c
 
 	// attacking without moving still triggers the obstacle the unit stands on (e.g. moat damage);
 	// units that moved into the obstacle were already charged during the movement above
-	if(movementResult.distance == 0)
+	// 两步回合里先走了一段的单位，走进障碍时已经结算过，原地出手不再重复
+	if(movementResult.distance == 0 && !walkedBefore)
 		battle.handleObstacleTriggersForUnit(*gameHandler->spellEnv, *stack);
 
 	return true;
@@ -765,14 +791,19 @@ bool BattleActionProcessor::makeBattleActionImpl(const CBattleInfoCallback & bat
 	if(ba.isBattleEndAction())
 		return result;
 
-	if(ba.actionType == EActionType::WAIT || ba.actionType == EActionType::DEFEND || ba.actionType == EActionType::SHOOT || ba.actionType == EActionType::MONSTER_SPELL)
+	// 两步回合里先走了一段的单位，走进障碍时已经结算过，原地出手不再重复
+	const bool splitTurn = LIBRARY->engineSettings()->getBoolean(EGameSettings::COMBAT_SPLIT_MOVE_AND_ACTION);
+	const bool walkedEarlier = splitTurn && stack && stack->walkedThisTurn && ba.actionType != EActionType::WALK;
+	if((ba.actionType == EActionType::WAIT || ba.actionType == EActionType::DEFEND || ba.actionType == EActionType::SHOOT || ba.actionType == EActionType::MONSTER_SPELL) && !walkedEarlier)
 		battle.handleObstacleTriggersForUnit(*gameHandler->spellEnv, *stack);
 
 	// Resolve deaths first so ACTION_FINISHED observes final alive states.
 	flushPendingDeaths(battle);
 
 	// Obstacle triggers may kill a moving unit before ACTION_FINISHED.
-	processActionFinishedTriggers(battle, stack);
+	// 两步回合：走的那一步还没结束本次行动，“每次行动后”的效果等主要行动（或补上的空动作）结束再触发
+	if(!(splitTurn && ba.actionType == EActionType::WALK && stack && !stack->movedThisRound))
+		processActionFinishedTriggers(battle, stack);
 
 	// EndAction closes the client animation batch, so send it after all action effects.
 	EndAction endAction;

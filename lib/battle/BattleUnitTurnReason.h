@@ -20,5 +20,7 @@ enum class BattleUnitTurnReason : int8_t
 	/// Unit gained turn due to casting a spell while having ability to cast spells without spending turn
 	UNIT_SPELLCAST,
 	/// Unit gained turn for automatic action, player can not select action for this unit
-	AUTOMATIC_ACTION
+	AUTOMATIC_ACTION,
+	/// 修仙两步回合（2026-12-06）：单位刚走完一段，留在本次行动里选主要行动（攻击 / 施法 / 防御），不能再走、不能等待
+	UNIT_WALKED
 };

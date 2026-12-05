@@ -138,6 +138,9 @@ public:
 	bool summoned;
 	bool waiting;
 	bool waitedThisTurn; //"waited()" that stays true for full turn after wait - needed as UI button hackfix
+	/// 修仙两步回合（2026-12-06）：本次行动已经走过一段，只剩一次主要行动（攻击 / 施法 / 防御），不能再走、不能等待。
+	/// 由 WALK 动作开始时置上，主要行动结束（movedThisRound 置上）或新一轮、士气再动时清掉。
+	bool walkedThisTurn;
 
 	CCasts casts;
 	CRetaliations counterAttacks;

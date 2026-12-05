@@ -13,6 +13,7 @@
 
 #include "Destination.h"
 #include "ReachabilityInfo.h"
+#include "AttackShape.h"
 #include "BattleAttackInfo.h"
 
 class CGHeroInstance;
@@ -123,6 +124,20 @@ public:
 	//hexes of the defender that the attacker can reach in melee; empty if no melee attack is possible
 	BattleHexArray meleeAttackHexes(const battle::Unit * attacker, const battle::Unit * defender, const BattleHex & attackerPos = BattleHex::INVALID, const BattleHex & defenderPos = BattleHex::INVALID) const;
 	bool isMeleeAttackPossible(const battle::Unit * attacker, const battle::Unit * defender, const BattleHex & attackerPos = BattleHex::INVALID, const BattleHex & defenderPos = BattleHex::INVALID) const;
+
+	/// 修仙普攻形状（2026-12-06，见 AttackShape.h）——
+	/// 会截断直线的格子：实体障碍、城墙、关着的城门、特殊战场不可用格；单位不截断（直线贯穿）
+	AttackShape::BlockedPredicate battleAttackLineBlocker() const;
+	/// attacker 站在 attackerPos 普攻站在 defenderPos 的 defender 时，从自己哪一格、朝哪个方向出手；打不到返回空。
+	/// 相邻单体（原版）等同相邻判断；preferredTarget 是优先瞄准 defender 的哪一格（双格单位被点中的那一格）
+	std::optional<std::pair<BattleHex, BattleHex::EDir>> battleGetShapeAttackOrigin(const battle::Unit * attacker, const battle::Unit * defender, BattleHex attackerPos = BattleHex::INVALID, BattleHex defenderPos = BattleHex::INVALID, BattleHex preferredTarget = BattleHex::INVALID) const;
+	/// attacker 能站在哪些格上普攻到 defender（只看几何与障碍，不看走不走得到）；AI 与界面挑出手位置用
+	BattleHexArray battleGetMeleeAttackPositions(const battle::Unit * attacker, const battle::Unit * defender) const;
+	/// attacker 站在 attackerPos 时，普攻能把哪些格当主目标（直线沿六个方向延伸，其余为相邻一圈）；选攻击时画范围用
+	BattleHexArray battleGetMeleeTargetableHexes(const battle::Unit * attacker, BattleHex attackerPos = BattleHex::INVALID) const;
+	/// 受击的 defender 能否反击 attacker：攻击者要落在 defender 自己普攻够得着的范围里（《战斗系统设定》4.1）。
+	/// 双方都是相邻普攻时总为真（原版只会相邻出手）
+	bool battleCanRetaliateReach(const battle::Unit * defender, const battle::Unit * attacker, BattleHex defenderPos = BattleHex::INVALID, BattleHex attackerPos = BattleHex::INVALID) const;
 	bool battleIsUnitBlocked(const battle::Unit * unit) const; //returns true if there is neighboring enemy stack
 	battle::Units battleAdjacentUnits(const battle::Unit * unit) const;
 

@@ -10,6 +10,7 @@
 #include "StdInc.h"
 
 #include "../../lib/battle/CBattleInfoCallback.h"
+#include "../../lib/bonuses/BonusParameters.h"
 #include "../../lib/battle/CUnitState.h"
 
 #include <vstd/RNG.h>
@@ -465,12 +466,16 @@ TEST_F(AttackableHexesTest, LongWeaponSingleWideInvalidDirectionReturnsInvalidHe
 	});
 }
 
-TEST_F(AttackableHexesTest, LongWeaponSingleWideGetAttackedUnitsFromGapThrows)
+// 修仙改动（2026-12-06）：原版这里抛异常；直线普攻能隔格出手后，AI 推算反击时会拿够不着的一方来算，
+// 改成不相邻就没有多格目标、返回空
+TEST_F(AttackableHexesTest, LongWeaponSingleWideGetAttackedUnitsFromGapIsEmpty)
 {
 	UnitFake & attacker = addLongWeaponUnit(60, BattleSide::ATTACKER);
 	UnitFake & defender = addRegularMelee(attacker.getPosition().cloneInDirection(BattleHex::RIGHT).cloneInDirection(BattleHex::RIGHT), BattleSide::DEFENDER);
 
-	EXPECT_THROW(getAttackedUnits(attacker, defender, defender.getPosition()), std::runtime_error);
+	Units attacked;
+	EXPECT_NO_THROW(attacked = getAttackedUnits(attacker, defender, defender.getPosition()));
+	EXPECT_TRUE(attacked.empty());
 }
 
 //// CERBERI 3-HEADED ATTACKS
@@ -1005,4 +1010,143 @@ TEST_F(BattleMatchOwnerTest, hypnotizedToHypnotizedEnemy)
 
 	EXPECT_TRUE(subject.battleMatchOwner(&unit1, &unit2, true));
 	EXPECT_FALSE(subject.battleMatchOwner(&unit1, &unit2, false));
+}
+
+///// 修仙普攻形状（ATTACK_SHAPE，2026-12-06 · Claude）
+/// 参照格 93 = (8,5)：右边依次 94、95、96；FAN 1 朝右打 76、94、110
+
+class AttackShapeCallbackTest : public AttackableHexesTest
+{
+public:
+	UnitFake & addShaped(BattleHex hex, BattleSide side, EAttackShape kind, int size)
+	{
+		auto & unit = addRegularMelee(hex, side);
+		auto bonus = std::make_shared<Bonus>(BonusDuration::PERMANENT, BonusType::ATTACK_SHAPE, BonusSource::CREATURE_ABILITY, size, CreatureID(0));
+		bonus->parameters = std::make_shared<BonusParameters>(static_cast<int32_t>(kind));
+		unit.addNewBonus(bonus);
+		return unit;
+	}
+
+	void prepare()
+	{
+		startBattle();
+		redirectUnitsToFake();
+		ON_CALL(battleMock, getAllObstacles()).WillByDefault(Return(IBattleInfo::ObstacleCList()));
+		EXPECT_CALL(battleMock, getSidePlayer(Eq(BattleSide::ATTACKER))).WillRepeatedly(Return(PlayerColor(0)));
+		EXPECT_CALL(battleMock, getSidePlayer(Eq(BattleSide::DEFENDER))).WillRepeatedly(Return(PlayerColor(1)));
+	}
+
+	static bool hasUnit(const Units & units, const battle::Unit * unit)
+	{
+		return std::find(units.begin(), units.end(), unit) != units.end();
+	}
+};
+
+TEST_F(AttackShapeCallbackTest, lineReachesTargetsOnStraightLineOnly)
+{
+	UnitFake & attacker = addShaped(93, BattleSide::ATTACKER, EAttackShape::LINE, 2);
+	UnitFake & twoAway = addRegularMelee(95, BattleSide::DEFENDER);
+	UnitFake & threeAway = addRegularMelee(96, BattleSide::DEFENDER);
+	UnitFake & offLine = addRegularMelee(112, BattleSide::DEFENDER);
+	prepare();
+
+	EXPECT_TRUE(subject.isMeleeAttackPossible(&attacker, &twoAway));
+	EXPECT_FALSE(subject.isMeleeAttackPossible(&attacker, &threeAway));
+	EXPECT_FALSE(subject.isMeleeAttackPossible(&attacker, &offLine));
+}
+
+TEST_F(AttackShapeCallbackTest, linePiercesEnemiesAndSparesFriends)
+{
+	UnitFake & attacker = addShaped(93, BattleSide::ATTACKER, EAttackShape::LINE, 3);
+	UnitFake & friendInFront = addRegularMelee(94, BattleSide::ATTACKER);
+	UnitFake & enemyMiddle = addRegularMelee(95, BattleSide::DEFENDER);
+	UnitFake & target = addRegularMelee(96, BattleSide::DEFENDER);
+	UnitFake & beyond = addRegularMelee(97, BattleSide::DEFENDER);
+
+	auto attacked = getAttackedUnits(attacker, target, target.getPosition());
+	EXPECT_TRUE(hasUnit(attacked, &target));
+	EXPECT_TRUE(hasUnit(attacked, &enemyMiddle));
+	EXPECT_FALSE(hasUnit(attacked, &friendInFront));
+	EXPECT_FALSE(hasUnit(attacked, &beyond));
+}
+
+TEST_F(AttackShapeCallbackTest, fanHitsThreeFrontEnemies)
+{
+	UnitFake & attacker = addShaped(93, BattleSide::ATTACKER, EAttackShape::FAN, 1);
+	UnitFake & upper = addRegularMelee(76, BattleSide::DEFENDER);
+	UnitFake & target = addRegularMelee(94, BattleSide::DEFENDER);
+	UnitFake & lower = addRegularMelee(110, BattleSide::DEFENDER);
+	UnitFake & behind = addRegularMelee(92, BattleSide::DEFENDER);
+
+	auto attacked = getAttackedUnits(attacker, target, target.getPosition());
+	EXPECT_TRUE(hasUnit(attacked, &upper));
+	EXPECT_TRUE(hasUnit(attacked, &target));
+	EXPECT_TRUE(hasUnit(attacked, &lower));
+	EXPECT_FALSE(hasUnit(attacked, &behind));
+}
+
+TEST_F(AttackShapeCallbackTest, aroundHitsEveryAdjacentEnemy)
+{
+	UnitFake & attacker = addShaped(93, BattleSide::ATTACKER, EAttackShape::AROUND, 1);
+	UnitFake & target = addRegularMelee(94, BattleSide::DEFENDER);
+	UnitFake & behind = addRegularMelee(92, BattleSide::DEFENDER);
+	UnitFake & far = addRegularMelee(96, BattleSide::DEFENDER);
+
+	auto attacked = getAttackedUnits(attacker, target, target.getPosition());
+	EXPECT_TRUE(hasUnit(attacked, &target));
+	EXPECT_TRUE(hasUnit(attacked, &behind));
+	EXPECT_FALSE(hasUnit(attacked, &far));
+}
+
+TEST_F(AttackShapeCallbackTest, retaliationNeedsDefenderReach)
+{
+	UnitFake & spear = addShaped(93, BattleSide::ATTACKER, EAttackShape::LINE, 2);
+	UnitFake & farTarget = addRegularMelee(95, BattleSide::DEFENDER);
+	UnitFake & nearTarget = addRegularMelee(110, BattleSide::DEFENDER);
+	UnitFake & otherSpear = addShaped(91, BattleSide::DEFENDER, EAttackShape::LINE, 2);
+	prepare();
+
+	// 隔一格出手：普通近战够不着，不反击；相邻时照常反击；对方也是直线 2 格时能隔格反击
+	EXPECT_FALSE(subject.battleCanRetaliateReach(&farTarget, &spear));
+	EXPECT_TRUE(subject.battleCanRetaliateReach(&nearTarget, &spear));
+	EXPECT_TRUE(subject.battleCanRetaliateReach(&otherSpear, &spear));
+}
+
+TEST_F(AttackShapeCallbackTest, lineAttacksInPlaceWhenTargetInReach)
+{
+	UnitFake & attacker = addShaped(93, BattleSide::ATTACKER, EAttackShape::LINE, 2);
+	UnitFake & target = addRegularMelee(95, BattleSide::DEFENDER);
+	prepare();
+
+	EXPECT_EQ(subject.fromWhichHexAttack(&attacker, target.getPosition(), BattleHex::LEFT), attacker.getPosition());
+
+	const auto origin = subject.battleGetShapeAttackOrigin(&attacker, &target);
+	ASSERT_TRUE(origin.has_value());
+	EXPECT_EQ(origin->first, attacker.getPosition());
+	EXPECT_EQ(origin->second, BattleHex::RIGHT);
+}
+
+TEST_F(AttackShapeCallbackTest, lineTargetableHexesFormAStar)
+{
+	UnitFake & attacker = addShaped(93, BattleSide::ATTACKER, EAttackShape::LINE, 2);
+	prepare();
+
+	const auto targetable = subject.battleGetMeleeTargetableHexes(&attacker);
+	EXPECT_EQ(targetable.size(), 12);
+	EXPECT_TRUE(targetable.contains(BattleHex(95)));
+	EXPECT_TRUE(targetable.contains(BattleHex(128)));
+	EXPECT_FALSE(targetable.contains(BattleHex(112)));
+}
+
+TEST_F(AttackShapeCallbackTest, lineAttackPositionsIncludeHexesTwoAway)
+{
+	UnitFake & attacker = addShaped(60, BattleSide::ATTACKER, EAttackShape::LINE, 2);
+	UnitFake & target = addRegularMelee(96, BattleSide::DEFENDER);
+	prepare();
+
+	const auto positions = subject.battleGetMeleeAttackPositions(&attacker, &target);
+	EXPECT_TRUE(positions.contains(BattleHex(95)));  // 相邻
+	EXPECT_TRUE(positions.contains(BattleHex(94)));  // 同一行隔一格
+	EXPECT_TRUE(positions.contains(BattleHex(98)));  // 另一侧隔一格
+	EXPECT_FALSE(positions.contains(BattleHex(96)));
 }

@@ -116,10 +116,10 @@ TEST_F(HeroBodyBattleTest, ServerOnlyAllowsMagicDuringOwnBodyTurn)
 	ASSERT_TRUE(act(action));
 	EXPECT_LT(attackerSideHero->mana, mana);
 	EXPECT_LT(enemyBody->getAvailableHealth(), hp);
-	EXPECT_EQ(battle()->battleActiveUnit()->unitId(), ownBody->unitId());
-	EXPECT_FALSE(act(action));
-	ASSERT_TRUE(defend(ownBody));
+	// 修仙两步回合（2026-12-06，用户定“出手即结束”）：施法就是肉身这次行动的主要行动，施完轮到下一位，不能再施第二次
 	EXPECT_NE(battle()->battleActiveUnit()->unitId(), ownBody->unitId());
+	EXPECT_TRUE(ownBody->movedThisRound);
+	EXPECT_FALSE(act(action));
 }
 
 TEST_F(HeroBodyBattleTest, NoActiveUnitCannotOpenBodySpellWindow)

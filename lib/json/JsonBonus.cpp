@@ -20,6 +20,7 @@
 #include "../bonuses/Updaters.h"
 #include "../bonuses/BonusMigration.h"
 #include "../bonuses/BonusParameters.h"
+#include "../battle/AttackShape.h"
 #include "../CBonusTypeHandler.h"
 #include "../constants/StringConstants.h"
 #include "../modding/IdentifierStorage.h"
@@ -242,6 +243,21 @@ static TBonusParametersPtr loadBonusAddInfo(BonusType type, const JsonNode & val
 		{
 			// the whole addInfo is the script payload - which script runs is the bonus subtype
 			var = BonusParameters(value);
+			break;
+		}
+		case BonusType::ATTACK_SHAPE:
+		{
+			// 修仙普攻形状：addInfo 写形状名，存成 EAttackShape 编号；写错名字按相邻单体处理并报警
+			const JsonNode & shapeNode = getFirstValue(value);
+			std::optional<EAttackShape> shape;
+			if(shapeNode.isString())
+				shape = AttackShape::fromName(shapeNode.String());
+			if(!shape)
+			{
+				logMod->warn("ATTACK_SHAPE: unknown shape '%s', expected single / around / line / fan", shapeNode.toCompactString());
+				shape = EAttackShape::SINGLE;
+			}
+			var = static_cast<int32_t>(*shape);
 			break;
 		}
 		default:

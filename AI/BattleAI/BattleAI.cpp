@@ -156,6 +156,10 @@ void CBattleAI::activeStack(const BattleID & battleID, const CStack * stack )
 
 	result = evaluator.selectStackAction(stack);
 
+	// 修仙两步回合：走过一段之后不能待机，也不能再走，没有更好的出手就防御
+	if(stack->walkedThisTurn && (result.actionType == EActionType::WAIT || result.actionType == EActionType::WALK))
+		result = BattleAction::makeDefend(stack);
+
 	if(autobattlePreferences.enableSpellsUsage && evaluator.canCastSpell())
 	{
 		auto spelCasted = evaluator.attemptCastingSpell(stack);

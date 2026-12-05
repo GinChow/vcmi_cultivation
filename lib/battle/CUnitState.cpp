@@ -330,6 +330,7 @@ CUnitState::CUnitState():
 	summoned(false),
 	waiting(false),
 	waitedThisTurn(false),
+	walkedThisTurn(false),
 	casts(this),
 	counterAttacks(this),
 	health(this),
@@ -359,6 +360,7 @@ CUnitState & CUnitState::operator=(const CUnitState & other)
 	summoned = other.summoned;
 	waiting = other.waiting;
 	waitedThisTurn = other.waitedThisTurn;
+	walkedThisTurn = other.walkedThisTurn;
 	casts = other.casts;
 	counterAttacks = other.counterAttacks;
 	shots = other.shots;
@@ -625,6 +627,11 @@ ui32 CUnitState::getMovementRange(int turn) const
 	if (immobilizedPerTurn.getValue(0) != 0)
 		return 0;
 
+	// 两步回合：本次行动已经走过、主要行动还没出，剩下的移动额度作废（不能“移动一段—主要行动—再移动”，也不能分段再走）。
+	// 出过手以后恢复原值，AI 推算别的单位威胁范围时不受影响
+	if (turn == 0 && walkedThisTurn && !movedThisRound && !defending)
+		return 0;
+
 	// total speed can become negative if several speed-reducing effects stack past -100%
 	return std::max(0, stackSpeedPerTurn.getValue(0));
 }
@@ -812,6 +819,7 @@ void CUnitState::serializeJson(JsonSerializeFormat & handler)
 	handler.serializeBool("summoned", summoned);
 	handler.serializeBool("waiting", waiting);
 	handler.serializeBool("waitedThisTurn", waitedThisTurn);
+	handler.serializeBool("walkedThisTurn", walkedThisTurn);
 
 	handler.serializeStruct("casts", casts);
 	handler.serializeStruct("counterAttacks", counterAttacks);
@@ -848,6 +856,7 @@ void CUnitState::reset()
 	summoned = false;
 	waiting = false;
 	waitedThisTurn = false;
+	walkedThisTurn = false;
 
 	casts.reset();
 	counterAttacks.reset();
@@ -923,6 +932,7 @@ void CUnitState::afterNewRound()
 	defending = false;
 	waiting = false;
 	waitedThisTurn = false;
+	walkedThisTurn = false;
 	movedThisRound = false;
 	hadMorale = false;
 	castSpellThisTurn = false;
@@ -941,7 +951,13 @@ void CUnitState::afterGetsTurn(BattleUnitTurnReason reason)
 		hadMorale = true;
 		castSpellThisTurn = false;
 		movedThisRound = false;
+		walkedThisTurn = false;
 	}
+	// 修仙两步回合：正常轮到时从头开始；走完一段被留在行动里时记下“走过了”（之后不能再走、不能待机）
+	if(reason == BattleUnitTurnReason::TURN_QUEUE)
+		walkedThisTurn = false;
+	if(reason == BattleUnitTurnReason::UNIT_WALKED)
+		walkedThisTurn = true;
 }
 
 void CUnitState::makeGhost()

@@ -189,6 +189,12 @@ void CStupidAI::activeStack(const BattleID & battleID, const CStack * stack)
 		cb->battleMakeUnitAction(battleID, BattleAction::makeMeleeAttack(stack, ei.s->getPosition(), targetHex));
 		return;
 	}
+	else if(stack->walkedThisTurn)
+	{
+		// 修仙两步回合：走过一段之后够不着任何敌人，只能防御
+		cb->battleMakeUnitAction(battleID, BattleAction::makeDefend(stack));
+		return;
+	}
 	else if(enemiesUnreachable.size()) //due to #955 - a buggy battle may occur when there are no enemies
 	{
 		if(moveStackToClosestEnemy(battleID, stack, dists, enemiesUnreachable))
@@ -214,7 +220,7 @@ bool CStupidAI::moveStackToClosestEnemy(const BattleID & battleID, const CStack 
 
 	if(dists.distToNearestNeighbour(stack, closestEnemy->s) < GameConstants::BFIELD_SIZE)
 	{
-		cb->battleMakeUnitAction(battleID, goTowards(battleID, stack, closestEnemy->s->getAttackableHexes(stack)));
+		cb->battleMakeUnitAction(battleID, goTowards(battleID, stack, cb->getBattle(battleID)->battleGetMeleeAttackPositions(stack, closestEnemy->s)));
 		return true;
 	}
 	return false;

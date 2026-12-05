@@ -32,6 +32,7 @@ class UnitActionPanel;
 class BattleDesk;
 class BattleDeskBackdrop;
 class BattleLogScroll;
+class BattleActionMenu;
 
 /// GUI object that handles functionality of panel at the bottom of combat screen
 class BattleWindow : public InterfaceObjectConfigurable
@@ -51,6 +52,13 @@ class BattleWindow : public InterfaceObjectConfigurable
 	std::unique_ptr<BattleDeskBackdrop> backdrop;
 	/// 书案上代码建的按钮（系统方键、防御 / 待机、布阵的两枚长键、功法谱），重建时按名字摘掉
 	std::vector<std::string> deskButtonNames;
+
+	/// 修仙两步回合的行动菜单（攻击 / 施法 / 防御 / 等待，见 BattleActionMenu.h）
+	std::shared_ptr<BattleActionMenu> actionMenu;
+	void createActionMenu();
+	/// 菜单“施法”：修士肉身打开功法谱，会法术的兵种进入兵种法术选目标
+	void castFromMenu();
+	bool canCastFromMenu() const;
 
 	void createDesk();
 	void createDeskButtons();

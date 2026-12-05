@@ -628,6 +628,9 @@
 			"noSpellHitAndRunRounds" : 0,
 			// Cost of surrendering is recruit cost of hero army divided by this value, before any discounts are applied
 			"surrenderCostDivisor" : 2.0,
+			// 修仙两步回合（2026-12-06）：轮到单位时可以先走一段再出手，或原地出手；攻击、施法、防御都会结束本次行动，
+			// 走过之后不能再走也不能等待。英雄以肉身上场时，用英雄法术也算肉身的主要行动。关掉恢复原版“一个动作就结束”。
+			"splitMoveAndAction" : true,
 
 			// Positions of units on start of the combat
 			// If battle does not defines specific configuration, 'default' configuration will be used

@@ -16,6 +16,7 @@
 #include "../CPlayerState.h"
 #include "../CStack.h"
 #include "../IGameSettings.h"
+#include "../GameLibrary.h"
 
 #include "../campaign/CampaignState.h"
 #include "../entities/artifact/ArtifactUtils.h"
@@ -1479,6 +1480,18 @@ void GameStatePackVisitor::visitStartAction(StartAction & pack)
 				break;
 			}
 			case EActionType::HERO_SPELL: //no change in current stack state
+				break;
+			case EActionType::WALK:
+				// 修仙两步回合：走完还留在本次行动里，等主要行动结束才算行动完毕；“走过了”由随后的
+				// BattleSetActiveStack(UNIT_WALKED) 记下（见 CUnitState::afterGetsTurn）。
+				// 已经走过一段又来一次“走”（AI 原地踏步之类）按什么也不做结束本次行动，免得反复停在行动里
+				if (LIBRARY->engineSettings()->getBoolean(EGameSettings::COMBAT_SPLIT_MOVE_AND_ACTION) && !st->walkedThisTurn)
+				{
+					st->waiting = false;
+					break;
+				}
+				st->waiting = false;
+				st->movedThisRound = true;
 				break;
 			default: //any active stack action - attack, catapult, heal, spell...
 				st->waiting = false;

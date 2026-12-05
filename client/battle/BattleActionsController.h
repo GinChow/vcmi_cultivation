@@ -46,6 +46,12 @@ class BattleActionsController
 	/// stack that has been selected as first target for multi-target spells (Teleport & Sacrifice)
 	const CStack * selectedStack;
 
+	/// 修仙两步回合：点了行动菜单的“攻击”，只能原地出手（右键 / Esc 回到菜单）
+	bool attackInPlace = false;
+
+	/// 近战从哪一格出手：原地出手时只认当前位置（够不着就无效），否则同原版按光标方向找
+	BattleHex attackOrigin(const CStack * attacker, const BattleHex & targetHex, bool allowLongWeapon) const;
+
 	bool isCastingPossibleHere (const CSpell * spell, const CStack *shere, const BattleHex & myNumber);
 	std::vector<PossiblePlayerBattleAction> getPossibleActionsForStack (const CStack *stack) const; //called when stack gets its turn
 	void reorderPossibleActionsPriority(const CStack * stack, const CStack * targetStack);
@@ -99,6 +105,16 @@ public:
 
 	/// returns true if currently selected action allows long weapon reach for melee attacks
 	bool currentActionUsesLongWeapon(const BattleHex & hoveredHex);
+
+	/// 修仙两步回合：是否只能原地出手（点了菜单的“攻击”，或本次行动已经走过一段）
+	bool attackInPlaceOnly() const;
+	/// 是否处在菜单“攻击”之后的原地选目标里
+	bool attackModeActive() const { return attackInPlace; }
+	/// 行动菜单“攻击”：只留原地出手的动作；leaveAttackMode 回到菜单
+	void enterAttackMode();
+	void leaveAttackMode();
+	/// 悬停在能打的敌人上时，这一击的攻击形状盖到的格子（相邻单体为空，见 lib/battle/AttackShape.h）
+	BattleHexArray attackShapePreview(const BattleHex & hoveredHex);
 
 	/// enter targeted spellcasting mode for creature, e.g. via "F" hotkey
 	void enterCreatureCastingMode();

@@ -217,6 +217,9 @@ BattleActionsController::BattleActionsController(BattleInterface & owner):
 
 void BattleActionsController::endCastingSpell()
 {
+	// Esc 也走这里：原地出手选目标时回到行动菜单（下面会按当前单位恢复全部动作）
+	attackInPlace = false;
+
 	if(heroSpellToCast)
 	{
 		heroSpellToCast.reset();
@@ -633,7 +636,7 @@ std::string BattleActionsController::actionGetStatusMessage(PossiblePlayerBattle
 			{
 				const auto * attacker = owner.stacksController->getActiveStack();
 				bool allowLongWeapon = action.get() == PossiblePlayerBattleAction::LONG_WEAPON_ATTACK;
-				BattleHex attackFromHex = findAttackFromHex(owner, attacker, targetHex, allowLongWeapon);
+				BattleHex attackFromHex = attackOrigin(attacker, targetHex, allowLongWeapon);
 				assert(attackFromHex.isValid());
 				if(!attackFromHex.isValid())
 					return "";
@@ -857,7 +860,7 @@ bool BattleActionsController::actionIsLegal(PossiblePlayerBattleAction action, c
 				return currentStack &&
 					owner.getBattle()->battleCanAttackUnit(currentStack, targetStack) &&
 					owner.getBattle()->battleCanAttackHex(currentStack, targetHex) &&
-					findAttackFromHex(owner, currentStack, targetHex, allowLongWeapon).isValid();
+					attackOrigin(currentStack, targetHex, allowLongWeapon).isValid();
 			}
 		case PossiblePlayerBattleAction::WALK_AND_SPELLCAST:
 			{
@@ -866,6 +869,10 @@ bool BattleActionsController::actionIsLegal(PossiblePlayerBattleAction action, c
 					return false;
 
 				if (targetStack == currentStack)
+					return false;
+
+				// 两步回合走过一段之后不能再挪：只能施给贴身的目标
+				if (attackInPlaceOnly() && !owner.getBattle()->isMeleeAttackPossible(currentStack, targetStack))
 					return false;
 
 				return owner.getBattle()->battleCanAttackHex(currentStack, targetHex) && isCastingPossibleHere(action.spell().toSpell(), nullptr, targetHex);
@@ -954,7 +961,7 @@ void BattleActionsController::actionRealize(PossiblePlayerBattleAction action, c
 			bool returnAfterAttack = action.get() == PossiblePlayerBattleAction::ATTACK_AND_RETURN;
 			bool allowLongWeapon = action.get() == PossiblePlayerBattleAction::LONG_WEAPON_ATTACK;
 			auto attacker = owner.stacksController->getActiveStack();
-			BattleHex attackFromHex = findAttackFromHex(owner, attacker, targetHex, allowLongWeapon);
+			BattleHex attackFromHex = attackOrigin(attacker, targetHex, allowLongWeapon);
 			assert(attackFromHex.isValid());
 			if(!attackFromHex.isValid())
 				return;
@@ -978,7 +985,7 @@ void BattleActionsController::actionRealize(PossiblePlayerBattleAction action, c
 		case PossiblePlayerBattleAction::WALK_AND_SPELLCAST:
 		{
 			auto stack = owner.stacksController->getActiveStack();
-			BattleHex attackFromHex = owner.getBattle()->fromWhichHexAttack(stack, targetHex, owner.fieldController->selectAttackDirection(targetHex));
+			BattleHex attackFromHex = attackInPlaceOnly() ? stack->getPosition() : owner.getBattle()->fromWhichHexAttack(stack, targetHex, owner.fieldController->selectAttackDirection(targetHex));
 			if (attackFromHex.isValid())
 			{
 				BattleAction command = BattleAction::makeWalkAndCast(stack, attackFromHex, targetStack, getStackSpellToCast(targetHex)->id);
@@ -1260,6 +1267,8 @@ bool BattleActionsController::isCastingPossibleHere(const CSpell * currentSpell,
 
 void BattleActionsController::activateStack()
 {
+	attackInPlace = false;
+
 	const CStack * s = owner.stacksController->getActiveStack();
 	if(s)
 	{
@@ -1272,6 +1281,12 @@ void BattleActionsController::activateStack()
 
 void BattleActionsController::onHexRightClicked(const BattleHex & clickedHex)
 {
+	if (attackInPlace)
+	{
+		leaveAttackMode();
+		return;
+	}
+
 	bool isCurrentStackInSpellcastMode = creatureSpellcastingModeActive();
 
 	if (heroSpellcastingModeActive() || isCurrentStackInSpellcastMode)
@@ -1343,6 +1358,128 @@ bool BattleActionsController::currentActionUsesLongWeapon(const BattleHex & hove
 		return true;
 
 	return selectAction(hoveredHex).get() == PossiblePlayerBattleAction::LONG_WEAPON_ATTACK;
+}
+
+bool BattleActionsController::attackInPlaceOnly() const
+{
+	if (attackInPlace)
+		return true;
+	const CStack * stack = owner.stacksController->getActiveStack();
+	return stack && stack->walkedThisTurn;
+}
+
+BattleHex BattleActionsController::attackOrigin(const CStack * attacker, const BattleHex & targetHex, bool allowLongWeapon) const
+{
+	if (!attackInPlaceOnly())
+		return findAttackFromHex(owner, attacker, targetHex, allowLongWeapon);
+
+	// 原地出手：服务器只认站着的这一格（走过之后另报一格会被判无效、白白丢掉这次行动）
+	if (!attacker || !targetHex.isValid())
+		return BattleHex::INVALID;
+	const auto * target = owner.getBattle()->battleGetUnitByPos(targetHex, true);
+	if (!target)
+		return BattleHex::INVALID;
+	if (owner.getBattle()->isMeleeAttackPossible(attacker, target))
+		return attacker->getPosition();
+	if (allowLongWeapon)
+	{
+		for (int direction = 0; direction < 8; ++direction)
+			if (owner.getBattle()->fromWhichHexAttack(attacker, targetHex, static_cast<BattleHex::EDir>(direction), true) == attacker->getPosition())
+				return attacker->getPosition();
+	}
+	return BattleHex::INVALID;
+}
+
+void BattleActionsController::enterAttackMode()
+{
+	const CStack * stack = owner.stacksController->getActiveStack();
+	if (!stack || heroSpellToCast)
+		return;
+
+	attackInPlace = true;
+	possibleActions = getPossibleActionsForStack(stack);
+
+	// 只留出手的动作和察看（察看留着，免得被当成“全是法术”的兵种施法模式）
+	vstd::erase_if(possibleActions, [](const PossiblePlayerBattleAction & action)
+	{
+		switch (action.get())
+		{
+			case PossiblePlayerBattleAction::ATTACK:
+			case PossiblePlayerBattleAction::WALK_AND_ATTACK:
+			case PossiblePlayerBattleAction::LONG_WEAPON_ATTACK:
+			case PossiblePlayerBattleAction::ATTACK_AND_RETURN:
+			case PossiblePlayerBattleAction::SHOOT:
+			case PossiblePlayerBattleAction::CATAPULT:
+			case PossiblePlayerBattleAction::CREATURE_INFO:
+			case PossiblePlayerBattleAction::HERO_INFO:
+				return false;
+			default:
+				return true;
+		}
+	});
+
+	owner.fieldController->redrawBackgroundWithHexes();
+	ENGINE->statusbar()->write(LIBRARY->generaltexth->translate("vcmi.battle.menu.attackTargeting"));
+	ENGINE->fakeMouseMove();
+}
+
+void BattleActionsController::leaveAttackMode()
+{
+	if (!attackInPlace)
+		return;
+
+	attackInPlace = false;
+	if (const CStack * stack = owner.stacksController->getActiveStack())
+		possibleActions = getPossibleActionsForStack(stack);
+
+	owner.fieldController->redrawBackgroundWithHexes();
+	ENGINE->statusbar()->clear();
+	ENGINE->fakeMouseMove();
+}
+
+BattleHexArray BattleActionsController::attackShapePreview(const BattleHex & hoveredHex)
+{
+	const CStack * attacker = owner.stacksController->getActiveStack();
+	if (!attacker || heroSpellToCast || !hoveredHex.isValid() || possibleActions.empty())
+		return {};
+
+	const AttackShape shape = AttackShape::of(attacker);
+	if (shape.isPlain())
+		return {};
+
+	const auto action = selectAction(hoveredHex);
+	switch (action.get())
+	{
+		case PossiblePlayerBattleAction::ATTACK:
+		case PossiblePlayerBattleAction::WALK_AND_ATTACK:
+		case PossiblePlayerBattleAction::LONG_WEAPON_ATTACK:
+		case PossiblePlayerBattleAction::ATTACK_AND_RETURN:
+			break;
+		default:
+			return {};
+	}
+	if (!actionIsLegal(action, hoveredHex))
+		return {};
+
+	const auto * target = owner.getBattle()->battleGetUnitByPos(hoveredHex, true);
+	const BattleHex from = attackOrigin(attacker, hoveredHex, action.get() == PossiblePlayerBattleAction::LONG_WEAPON_ATTACK);
+	if (!target || !from.isValid())
+		return {};
+
+	const auto origin = owner.getBattle()->battleGetShapeAttackOrigin(attacker, target, from, BattleHex::INVALID, hoveredHex);
+	if (!origin)
+		return {};
+
+	BattleHexArray covered = shape.kind == EAttackShape::AROUND
+		? attacker->getSurroundingHexes(from)
+		: shape.coveredHexes(origin->first, origin->second, owner.getBattle()->battleAttackLineBlocker());
+
+	BattleHexArray result;
+	const BattleHexArray own = attacker->getHexes(from);
+	for (const auto & hex : covered)
+		if (hex.isAvailable() && !own.contains(hex))
+			result.insert(hex);
+	return result;
 }
 
 const std::vector<PossiblePlayerBattleAction> & BattleActionsController::getPossibleActions() const

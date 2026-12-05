@@ -16,7 +16,8 @@ set(test_SRCS
  		CVcmiTestConfig.cpp
  		JsonComparer.cpp
 
- 		battle/BattleHexTest.cpp
+ 		battle/AttackShapeTest.cpp
+		battle/BattleHexTest.cpp
  		battle/CBattleInfoCallbackTest.cpp
  		battle/CHealthTest.cpp
 		battle/CUnitStateTest.cpp

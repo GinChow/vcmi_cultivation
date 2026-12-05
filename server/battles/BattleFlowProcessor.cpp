@@ -16,6 +16,8 @@
 #include "../TurnTimerHandler.h"
 
 #include "../../lib/CStack.h"
+#include "../../lib/GameLibrary.h"
+#include "../../lib/IGameSettings.h"
 #include "../../lib/battle/CBattleInfoCallback.h"
 #include "../../lib/battle/IBattleState.h"
 #include "../../lib/bonuses/BonusParameters.h"
@@ -677,6 +679,26 @@ void BattleFlowProcessor::onActionMade(const CBattleInfoCallback & battle, const
 	if(battle.battleGetTacticDist() != 0)
 		return;
 
+	const bool splitTurn = LIBRARY->engineSettings()->getBoolean(EGameSettings::COMBAT_SPLIT_MOVE_AND_ACTION);
+
+	// 修仙两步回合：走完一段的单位留在本次行动里，接着选攻击 / 施法 / 防御
+	// （第二次“走”在 StartAction 里已经记成行动完毕，movedThisRound 为真，直接轮到下一个）
+	if(splitTurn && ba.actionType == EActionType::WALK && actedStack && actedStack == activeStack)
+	{
+		if(actedStack->alive() && actedStack->canMove() && !actedStack->movedThisRound)
+		{
+			setActiveStack(battle, actedStack, BattleUnitTurnReason::UNIT_WALKED);
+			return;
+		}
+
+		// 走的路上被炸死、被定身之类，本次行动到此为止：补一个空动作，记成本轮已行动、触发“每次行动后”的效果
+		if(actedStack->alive() && !actedStack->movedThisRound)
+			makeStackDoNothing(battle, actedStack);
+
+		activateNextStack(battle);
+		return;
+	}
+
 	// creature will not skip the turn after casting a spell if spell uses canCastWithoutSkip
 	if(ba.actionType == EActionType::MONSTER_SPELL)
 	{
@@ -705,6 +727,17 @@ void BattleFlowProcessor::onActionMade(const CBattleInfoCallback & battle, const
 	}
 	else
 	{
+		// 修仙两步回合：英雄以肉身上场时，英雄法术就是肉身这次行动的主要行动，施完即结束肉身的行动
+		const CStack * activeBody = activeStack ? battle.battleGetStackByID(activeStack->unitId()) : nullptr;
+		if (splitTurn && ba.actionType == EActionType::HERO_SPELL && activeBody && activeBody->alive()
+			&& activeBody->unitSide() == ba.side && activeBody->unitSlot() == SlotID::COMMANDER_SLOT_PLACEHOLDER && !activeBody->isClone())
+		{
+			if (!activeBody->movedThisRound)
+				makeStackDoNothing(battle, activeBody);
+			activateNextStack(battle);
+			return;
+		}
+
 		if (activeStack && activeStack->alive())
 		{
 			bool activeStackAffectedBySpell = !activeStack->canMove() ||

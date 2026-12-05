@@ -288,7 +288,16 @@ int main(int argc, char ** argv)
 		auto node = readJson(argv[1]);
 		GameLibrary library;
 		LIBRARY = &library;
-		library.initializeFilesystem(false, false, {"vcmi", "cultivation"});
+		// 模组列表默认旧的 cultivation；环境变量 BATTLE_SIM_MODS（逗号分隔）可换成别的组合，
+		// 比如正式模组：BATTLE_SIM_MODS=vcmi,cultivation-core（2026-12-06 · Claude）
+		std::vector<std::string> mods = {"vcmi", "cultivation"};
+		if(const char * env = std::getenv("BATTLE_SIM_MODS"))
+		{
+			mods.clear();
+			boost::split(mods, std::string(env), boost::is_any_of(","));
+			std::erase_if(mods, [](const std::string & mod){ return mod.empty(); });
+		}
+		library.initializeFilesystem(false, false, mods);
 		library.initializeLibrary();
 		node.setModScope(ModScope::scopeGame());
 		JsonDeserializer decoder(nullptr, node);

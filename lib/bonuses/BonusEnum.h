@@ -214,6 +214,7 @@ class JsonNode;
 	BONUS_NAME(BLOCK_CREATURE_MAGIC) /*blocks casting of magical spells and abilities by creatures, eg. Cursed Ground*/ \
 	BONUS_NAME(BLOCK_NATIVE_TERRAIN_BONUS) /*blocks bonuses of native terrain for creatures, eg. Cursed Ground*/ \
 	BONUS_NAME(GRANTS_SPELLBOOK) /*equipped artifact grants a Spell Book if hero does not already have one*/\
+	BONUS_NAME(ATTACK_SHAPE) /*修仙普攻范围形状（2026-12-06）：addInfo 形状名 single/around/line/fan，val 直线长度或扇形深度；见 lib/battle/AttackShape.h*/\
 
 	/* end of list */
 

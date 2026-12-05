@@ -38,6 +38,7 @@
 #include "render/Canvas.h"
 #include "render/IRenderHandler.h"
 #include "render/IScreenHandler.h"
+#include "BattleActionMenu.h"
 #include "../widgets/Buttons.h"
 #include "../widgets/Images.h"
 #include "../windows/CCreatureWindow.h"
@@ -163,6 +164,7 @@ BattleWindow::BattleWindow(BattleInterface & Owner)
 		fieldImageSize = owner.fieldController->pos.dimensions();
 		createDesk();
 	}
+	createActionMenu();
 
 	createQueue();
 	createQuickSpellWindow();
@@ -245,10 +247,12 @@ void BattleWindow::createDesk()
 		if(auto scroll = weakScroll.lock())
 			scroll->paintSepiaInField(fieldCanvas);
 	};
-	field->fieldOverlay = [weakScroll](Canvas & canvas)
+	field->fieldOverlay = [this, weakScroll](Canvas & canvas)
 	{
 		if(auto scroll = weakScroll.lock())
 			scroll->paintInField(canvas);
+		if(actionMenu)
+			actionMenu->paintOnLayer(canvas);
 	};
 	// GPU 合成：屏幕层的洞挖到书案上沿，宽幅底图和卷轴画心下的去色暖褐先画进战场层（见 BattleFieldController::layerHole）。
 	// backdrop 归战斗窗，战场先于战斗窗销毁；换分辨率重排时 createDesk 重设这几个回调
@@ -269,10 +273,69 @@ void BattleWindow::createDesk()
 			return false;
 		if(scroll->covers(position) || deskPanel->portraitArea().isInside(position))
 			return true;
+		if(actionMenu && actionMenu->covers(position))
+			return true;
 		return queue && queue->isActive() && queue->pos.isInside(position);
 	};
 
 	createDeskButtons();
+}
+
+void BattleWindow::createActionMenu()
+{
+	OBJECT_CONSTRUCTION;
+
+	BattleActionMenu::Callbacks callbacks;
+	callbacks.attack = [this]() { owner.actionsController->enterAttackMode(); };
+	callbacks.cast = [this]() { castFromMenu(); };
+	callbacks.defend = [this]() { bDefencef(); };
+	callbacks.wait = [this]() { bWaitf(); };
+	callbacks.canCast = [this]() { return canCastFromMenu(); };
+	actionMenu = std::make_shared<BattleActionMenu>(owner, std::as_const(deskConfig)["actionMenu"], callbacks);
+
+	// 整案模式的战场回调在 createDesk 里一并设好；原版布局只需要菜单自己的
+	if(!deskMode)
+	{
+		auto & field = owner.fieldController;
+		field->fieldOverlay = [this](Canvas & canvas)
+		{
+			if(actionMenu)
+				actionMenu->paintOnLayer(canvas);
+		};
+		field->coveredAt = [this](const Point & position)
+		{
+			return actionMenu && actionMenu->covers(position);
+		};
+	}
+}
+
+bool BattleWindow::canCastFromMenu() const
+{
+	const CStack * stack = owner.stacksController->getActiveStack();
+	if(!stack || owner.isInTacticsMode())
+		return false;
+
+	if(const auto * hero = owner.currentHero())
+	{
+		const auto problem = owner.getBattle()->battleCanCastSpell(hero, spells::Mode::HERO);
+		if(problem == ESpellCastProblem::OK || problem == ESpellCastProblem::MAGIC_IS_BLOCKED)
+			return true;
+	}
+	return stack->canCast() && (stack->hasBonusOfType(BonusType::SPELLCASTER) || owner.getBattle()->battleCanTargetEmptyHex(stack));
+}
+
+void BattleWindow::castFromMenu()
+{
+	if(const auto * hero = owner.currentHero())
+	{
+		const auto problem = owner.getBattle()->battleCanCastSpell(hero, spells::Mode::HERO);
+		if(problem == ESpellCastProblem::OK || problem == ESpellCastProblem::MAGIC_IS_BLOCKED)
+		{
+			bSpellf();
+			return;
+		}
+	}
+	owner.actionsController->enterCreatureCastingMode();
 }
 
 void BattleWindow::addDeskButton(const std::string & name, const Point & position, const JsonNode & image, const std::string & help, EShortcut key)
@@ -1109,7 +1172,9 @@ void BattleWindow::bWaitf()
 	if (owner.actionsController->heroSpellcastingModeActive())
 		return;
 
-	if (owner.stacksController->getActiveStack() != nullptr)
+	const CStack * stack = owner.stacksController->getActiveStack();
+	// 修仙两步回合：走过一段之后不能等待（服务器同样不收）
+	if (stack != nullptr && !stack->walkedThisTurn)
 		owner.giveCommand(EActionType::WAIT);
 }
 
@@ -1165,7 +1230,8 @@ void BattleWindow::blockUI(bool on)
 		canCastSpells = spellcastingProblem == ESpellCastProblem::OK || spellcastingProblem == ESpellCastProblem::MAGIC_IS_BLOCKED;
 	}
 
-	bool canWait = owner.stacksController->getActiveStack() ? !owner.stacksController->getActiveStack()->waitedThisTurn : false;
+	const CStack * activeStack = owner.stacksController->getActiveStack();
+	bool canWait = activeStack ? !activeStack->waitedThisTurn && !activeStack->walkedThisTurn : false;
 	bool tacticsMode = owner.isInTacticsMode();
 
 	setShortcutBlocked(EShortcut::GLOBAL_OPTIONS, on);

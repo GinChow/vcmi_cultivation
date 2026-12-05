@@ -82,7 +82,8 @@ INSTANTIATE_TEST_SUITE_P(Actions, ActionStartStateTest, ::testing::Values(
 	// a genie action carries no spell, the server rolls it while applying the action
 	StartStateCase{"randomSpell",     EActionType::MONSTER_SPELL,   nullptr,                         false, false, true,  true},
 	StartStateCase{"castWithoutSkip", EActionType::MONSTER_SPELL,   "vcmi-test:testCastWithoutSkip", true,  false, false, true},
-	StartStateCase{"walk",            EActionType::WALK,            nullptr,                         false, false, true,  false},
+	// 修仙两步回合（gameConfig combat.splitMoveAndAction，2026-12-06）：走完一段还留在本次行动里，不算已行动
+	StartStateCase{"walk",            EActionType::WALK,            nullptr,                         false, false, false, false},
 	StartStateCase{"attack",          EActionType::WALK_AND_ATTACK, nullptr,                         false, false, true,  false},
 	StartStateCase{"shoot",           EActionType::SHOOT,           nullptr,                         false, false, true,  false},
 	StartStateCase{"catapult",        EActionType::CATAPULT,        nullptr,                         false, false, true,  false},
@@ -93,6 +94,28 @@ INSTANTIATE_TEST_SUITE_P(Actions, ActionStartStateTest, ::testing::Values(
 	StartStateCase{"noAction",        EActionType::NO_ACTION,       nullptr,                         false, false, true,  false}
 ),
 	[](const ::testing::TestParamInfo<StartStateCase> & info) { return info.param.name; });
+
+/// 修仙两步回合：已经走过一段（walkedThisTurn）又来一次“走”，按行动完毕处理，免得单位一直停在行动里
+TEST_F(ActionStartStateTest, secondWalkEndsTheTurn)
+{
+	startGame();
+	startBattle();
+
+	CStack * unit = addStack(BattleSide::ATTACKER, CreatureID(pikeman), BattleHex(leftHex), 10);
+	ASSERT_NE(unit, nullptr);
+	unit->walkedThisTurn = true;
+
+	BattleAction action;
+	action.side = BattleSide::ATTACKER;
+	action.stackNumber = unit->unitId();
+	action.actionType = EActionType::WALK;
+
+	StartAction pack(action);
+	pack.battleID = BattleID(0);
+	gameHandler->sendAndApply(pack);
+
+	EXPECT_TRUE(unit->movedThisRound);
+}
 
 /// Actions that name no target: the stances a unit can take instead of acting, and the ways to
 /// leave the battle. The end of the tactics phase is covered by every test that calls beginCombat.

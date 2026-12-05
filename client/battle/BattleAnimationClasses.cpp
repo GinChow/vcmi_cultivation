@@ -327,6 +327,14 @@ ECreatureAnimType MeleeAttackAnimation::selectGroup(bool multiAttack)
 		}
 	}
 
+	// 修仙直线普攻隔格出手：按出手朝向选向上 / 平砍 / 向下的攻击动作
+	if(mutPos == -1)
+	{
+		const auto origin = owner.getBattle()->battleGetShapeAttackOrigin(attackingStack, defendingStack, BattleHex(attackingStackPosBeforeReturn), BattleHex::INVALID, dest);
+		if(origin)
+			mutPos = origin->second;
+	}
+
 	if(mutPos < 0 || mutPos > 5)
 		return getForwardGroup(multiAttack);
 

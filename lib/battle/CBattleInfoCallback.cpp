@@ -742,6 +742,36 @@ BattleHex CBattleInfoCallback::fromWhichHexAttack(const battle::Unit * attacker,
 	if (!target.isValid() || direction == BattleHex::NONE)
 		return BattleHex::INVALID;
 
+	// 修仙直线普攻：站在原地已经够得着就原地出手；否则顺着光标方向，在走得到的格里挑离目标最远的
+	// （隔格出手时对方若够不着就不能反击）。双格单位只做原地判断，其余仍按相邻规则。
+	const AttackShape shape = AttackShape::of(attacker);
+	if(shape.reach() > 1 && direction != BattleHex::TOP && direction != BattleHex::BOTTOM)
+	{
+		const auto * targetUnit = battleGetUnitByPos(target, true);
+		if(targetUnit && battleGetShapeAttackOrigin(attacker, targetUnit, BattleHex::INVALID, BattleHex::INVALID, target))
+			return attacker->getPosition();
+
+		if(!attacker->doubleWide())
+		{
+			const auto blocked = battleAttackLineBlocker();
+			const auto availableHexes = battleGetAvailableHexes(attacker, false);
+			std::optional<BattleHex> cursor = target;
+			BattleHex farthest = BattleHex::INVALID;
+			for(int distance = 1; distance <= shape.reach(); ++distance)
+			{
+				cursor = AttackShape::step(*cursor, direction);
+				if(!cursor)
+					break;
+				if(availableHexes.contains(*cursor))
+					farthest = *cursor;
+				if(blocked(*cursor))
+					break;
+			}
+			if(farthest.isValid())
+				return farthest;
+		}
+	}
+
 	if(allowLongWeapon && attacker->hasBonusOfType(BonusType::LONG_WEAPON) && direction != BattleHex::TOP && direction != BattleHex::BOTTOM)
 	{
 		const auto longLine = getLongWeaponLineHexes(target, direction);
@@ -1025,6 +1055,25 @@ BattleHexArray CBattleInfoCallback::meleeAttackHexes(const battle::Unit * attack
 		}
 	}
 
+	// 修仙直线形状：同一条线上 reach 格之内、中间没被障碍截断的目标格都能打（单位不挡线）
+	const AttackShape shape = AttackShape::of(attacker);
+	if(shape.reach() > 1)
+	{
+		const auto blocked = battleAttackLineBlocker();
+		for(BattleHex defenderHex : defenderHexes)
+		{
+			for(BattleHex origin : attackerHexes)
+			{
+				if(shape.directionTo(origin, defenderHex, blocked))
+				{
+					res.insert(defenderHex);
+					break;
+				}
+			}
+		}
+		return res;
+	}
+
 	const BattleHexArray attackableHxs = attacker->getSurroundingHexes(attackerPos);
 
 	for (BattleHex defenderHex : defenderHexes)
@@ -1074,6 +1123,149 @@ bool CBattleInfoCallback::isLongWeaponAttack(const battle::Unit * attacker, cons
 	}
 
 	return false;
+}
+
+AttackShape::BlockedPredicate CBattleInfoCallback::battleAttackLineBlocker() const
+{
+	// 一次查询里同一张通行表反复用；单位占的格按可通行算（直线贯穿单位）
+	auto accessibility = std::make_shared<AccessibilityInfo>(getAccessibility());
+	return [accessibility](const BattleHex & hex)
+	{
+		if(!hex.isValid())
+			return true;
+		switch((*accessibility)[hex.toInt()])
+		{
+			case EAccessibility::ACCESSIBLE:
+			case EAccessibility::ALIVE_STACK:
+				return false;
+			default:
+				return true;
+		}
+	};
+}
+
+std::optional<std::pair<BattleHex, BattleHex::EDir>> CBattleInfoCallback::battleGetShapeAttackOrigin(const battle::Unit * attacker, const battle::Unit * defender, BattleHex attackerPos, BattleHex defenderPos, BattleHex preferredTarget) const
+{
+	RETURN_IF_NOT_BATTLE(std::nullopt);
+	if(!attacker || !defender)
+		return std::nullopt;
+
+	if(!attackerPos.isValid())
+		attackerPos = attacker->getPosition();
+	if(!defenderPos.isValid())
+		defenderPos = defender->getPosition();
+
+	const BattleHexArray attackerHexes = attacker->getHexes(attackerPos);
+	const BattleHexArray defenderHexes = defender->getHexes(defenderPos);
+
+	for(const BattleHex & hex : defenderHexes)
+		if(attackerHexes.contains(hex))
+			return std::nullopt;
+
+	const AttackShape shape = AttackShape::of(attacker);
+	const AttackShape::BlockedPredicate blocked = shape.reach() > 1 ? battleAttackLineBlocker() : AttackShape::BlockedPredicate();
+
+	// 先试被点中的那一格，再试目标的其余格；攻击者先用主格出手，再用尾格
+	std::vector<BattleHex> targets;
+	if(preferredTarget.isValid() && defenderHexes.contains(preferredTarget))
+		targets.push_back(preferredTarget);
+	for(const BattleHex & hex : defenderHexes)
+		if(hex != preferredTarget)
+			targets.push_back(hex);
+
+	for(const BattleHex & target : targets)
+	{
+		for(const BattleHex & origin : attackerHexes)
+		{
+			if(auto direction = shape.directionTo(origin, target, blocked))
+				return std::make_pair(origin, *direction);
+		}
+	}
+	return std::nullopt;
+}
+
+BattleHexArray CBattleInfoCallback::battleGetMeleeAttackPositions(const battle::Unit * attacker, const battle::Unit * defender) const
+{
+	RETURN_IF_NOT_BATTLE(BattleHexArray());
+
+	// 原版：目标身边一圈（双格攻击者按头尾换算）
+	BattleHexArray result = defender->getAttackableHexes(attacker);
+
+	const AttackShape shape = AttackShape::of(attacker);
+	if(shape.reach() <= 1)
+		return result;
+
+	// 直线：从目标每一格沿六个方向往外数 reach 格，路上遇到截断格就停
+	const auto blocked = battleAttackLineBlocker();
+	for(const BattleHex & defenderHex : defender->getHexes())
+	{
+		for(auto direction : BattleHex::hexagonalDirections())
+		{
+			std::optional<BattleHex> cursor = defenderHex;
+			for(int distance = 1; distance <= shape.reach(); ++distance)
+			{
+				cursor = AttackShape::step(*cursor, direction);
+				if(!cursor)
+					break;
+				if(!defender->coversPos(*cursor) && cursor->isAvailable())
+				{
+					result.insert(*cursor);
+					// 双格攻击者也可以用尾格出手：主格在尾格的头部方向一格
+					if(attacker->doubleWide())
+					{
+						auto head = AttackShape::step(*cursor, attacker->headDirection());
+						if(head && head->isAvailable() && !defender->coversPos(*head))
+							result.insert(*head);
+					}
+				}
+				if(blocked(*cursor))
+					break;
+			}
+		}
+	}
+	return result;
+}
+
+BattleHexArray CBattleInfoCallback::battleGetMeleeTargetableHexes(const battle::Unit * attacker, BattleHex attackerPos) const
+{
+	BattleHexArray result;
+	RETURN_IF_NOT_BATTLE(result);
+
+	if(!attackerPos.isValid())
+		attackerPos = attacker->getPosition();
+
+	const AttackShape shape = AttackShape::of(attacker);
+	const BattleHexArray attackerHexes = attacker->getHexes(attackerPos);
+
+	if(shape.reach() <= 1)
+	{
+		for(const BattleHex & hex : attacker->getSurroundingHexes(attackerPos))
+			result.insert(hex);
+		return result;
+	}
+
+	const auto blocked = battleAttackLineBlocker();
+	for(const BattleHex & origin : attackerHexes)
+		for(auto direction : BattleHex::hexagonalDirections())
+			for(const BattleHex & hex : shape.coveredHexes(origin, direction, blocked))
+				if(!attackerHexes.contains(hex))
+					result.insert(hex);
+	return result;
+}
+
+bool CBattleInfoCallback::battleCanRetaliateReach(const battle::Unit * defender, const battle::Unit * attacker, BattleHex defenderPos, BattleHex attackerPos) const
+{
+	RETURN_IF_NOT_BATTLE(false);
+
+	// 双方都只会相邻出手时，攻击本身就是相邻的，原版规则不变
+	if(AttackShape::of(defender).reach() <= 1 && AttackShape::of(attacker).reach() <= 1)
+		return true;
+
+	// AI 推算时传进来的可能是双格单位被打中的尾格，换回它的主格
+	if(defenderPos.isValid() && defender->coversPos(defenderPos))
+		defenderPos = defender->getPosition();
+
+	return !meleeAttackHexes(defender, attacker, defenderPos, attackerPos).empty();
 }
 
 bool CBattleInfoCallback::battleCanShoot(const battle::Unit * attacker, const BattleHex & dest) const
@@ -1299,6 +1491,10 @@ DamageEstimation CBattleInfoCallback::battleEstimateDamage(const BattleAttackInf
 		return ret;
 
 	if (bai.attacker->hasBonusOfType(BonusType::BLOCKS_RETALIATION) || bai.attacker->isInvincible() || isLongWeaponAttack(bai.attacker, bai.defender))
+		return ret;
+
+	// 修仙直线普攻隔格出手时，反击方够不着就不反击
+	if (!battleCanRetaliateReach(bai.defender, bai.attacker, bai.defenderPos, bai.attackerPos))
 		return ret;
 
 	//TODO: rewire once more using interval-based fuzzy arithmetic
@@ -1907,6 +2103,27 @@ AttackableTiles CBattleInfoCallback::getPotentiallyAttackableHexes(
 	BattleHex attackOriginHex = (attackerPos.toInt() != BattleHex::INVALID) ? attackerPos : attacker->getPosition(); //real or hypothetical (cursor) position
 	
 	defenderPos = (defenderPos.toInt() != BattleHex::INVALID) ? defenderPos : defender->getPosition(); //real or hypothetical (cursor) position
+
+	// 修仙普攻形状：直线、扇形、周身按形状覆盖的格子算，只伤敌军（hostile）
+	const AttackShape shape = AttackShape::of(attacker);
+	if(!shape.isPlain())
+	{
+		const auto origin = battleGetShapeAttackOrigin(attacker, defender, attackOriginHex, defenderPos, destinationTile);
+		if(!origin)
+			return at;
+
+		const BattleHexArray attackerHexes = attacker->getHexes(attackOriginHex);
+		BattleHexArray covered;
+		if(shape.kind == EAttackShape::AROUND)
+			covered = attacker->getSurroundingHexes(attackOriginHex);
+		else
+			covered = shape.coveredHexes(origin->first, origin->second, battleAttackLineBlocker());
+
+		for(const BattleHex & hex : covered)
+			if(!attackerHexes.contains(hex))
+				at.hostileCreaturePositions.insert(hex);
+		return at;
+	}
 	
 	if(attacker->hasBonusOfType(BonusType::ATTACKS_ALL_ADJACENT))
 		at.hostileCreaturePositions.insert(attacker->getSurroundingHexes(attackerPos));
@@ -1921,8 +2138,9 @@ AttackableTiles CBattleInfoCallback::getPotentiallyAttackableHexes(
 	if(defender->doubleWide() && BattleHex::mutualPosition(attackOriginHex, defender->occupiedHex(defenderPos)) != BattleHex::NONE)
 		attackDirection = BattleHex::mutualPosition(attackOriginHex, defender->occupiedHex(defenderPos));
 
+	// 不相邻就没有多格攻击可言（例如 AI 推算远处的直线攻击能否被反击时，反击方够不着）
 	if(attackDirection == BattleHex::NONE)
-		throw std::runtime_error("!!!");
+		return AttackableTiles();
 
 	const auto & processTargets = [&](const std::vector<int> & additionalTargets) -> BattleHexArray
 	{

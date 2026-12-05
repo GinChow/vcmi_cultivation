@@ -440,6 +440,24 @@
 			}
 		},
 		{
+			// 修仙普攻形状：addInfo 写形状名（见 lib/battle/AttackShape.h）
+			"if" : {
+				"properties" : {
+					"type" : { "enum" : [ "ATTACK_SHAPE" ] }
+				}
+			},
+			"then" : {
+				"properties" : {
+					"addInfo" : {
+						"anyOf" : [
+							{ "type" : "string", "enum" : [ "single", "around", "line", "fan" ] },
+							{ "type" : "array", "minItems" : 1, "maxItems" : 1, "items" : { "type" : "string", "enum" : [ "single", "around", "line", "fan" ] } }
+						]
+					}
+				}
+			}
+		},
+		{
 			"if" : {
 				"properties" : {
 					"type" : { "enum" : [ "MULTIHEX_UNIT_ATTACK",  "MULTIHEX_ENEMY_ATTACK",  "MULTIHEX_ANIMATION" ] }
