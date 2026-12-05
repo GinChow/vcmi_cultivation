@@ -93,6 +93,12 @@ BattleStacksController::BattleStacksController(BattleInterface & owner):
 	amountNegative   = ENGINE->renderHandler().loadImage(ImagePath::builtin("combatUnitNumberWindowNegative"), EImageBlitMode::COLORKEY);
 	amountEffNeutral = ENGINE->renderHandler().loadImage(ImagePath::builtin("combatUnitNumberWindowNeutral"), EImageBlitMode::COLORKEY);
 
+	const auto & bars = BattleTheme::config()["theme"]["unitBars"];
+	unitBars = !bars.isNull();
+	unitBarsOnTop = bars["onTop"].isNull() || bars["onTop"].Bool();
+	if(!bars["heroEmblem"].isNull())
+		heroEmblem = ENGINE->renderHandler().loadImage(ImagePath::fromJson(bars["heroEmblem"]), EImageBlitMode::SIMPLE);
+
 	const auto markerPath = AnimationPath::builtin("cultivation/active-unit");
 	if(CResourceHandler::get()->existsResource(markerPath.addPrefix("SPRITES/").toType<EResType::JSON>()))
 	{
@@ -168,7 +174,9 @@ void BattleStacksController::collectRenderableObjects(BattleRenderer & renderer)
 
 		if (stackNeedsAmountBox(stack))
 		{
-			renderer.insert(EBattleFieldLayer::STACK_AMOUNTS, jadeTheme ? BattleHex::HEX_AFTER_ALL : location, [this, stack]( BattleRenderer::RendererRef renderer ){
+			// 青金名牌压在所有单位之上画；脚下血条按 unitBars.onTop：压在最上，或跟原版数量框一样按所在行画（前排的人挡住后排的条）
+			const bool onTop = unitBars ? unitBarsOnTop : jadeTheme;
+			renderer.insert(EBattleFieldLayer::STACK_AMOUNTS, onTop ? BattleHex::HEX_AFTER_ALL : location, [this, stack]( BattleRenderer::RendererRef renderer ){
 				showStackAmountBox(renderer, stack);
 			});
 		}
@@ -290,7 +298,8 @@ bool BattleStacksController::stackNeedsAmountBox(const CStack * stack) const
 		return false;
 
 	// if stack has any ongoing animation - hide the box
-	if (stackAmountBoxHidden.count(stack->unitId()))
+	// 脚下血条跟着动画位移走，播动作时不藏
+	if (!unitBars && stackAmountBoxHidden.count(stack->unitId()))
 		return false;
 
 	return true;
@@ -323,8 +332,104 @@ std::shared_ptr<IImage> BattleStacksController::getStackAmountBox(const CStack *
 	return amountEffNeutral;
 }
 
+void BattleStacksController::showUnitBars(Canvas & canvas, const CStack * stack)
+{
+	const auto & cfg = BattleTheme::config()["theme"]["unitBars"];
+	const auto number = [&cfg](const std::string & key, int fallback)
+	{
+		return cfg[key].isNull() ? fallback : static_cast<int>(cfg[key].Integer());
+	};
+
+	// 锚在脚下：所占格（双格兵取两格之间）的中心往下 offsetY；走动、飞行时跟着动画位移（同出手光环）
+	Point center = owner.fieldController->hexPositionLocal(stack->getPosition()).center();
+	if(stack->doubleWide())
+		center = (center + owner.fieldController->hexPositionLocal(stack->occupiedHex()).center()) / 2;
+	center += stackAnimation.at(stack->unitId())->pos.topLeft() - getStackPositionAtHex(stack->getPosition(), stack);
+
+	const int width = stack->doubleWide() ? number("doubleWidth", 64) : number("width", 42);
+	const int badgeHeight = number("badgeHeight", 12);
+	const Rect group(center.x - width / 2, center.y + number("offsetY", -6), width, badgeHeight);
+
+	const bool body = stack->unitSlot() == SlotID::COMMANDER_SLOT_PLACEHOLDER && !stack->isClone();
+	const auto * hero = body ? stack->getMyHero() : nullptr;
+
+	// 左端小牌：英雄肉身画英雄标记；普通兵写人数，边色按身上法术的好坏（同原版数量框的四种底）
+	int badgeWidth = 0;
+	if(body && heroEmblem)
+	{
+		badgeWidth = heroEmblem->width();
+		canvas.draw(heroEmblem, Point(group.x, group.y + (badgeHeight - heroEmblem->height()) / 2));
+	}
+	else
+	{
+		const auto box = getDisplayedStackAmountBox(stack);
+		std::string rimKey = "badgeDefault";
+		if(box == amountPositive)
+			rimKey = "badgePositive";
+		else if(box == amountNegative)
+			rimKey = "badgeNegative";
+		else if(box == amountEffNeutral)
+			rimKey = "badgeNeutral";
+
+		const std::string text = body ? "" : TextOperations::formatMetric(getDisplayedStackAmount(stack), 4);
+		const auto font = ENGINE->renderHandler().loadFont(EFonts::FONT_TINY);
+		badgeWidth = std::max(badgeHeight, static_cast<int>(font->getStringWidth(text)) + 2 * number("badgePadding", 3));
+		const Rect badge(group.x, group.y, badgeWidth, badgeHeight);
+		canvas.drawColorBlended(badge, BattleTheme::color("badgeFill", ColorRGBA(24, 30, 28, 235)));
+		canvas.drawBorder(badge, BattleTheme::color(rimKey, ColorRGBA(176, 170, 160)));
+		if(!text.empty())
+			canvas.drawText(badge.center() + Point(0, number("badgeTextY", 0)), EFonts::FONT_TINY, BattleTheme::color("badgeText", Colors::WHITE), ETextAlignment::CENTER, text);
+	}
+
+	// 右边的条：都从左往右填。气血按开战时的人数算满格（死一个少一截），我方、敌方两种颜色；英雄肉身再加一条灵力
+	auto mySide = owner.getBattle()->battleGetMySide();
+	if(mySide != BattleSide::ATTACKER && mySide != BattleSide::DEFENDER)
+		mySide = BattleSide::ATTACKER;
+	const bool ally = stack->unitSide() == mySide;
+
+	const int32_t count = getDisplayedStackAmount(stack);
+	const int64_t health = std::max<int64_t>(0, getDisplayedStackHealth(stack));
+	const int64_t healthMax = std::max<int64_t>(1, static_cast<int64_t>(stack->getMaxHealth()) * std::max(count, stack->unitBaseAmount()));
+	const bool showMana = hero && hero->manaLimit() > 0;
+
+	const int barX = group.x + badgeWidth + number("gap", 2);
+	const int barW = std::max(4, group.right() - barX);
+	const int hpHeight = showMana ? number("hpHeight", 4) : number("hpHeightSolo", 5);
+	const int mpHeight = number("mpHeight", 3);
+	const int barGap = number("barGap", 1);
+	const int barsHeight = showMana ? hpHeight + barGap + mpHeight : hpHeight;
+	const int barY = group.y + (badgeHeight - barsHeight) / 2;
+
+	const auto drawBar = [&canvas](const Rect & bar, int64_t value, int64_t maximum, const ColorRGBA & fill)
+	{
+		// 先画一圈深色底当描边，再画已损和剩余；剩余部分顶上一像素提亮
+		canvas.drawColorBlended(Rect(bar.x - 1, bar.y - 1, bar.w + 2, bar.h + 2), BattleTheme::color("barBack", ColorRGBA(16, 18, 17, 220)));
+		canvas.drawColorBlended(bar, BattleTheme::color("barMissing", ColorRGBA(52, 48, 44, 230)));
+		const int filled = static_cast<int>(bar.w * std::clamp<int64_t>(value, 0, maximum) / std::max<int64_t>(1, maximum));
+		if(filled <= 0)
+			return;
+		canvas.drawColorBlended(Rect(bar.x, bar.y, filled, bar.h), fill);
+		if(bar.h >= 3)
+		{
+			const auto lighten = [](uint8_t c) { return static_cast<uint8_t>(c + (255 - c) * 2 / 5); };
+			canvas.drawColorBlended(Rect(bar.x, bar.y, filled, 1), ColorRGBA(lighten(fill.r), lighten(fill.g), lighten(fill.b), fill.a));
+		}
+	};
+
+	drawBar(Rect(barX, barY, barW, hpHeight), health, healthMax,
+		BattleTheme::color(ally ? "barAlly" : "barEnemy", ally ? ColorRGBA(86, 196, 120) : ColorRGBA(214, 72, 56)));
+	if(showMana)
+		drawBar(Rect(barX, barY + hpHeight + barGap, barW, mpHeight), hero->mana, hero->manaLimit(), BattleTheme::color("barMana", ColorRGBA(92, 194, 214)));
+}
+
 void BattleStacksController::showStackAmountBox(Canvas & canvas, const CStack * stack)
 {
+	if(unitBars)
+	{
+		showUnitBars(canvas, stack);
+		return;
+	}
+
 	if(stack->unitSlot() == SlotID::COMMANDER_SLOT_PLACEHOLDER && !stack->isClone())
 	{
 		// 肉身使用常驻名牌和生命条，普通军队仍显示人数框。
@@ -735,7 +840,7 @@ void BattleStacksController::stackAttacking( const StackAttackInfo & info )
 	if(info.lucky)
 	{
 		owner.addToAnimationStage(EAnimationEvents::BEFORE_HIT, [this, attacker, info]() {
-			owner.appendBattleLog(info.attacker->formatGeneralMessage(-45, &GAME->translator()));
+			owner.appendBattleLog(info.attacker->generalMessage(-45));
 			owner.effectsController->displayEffect(EBattleEffect::GOOD_LUCK, AudioPath::builtin("GOODLUCK"), attacker->getPosition());
 		});
 	}
@@ -743,7 +848,7 @@ void BattleStacksController::stackAttacking( const StackAttackInfo & info )
 	if(info.unlucky)
 	{
 		owner.addToAnimationStage(EAnimationEvents::BEFORE_HIT, [this, attacker, info]() {
-			owner.appendBattleLog(info.attacker->formatGeneralMessage(-44, &GAME->translator()));
+			owner.appendBattleLog(info.attacker->generalMessage(-44));
 			owner.effectsController->displayEffect(EBattleEffect::BAD_LUCK, AudioPath::builtin("BADLUCK"), attacker->getPosition());
 		});
 	}
@@ -753,7 +858,7 @@ void BattleStacksController::stackAttacking( const StackAttackInfo & info )
 		if (defender)
 		{
 			owner.addToAnimationStage(EAnimationEvents::BEFORE_HIT, [this, defender, info]() {
-				owner.appendBattleLog(info.attacker->formatGeneralMessage(365, &GAME->translator()));
+				owner.appendBattleLog(info.attacker->generalMessage(365));
 				owner.effectsController->displayEffect(EBattleEffect::DEATH_BLOW, AudioPath::builtin("DEATHBLO"), defender->getPosition());
 			});
 		}

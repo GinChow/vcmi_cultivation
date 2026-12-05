@@ -13,10 +13,13 @@
 #include "BattleConsole.h"
 #include "BattleDesk.h"
 #include "BattleInterface.h"
+#include "BattleWindow.h"
 
 #include "../GameEngine.h"
+#include "../GameInstance.h"
 #include "../gui/WindowHandler.h"
 #include "render/CAnimation.h"
+#include "render/Colors.h"
 #include "render/Canvas.h"
 #include "render/EFont.h"
 #include "render/IImage.h"
@@ -26,6 +29,8 @@
 #include "../../lib/GameLibrary.h"
 #include "../../lib/json/JsonNode.h"
 #include "../../lib/texts/CGeneralTextHandler.h"
+#include "../../lib/texts/MetaString.h"
+#include "../../lib/mapObjects/CGHeroInstance.h"
 
 namespace
 {
@@ -90,6 +95,21 @@ BattleLogScroll::BattleLogScroll(BattleInterface & owner, const JsonNode & confi
 	track = BattleDeskJson::color(colors["scrollTrack"], ColorRGBA(206, 170, 104, 170));
 	thumb = BattleDeskJson::color(colors["scrollThumb"], ColorRGBA(38, 92, 96, 235));
 	sealText = BattleDeskJson::color(colors["sealText"], ColorRGBA(250, 238, 214));
+
+	const auto optionalColor = [&colors](const std::string & key) -> std::optional<ColorRGBA>
+	{
+		if(colors[key].isNull())
+			return std::nullopt;
+		return BattleDeskJson::color(colors[key], ColorRGBA(0, 0, 0));
+	};
+	unitColor = optionalColor("unit");
+	spellColor = optionalColor("spell");
+	damageColor = optionalColor("damage");
+	healColor = optionalColor("heal");
+	for(const auto & textID : config["damageTemplates"].Vector())
+		damageTemplates.insert(textID.String());
+	for(const auto & textID : config["healTemplates"].Vector())
+		healTemplates.insert(textID.String());
 
 	const auto load = [&config](const std::string & key)
 	{
@@ -228,7 +248,7 @@ void BattleLogScroll::paint(Canvas & to) const
 				if(boost::algorithm::starts_with(line, "—"))
 					to.drawText(Point(middle, y), FONT_SMALL, gray, ETextAlignment::CENTER, line);
 				else
-					BattleDeskDraw::textLeftCentered(to, Point(x0 + textX, y), FONT_SMALL, ink, line);
+					BattleDeskDraw::richTextLeftCentered(to, Point(x0 + textX, y), FONT_SMALL, ink, line);
 			}
 
 			// 滚动条：泥金细轨 + 石青滑块
@@ -354,7 +374,7 @@ void BattleLogScroll::clickPressed(const Point & cursorPosition)
 
 	// 点画心：打开整份战报（同原版点战报栏）
 	if(owner.makingTurn() && !owner.openingPlaying())
-		ENGINE->windows().createAndPushWindow<BattleConsoleWindow>(boost::algorithm::join(console->getLogEntries(), "\n"));
+		owner.windowObject->showBattleLogWindow();
 }
 
 void BattleLogScroll::wheelScrolled(int distance)
@@ -376,3 +396,35 @@ bool BattleLogScroll::receiveEvent(const Point & position, int eventType) const
 {
 	return covers(position);
 }
+
+std::string BattleLogScroll::formatLine(const MetaString & line) const
+{
+	// 英雄名：法术书里写的是英雄自己的文本键（地图上改过名的是另一个键），按这场两位英雄认
+	const auto isHeroName = [this](const std::string & textID)
+	{
+		return (owner.attackingHeroInstance && owner.attackingHeroInstance->getNameTextID() == textID)
+			|| (owner.defendingHeroInstance && owner.defendingHeroInstance->getNameTextID() == textID);
+	};
+
+	return line.toString(&GAME->translator(), [&](const MetaString::Insertion & insertion, const std::string & value) -> std::string
+	{
+		std::optional<ColorRGBA> color;
+		if(insertion.number)
+		{
+			if(damageTemplates.count(insertion.templateID))
+				color = damageColor;
+			else if(healTemplates.count(insertion.templateID))
+				color = healColor;
+		}
+		else if(boost::algorithm::starts_with(insertion.textID, "creatures.") || boost::algorithm::starts_with(insertion.textID, "hero.")
+			|| insertion.textID == "core.genrltxt.42" || insertion.textID == "core.genrltxt.43" || isHeroName(insertion.textID))
+			color = unitColor; // 42、43 是没点名时的“生物”
+		else if(boost::algorithm::starts_with(insertion.textID, "spell."))
+			color = spellColor;
+
+		if(!color || value.empty())
+			return value;
+		return "{" + Colors::colorToHexString(*color) + "|" + value + "}";
+	});
+}
+

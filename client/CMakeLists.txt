@@ -22,6 +22,7 @@ set(vcmiclientcommon_SRCS
 	battle/BattleHero.cpp
 	battle/BattleInterface.cpp
 	battle/BattleLogScroll.cpp
+	battle/BattleLogWindow.cpp
 	battle/BattleObstacleController.cpp
 	battle/BattleOverlayLogVisualizer.cpp
 	battle/BattleProjectileController.cpp
@@ -231,6 +232,7 @@ set(vcmiclientcommon_HEADERS
 	battle/BattleHero.h
 	battle/BattleInterface.h
 	battle/BattleLogScroll.h
+	battle/BattleLogWindow.h
 	battle/BattleObstacleController.h
 	battle/BattleOverlayLogVisualizer.h
 	battle/BattleProjectileController.h

@@ -37,7 +37,6 @@
 #include "render/Canvas.h"
 #include "../windows/CTutorialWindow.h"
 
-#include "../../lib/cultivation/CultivationLogic.h"
 #include "../../lib/BattleFieldHandler.h"
 #include "../../lib/CConfigHandler.h"
 #include "../../lib/CStack.h"
@@ -419,10 +418,10 @@ void BattleInterface::spellCast(const BattleSpellCast * sc)
 	{
 		const CStack * casterStack = getBattle()->battleGetStackByID(sc->casterStack);
 		const auto * casterHero = sc->side == BattleSide::DEFENDER ? defendingHeroInstance : attackingHeroInstance;
-		if(sc->castByHero && casterHero && casterHero->getCommander()
-			&& (casterHero->getHeroType()->getJsonKey().starts_with("cultivation:") || CultivationLogic::rules(*casterHero->cb)->enabled))
+		const auto & heroFigure = sc->side == BattleSide::DEFENDER ? defendingHero : attackingHero;
+		if(sc->castByHero && casterHero && casterHero->getCommander() && heroFigure && !heroFigure->shown())
 		{
-			// The visible commander replaces the hidden battlefield-side hero animation.
+			// The visible commander replaces the hidden battlefield-side hero animation (BattleHero::shown).
 			for(const auto * unit : getBattle()->battleGetAllStacks())
 			{
 				if(unit->unitSide() == sc->side && unit->unitSlot() == SlotID::COMMANDER_SLOT_PLACEHOLDER
@@ -584,11 +583,7 @@ void BattleInterface::setHeroAnimation(BattleSide side, EHeroAnimType phase)
 void BattleInterface::displayBattleLog(const std::vector<MetaString> & battleLog)
 {
 	for(const auto & line : battleLog)
-	{
-		std::string formatted = line.toString(&GAME->translator());
-		boost::algorithm::trim(formatted);
-		appendBattleLog(formatted);
-	}
+		appendBattleLog(line);
 }
 
 void BattleInterface::displaySpellAnimationQueue(const CSpell * spell, const SpellAnimationQueue & q, const BattleHex & destinationTile, bool isHit)
@@ -714,9 +709,11 @@ void BattleInterface::endAction(const BattleAction &action)
 		fieldController->redrawBackgroundWithHexes();
 }
 
-void BattleInterface::appendBattleLog(const std::string & newEntry)
+void BattleInterface::appendBattleLog(const MetaString & line)
 {
-	console->addText(newEntry);
+	std::string formatted = windowObject ? windowObject->formatBattleLog(line) : line.toString(&GAME->translator());
+	boost::algorithm::trim(formatted);
+	console->addText(formatted);
 }
 
 void BattleInterface::startAction(const BattleAction & action)

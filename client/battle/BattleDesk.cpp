@@ -16,6 +16,7 @@
 #include "../GameInstance.h"
 #include "render/CAnimation.h"
 #include "render/Canvas.h"
+#include "render/Colors.h"
 #include "render/IFont.h"
 #include "render/IImage.h"
 #include "render/IRenderHandler.h"
@@ -62,6 +63,46 @@ void BattleDeskDraw::textLeftCentered(Canvas & to, const Point & leftCenter, EFo
 {
 	const int height = static_cast<int>(ENGINE->renderHandler().loadFont(font)->getLineHeight());
 	to.drawText(Point(leftCenter.x, leftCenter.y - height / 2), font, color, ETextAlignment::TOPLEFT, text);
+}
+
+void BattleDeskDraw::richTextLeftCentered(Canvas & to, const Point & leftCenter, EFonts font, const ColorRGBA & color, const std::string & text)
+{
+	const auto & fontPtr = ENGINE->renderHandler().loadFont(font);
+	const int top = leftCenter.y - static_cast<int>(fontPtr->getLineHeight()) / 2;
+	int x = leftCenter.x;
+
+	const auto drawPiece = [&](const std::string & piece, const ColorRGBA & pieceColor)
+	{
+		if(piece.empty())
+			return;
+		to.drawText(Point(x, top), font, pieceColor, ETextAlignment::TOPLEFT, piece);
+		x += static_cast<int>(fontPtr->getStringWidth(piece));
+	};
+
+	size_t at = 0;
+	while(at < text.size())
+	{
+		const size_t open = text.find('{', at);
+		drawPiece(text.substr(at, (open == std::string::npos ? text.size() : open) - at), color);
+		if(open == std::string::npos)
+			break;
+
+		const size_t close = text.find('}', open + 1);
+		const size_t innerEnd = close == std::string::npos ? text.size() : close;
+		std::string inner = text.substr(open + 1, innerEnd - open - 1);
+		ColorRGBA innerColor = color;
+		const size_t bar = inner.find('|');
+		if(bar != std::string::npos)
+		{
+			if(const auto parsed = Colors::parseColor(inner.substr(0, bar)))
+			{
+				innerColor = *parsed;
+				inner = inner.substr(bar + 1);
+			}
+		}
+		drawPiece(inner, innerColor);
+		at = close == std::string::npos ? text.size() : close + 1;
+	}
 }
 
 namespace

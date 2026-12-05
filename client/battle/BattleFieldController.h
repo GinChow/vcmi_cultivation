@@ -36,6 +36,12 @@ class BattleFieldController : public CIntObject
 	std::shared_ptr<IImage> cellShade;
 	std::shared_ptr<IImage> cellHitMask;
 	std::shared_ptr<IImage> cellHoverShade;
+	/// 2026-12-05 亮边格子（battleWindow2.json 的 theme.images 有对应键时才换）：
+	/// 范围格底色、悬停格外沿的亮边、敌方可攻击格的红底与红边。没写的键保持模组图 / 原版图，敌方格不另画
+	std::shared_ptr<IImage> cellRangeShade;
+	std::shared_ptr<IImage> cellHoverBorder;
+	std::shared_ptr<IImage> cellEnemyShade;
+	std::shared_ptr<IImage> cellEnemyBorder;
 	std::shared_ptr<CAnimation> rangedFullDamageLimitImages;
 	std::shared_ptr<CAnimation> shootingRangeLimitImages;
 
@@ -184,6 +190,9 @@ public:
 	std::function<void(Canvas & layer)> layerUnderlay;
 	/// 整案模式：战场上被界面件（卷轴、出手顺序、探出案沿的头像）盖住的点，点击和悬停不落到格子上
 	std::function<bool(const Point & position)> coveredAt;
+	/// 每帧被战场抹掉重画的屏幕范围：GPU 合成时是屏幕层的洞（整案模式挖到书案上沿、铺满屏宽），软件渲染时是战场本身。
+	/// 压在这里面的界面件每帧要自己整个重画，不然画一次就被抹掉
+	Rect erasedEachFrame() const;
 
 private:
 	void updateShake();

@@ -17,6 +17,7 @@
 #include "BattleFieldController.h"
 #include "BattleInterface.h"
 #include "BattleLogScroll.h"
+#include "BattleLogWindow.h"
 #include "BattleSiegeController.h"
 #include "BattleStacksController.h"
 #include "HeroInfoWindow.h"
@@ -321,8 +322,9 @@ void BattleWindow::createQueue()
 
 	if(deskMode)
 	{
-		// 出手顺序在卷轴战报右边，整排按屏幕中线居中
-		queue = std::make_shared<StackQueue>(owner, deskConfig["queue"], logScroll->pos.right() + 4);
+		// 出手顺序：横排在卷轴战报右边、按屏幕中线居中；竖排（queue.layout = "column"）贴屏幕右边、排到书案上沿
+		const int deskTop = ENGINE->screenDimensions().y - deskConfig["height"].Integer();
+		queue = std::make_shared<StackQueue>(owner, deskConfig["queue"], logScroll->pos.right() + 4, deskTop);
 		if(!settings["battle"]["showQueue"].Bool())
 			queue->disable();
 		return;
@@ -1378,3 +1380,21 @@ bool BattleWindow::quickActionsPanelActive() const
 {
 	return unitActionWindow->isActive();
 }
+
+std::string BattleWindow::formatBattleLog(const MetaString & line) const
+{
+	if(logScroll)
+		return logScroll->formatLine(line);
+	return line.toString(&GAME->translator());
+}
+
+void BattleWindow::showBattleLogWindow() const
+{
+	if(deskMode && deskConfig["logWindow"].isStruct())
+	{
+		ENGINE->windows().createAndPushWindow<BattleLogWindow>(console->getFullEntries(), deskConfig["logWindow"]);
+		return;
+	}
+	ENGINE->windows().createAndPushWindow<BattleConsoleWindow>(boost::algorithm::join(console->getFullEntries(), "\n"));
+}
+

@@ -197,72 +197,149 @@ std::string MetaString::getLocalString(const ITranslator * translator, const std
 
 DLL_LINKAGE std::string MetaString::toString(const ITranslator * translator) const
 {
+	return toString(translator, Decorator());
+}
+
+DLL_LINKAGE std::string MetaString::toString(const ITranslator * translator, const Decorator & decorate) const
+{
 	assert(translator != nullptr);
 
 	std::string dst;
+
+	// 拼进来的每段模板在 dst 里的范围：替换时据此知道占位符属于哪段模板，替换后后面的范围跟着挪
+	struct Segment
+	{
+		size_t begin;
+		size_t end;
+		std::string templateID;
+	};
+	std::vector<Segment> segments;
+
+	const auto append = [&](const std::string & text, const std::string & templateID)
+	{
+		segments.push_back({dst.size(), dst.size() + text.size(), templateID});
+		dst += text;
+	};
+
+	// 同 boost::replace_first：只换第一个，找不到（或占位符为空）就不换
+	const auto replace = [&](const std::string & placeholder, const std::string & value, Insertion insertion)
+	{
+		const size_t at = placeholder.empty() ? std::string::npos : dst.find(placeholder);
+		if(at == std::string::npos)
+			return;
+
+		std::string inserted = value;
+		if(decorate)
+		{
+			for(const auto & segment : segments)
+				if(at >= segment.begin && at < segment.end)
+					insertion.templateID = segment.templateID;
+			inserted = decorate(insertion, value);
+		}
+
+		dst.replace(at, placeholder.size(), inserted);
+		const auto grown = static_cast<std::ptrdiff_t>(inserted.size()) - static_cast<std::ptrdiff_t>(placeholder.size());
+		for(auto & segment : segments)
+		{
+			if(segment.begin > at)
+				segment.begin = static_cast<size_t>(static_cast<std::ptrdiff_t>(segment.begin) + grown);
+			if(segment.end > at)
+				segment.end = static_cast<size_t>(static_cast<std::ptrdiff_t>(segment.end) + grown);
+		}
+	};
+
+	const auto localTextID = [](const std::pair<EMetaText, ui32> & txt) -> std::string
+	{
+		switch(txt.first)
+		{
+			case EMetaText::GENERAL_TXT:
+				return "core.genrltxt." + std::to_string(txt.second);
+			case EMetaText::ARRAY_TXT:
+				return "core.arraytxt." + std::to_string(txt.second);
+			case EMetaText::ADVOB_TXT:
+				return "core.advevent." + std::to_string(txt.second);
+			case EMetaText::JK_TXT:
+				return "core.jktext." + std::to_string(txt.second);
+			default:
+				return {};
+		}
+	};
 
 	size_t exSt = 0;
 	size_t loSt = 0;
 	size_t nums = 0;
 	size_t textID = 0;
-	dst.clear();
 
 	for(const auto & elem : message)
 	{
 		switch(elem)
 		{
 			case EMessage::APPEND_RAW_STRING:
-				dst += exactStrings.at(exSt++);
+				append(exactStrings.at(exSt++), {});
 				break;
 			case EMessage::APPEND_LOCAL_STRING:
-				dst += getLocalString(translator, localStrings.at(loSt++));
+			{
+				const auto & local = localStrings.at(loSt++);
+				append(getLocalString(translator, local), localTextID(local));
 				break;
+			}
 			case EMessage::APPEND_TEXTID_STRING:
-				dst += translator->translate(stringsTextID.at(textID++));
+			{
+				const std::string & id = stringsTextID.at(textID++);
+				append(translator->translate(id), id);
 				break;
+			}
 			case EMessage::APPEND_NUMBER:
-				dst += std::to_string(numbers.at(nums++));
+				append(std::to_string(numbers.at(nums++)), {});
 				break;
 			case EMessage::APPEND_EOL:
-				dst += '\n';
+				append("\n", {});
 				break;
 			case EMessage::REPLACE_RAW_STRING:
-				boost::replace_first(dst, "%s", exactStrings.at(exSt++));
+				replace("%s", exactStrings.at(exSt++), {});
 				break;
 			case EMessage::REPLACE_LOCAL_STRING:
-				boost::replace_first(dst, "%s", getLocalString(translator, localStrings.at(loSt++)));
+			{
+				const auto & local = localStrings.at(loSt++);
+				replace("%s", getLocalString(translator, local), {false, localTextID(local), {}});
 				break;
+			}
 			case EMessage::REPLACE_TEXTID_STRING:
-				boost::replace_first(dst, "%s", translator->translate(stringsTextID.at(textID++)));
+			{
+				const std::string & id = stringsTextID.at(textID++);
+				replace("%s", translator->translate(id), {false, id, {}});
 				break;
+			}
 			case EMessage::REPLACE_NUMBER:
-				boost::replace_first(dst, "%d", std::to_string(numbers.at(nums++)));
+				replace("%d", std::to_string(numbers.at(nums++)), {true, {}, {}});
 				break;
 			case EMessage::REPLACE_POSITIVE_NUMBER:
-				if (dst.find("%+d") != std::string::npos)
-				{
-					int64_t value = numbers.at(nums);
-					if (value > 0)
-						boost::replace_first(dst, "%+d", '+' + std::to_string(value));
-					else
-						boost::replace_first(dst, "%+d", std::to_string(value));
-
-					nums++;
-				}
+			{
+				const int64_t value = numbers.at(nums++);
+				if(dst.find("%+d") != std::string::npos)
+					replace("%+d", value > 0 ? '+' + std::to_string(value) : std::to_string(value), {true, {}, {}});
 				else
-					boost::replace_first(dst, "%d", std::to_string(numbers.at(nums++)));
+					replace("%d", std::to_string(value), {true, {}, {}});
 				break;
+			}
 			case EMessage::REPLACE_TOKEN_TEXTID:
-				boost::replace_first(dst, exactStrings.at(exSt++), translator->translate(stringsTextID.at(textID++)));
+			{
+				const std::string & token = exactStrings.at(exSt++);
+				const std::string & id = stringsTextID.at(textID++);
+				replace(token, translator->translate(id), {false, id, {}});
 				break;
+			}
 			case EMessage::REPLACE_TOKEN_NUMBER:
-				boost::replace_first(dst, exactStrings.at(exSt++), std::to_string(numbers.at(nums++)));
+			{
+				const std::string & token = exactStrings.at(exSt++);
+				replace(token, std::to_string(numbers.at(nums++)), {true, {}, {}});
 				break;
+			}
 			case EMessage::REPLACE_TOKEN_RAW_STRING:
 			{
 				// token and value share one vector, so the reads must be sequenced
 				const std::string & token = exactStrings.at(exSt++);
-				boost::replace_first(dst, token, exactStrings.at(exSt++));
+				replace(token, exactStrings.at(exSt++), {});
 				break;
 			}
 			default:

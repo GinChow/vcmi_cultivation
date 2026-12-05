@@ -20,6 +20,7 @@
 #include "BattleRenderer.h"
 #include "BattleSiegeController.h"
 #include "BattleStacksController.h"
+#include "BattleTheme.h"
 #include "BattleWindow.h"
 
 #include "../CPlayerInterface.h"
@@ -157,6 +158,22 @@ BattleFieldController::BattleFieldController(BattleInterface & owner):
 	cellHoverShade = optionalCellImage("cultivation/ui/jade/hex-hover");
 	if(!cellHoverShade)
 		cellHoverShade = cellShade;
+	// 亮边格子：界面模组在 battleWindow2.json 的 theme.images 里给 hexRange（范围格底色）、hexRangeBorder（范围格描边，
+	// 比格子四周各宽 2 像素）、hexHover（悬停格）、hexHoverBorder（悬停格外沿亮边）、hexEnemy / hexEnemyBorder（敌方可攻击格）。
+	// 只换画法；点选仍按 cellHitMask，格子尺寸仍按 cellShade
+	const auto themedCell = [](const std::string & key, std::shared_ptr<IImage> fallback) -> std::shared_ptr<IImage>
+	{
+		const auto & node = BattleTheme::config()["theme"]["images"][key];
+		if(node.isNull())
+			return fallback;
+		return ENGINE->renderHandler().loadImage(ImagePath::fromJson(node), EImageBlitMode::SIMPLE);
+	};
+	cellRangeShade = themedCell("hexRange", cellShade);
+	cellActiveBorder = themedCell("hexRangeBorder", cellActiveBorder);
+	cellHoverShade = themedCell("hexHover", cellHoverShade);
+	cellHoverBorder = themedCell("hexHoverBorder", nullptr);
+	cellEnemyShade = themedCell("hexEnemy", nullptr);
+	cellEnemyBorder = themedCell("hexEnemyBorder", nullptr);
 	cellUnitMovementHighlight = ENGINE->renderHandler().loadImage(ImagePath::builtin("UnitMovementHighlight.PNG"), EImageBlitMode::COLORKEY);
 	cellUnitMaxMovementHighlight = ENGINE->renderHandler().loadImage(ImagePath::builtin("UnitMaxMovementHighlight.PNG"), EImageBlitMode::COLORKEY);
 
@@ -356,6 +373,11 @@ bool BattleFieldController::usesGpuLayer() const
 	return ENGINE->screenHandler().isGpuRenderingEnabled();
 }
 
+Rect BattleFieldController::erasedEachFrame() const
+{
+	return usesGpuLayer() && layerHole.w > 0 ? layerHole : pos;
+}
+
 void BattleFieldController::ensureBackgroundCanvas()
 {
 	const bool useGpu = usesGpuLayer();
@@ -403,20 +425,39 @@ void BattleFieldController::rebuildBackgroundWithHexes()
 		owner.siegeController->showAbsoluteObstacles(*backgroundWithHexes);
 
 	BattleHexArray highlightedHexes;
+	BattleHexArray enemyHexes;
 	// show shaded hexes for active's stack valid movement and the hexes that it can attack
 	if(activeStack && settings["battle"]["stackRange"].Bool())
 	{
 		auto occupiableHexes = owner.getBattle()->battleGetOccupiableHexes(availableHexes, activeStack);
+		BattleHexArray attackableHexes;
+		BattleHexArray enemyUnitHexes;
 		for(si16 hex = 0; hex < GameConstants::BFIELD_SIZE; hex++)
 		{
-			//shade occupiable and attackable hexes
-			if (occupiableHexes.contains(hex) ||
-				(owner.getBattle()->battleCanAttackUnit(activeStack, owner.getBattle()->battleGetStackByPos(hex, true)) &&
+			const CStack * target = owner.getBattle()->battleGetStackByPos(hex, true);
+			if((owner.getBattle()->battleCanAttackUnit(activeStack, target) &&
 					owner.getBattle()->battleCanAttackHex(availableHexes, activeStack, hex)) ||
-				(owner.getBattle()->battleGetStackByPos(hex, true) &&
-					owner.getBattle()->battleCanShoot(activeStack, hex)))
+				(target && owner.getBattle()->battleCanShoot(activeStack, hex)))
 			{
-				showHighlightedHex(*backgroundWithHexes, cellShade, hex, false);
+				attackableHexes.insert(hex);
+				// 能打到的敌人整只标红（双格兵两格都红），不只是够得着的那一格
+				if(target && cellEnemyShade)
+					for(const auto & unitHex : target->getHexes())
+						enemyUnitHexes.insert(unitHex);
+			}
+		}
+
+		// 能打到的敌人另用红底红边（主题有 hexEnemy 时），其余可走、可打的格用范围格底色
+		for(si16 hex = 0; hex < GameConstants::BFIELD_SIZE; hex++)
+		{
+			if(enemyUnitHexes.contains(hex))
+			{
+				showHighlightedHex(*backgroundWithHexes, cellEnemyShade, hex, false);
+				enemyHexes.insert(hex);
+			}
+			else if(occupiableHexes.contains(hex) || attackableHexes.contains(hex))
+			{
+				showHighlightedHex(*backgroundWithHexes, cellRangeShade, hex, false);
 				highlightedHexes.insert(hex);
 			}
 		}
@@ -440,6 +481,10 @@ void BattleFieldController::rebuildBackgroundWithHexes()
 	if(cellActiveBorder)
 		for(const auto & hex : highlightedHexes)
 			backgroundWithHexes->draw(cellActiveBorder, hexPositionLocal(hex).topLeft() - Point(2, 2));
+	// 红边最后画：和范围格共用的那条边以红色为准
+	if(cellEnemyBorder)
+		for(const auto & hex : enemyHexes)
+			backgroundWithHexes->draw(cellEnemyBorder, hexPositionLocal(hex).topLeft() - Point(2, 2));
 }
 
 void BattleFieldController::showHighlightedHex(Canvas & canvas, std::shared_ptr<IImage> highlight, const BattleHex & hex, bool darkBorder)
@@ -752,6 +797,11 @@ void BattleFieldController::showHighlightedHexes(Canvas & canvas)
 			showHighlightedHex(canvas, shootingRangeLimitHexesHighlights[hexIndexInShootingRangeLimit], hex, false);
 		}
 	}
+
+	// 悬停格外沿的亮边比格子宽，等所有底色画完再画，免得被相邻格盖住
+	if(cellHoverBorder)
+		for(const auto & hex : hoveredMouseHexes)
+			canvas.draw(cellHoverBorder, hexPositionLocal(hex).topLeft() - Point(2, 2));
 }
 
 Rect BattleFieldController::hexPositionLocal(const BattleHex & hex) const
@@ -811,13 +861,14 @@ const CStack* BattleFieldController::getHoveredStack()
 
 BattleHex BattleFieldController::getHexAtPosition(Point hoverPos)
 {
-	if (owner.attackingHero)
+	// 没画出来的英雄形象不占地方，底下的格子照常悬停、点击
+	if (owner.attackingHero && owner.attackingHero->shown())
 	{
 		if (owner.attackingHero->pos.isInside(hoverPos))
 			return BattleHex::HERO_ATTACKER;
 	}
 
-	if (owner.defendingHero)
+	if (owner.defendingHero && owner.defendingHero->shown())
 	{
 		if (owner.defendingHero->pos.isInside(hoverPos))
 			return BattleHex::HERO_DEFENDER;

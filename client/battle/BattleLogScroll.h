@@ -18,6 +18,7 @@ class CAnimation;
 class Canvas;
 class IImage;
 class JsonNode;
+class MetaString;
 
 /// 整案模式左上角的卷轴战报（2026-12-04，Claude Code；动画与几何同 battle-hud-jade 的 scroll_log.py）。
 /// 天杆 + 天头（包角牌“战报”、收展箭头、未读朱砂小印）+ 半透明宣纸画心（战报正文、滚动条）+ 地轴。
@@ -65,6 +66,15 @@ class BattleLogScroll : public CIntObject
 	ColorRGBA thumb;
 	ColorRGBA sealText;
 
+	/// 战报分色（2026-12-05）：单位名（含英雄名）、功法名、伤害数字、治疗数字；配置里没给颜色的那类不上色
+	std::optional<ColorRGBA> unitColor;
+	std::optional<ColorRGBA> spellColor;
+	std::optional<ColorRGBA> damageColor;
+	std::optional<ColorRGBA> healColor;
+	/// 句子模板（文本键）里填的数字算伤害 / 算治疗；别的模板里的数字（死了几个、防御加几点）不上色
+	std::set<std::string> damageTemplates;
+	std::set<std::string> healTemplates;
+
 	std::shared_ptr<IImage> head;
 	std::shared_ptr<IImage> headShut;
 	std::shared_ptr<IImage> paperCore;
@@ -109,6 +119,8 @@ public:
 	void scrollBy(int lines);
 	/// 每条战报换行的宽度（BattleConsole 按它拆行）
 	int textWidth() const;
+	/// 一句战报转成字：单位名、功法名、伤害、治疗数字包上 {#色|…}（BattleConsole 拆行、卷轴画字、整份战报窗都认这个标记）
+	std::string formatLine(const MetaString & line) const;
 
 	/// GPU 合成：由战场在画战场之前调用，在战场层的底图上把画心底下换成去色暖褐（战场里那块随后被战场盖掉，再由 paintSepiaInField 画）
 	void paintSepiaUnder(Canvas & layer) const;

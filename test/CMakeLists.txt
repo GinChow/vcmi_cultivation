@@ -135,6 +135,7 @@ set(test_SRCS
 		server/battles/WalkActionTest.cpp
 		server/activities/ActivityProcessorTest.cpp
 
+		texts/MetaStringTest.cpp
 		texts/TextOperationsTest.cpp
 
 		mock/BattleFake.cpp

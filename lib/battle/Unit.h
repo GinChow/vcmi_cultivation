@@ -176,7 +176,8 @@ public:
 	void addText(MetaString & text, EMetaText type, int32_t serial) const;
 	void addNameReplacement(MetaString & text) const;
 	void addNameReplacement(MetaString & text, TQuantity count) const;
-	std::string formatGeneralMessage(const int32_t baseTextId, const ITranslator * translator) const;
+	/// 一句带这个单位名字的通用文本（按数量取单复数）；客户端按需上色后再转成字
+	MetaString generalMessage(const int32_t baseTextId) const;
 
 	int getRawSurrenderCost() const;
 

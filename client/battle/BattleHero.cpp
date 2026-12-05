@@ -14,6 +14,7 @@
 #include "BattleFieldController.h"
 #include "BattleInterface.h"
 #include "BattleRenderer.h"
+#include "BattleWindow.h"
 #include "HeroInfoWindow.h"
 
 #include "../GameEngine.h"
@@ -91,13 +92,22 @@ float BattleHero::getFrame() const
 	return currentFrame * 10.f / hero->getHeroType()->battleAnimationFrameRate;
 }
 
+bool BattleHero::shown() const
+{
+	const bool inPerson = hero->getCommander() != nullptr;
+	if(const auto cultivation = CultivationLogic::rules(*hero->cb); cultivation->enabled && (cultivation->hideBattleHeroes || inPerson))
+		return false;
+	if(!inPerson)
+		return true;
+	// 整案界面：书案左下已有修士卡，肉身在格子里；战斗窗还没建好时（构造期间）按画处理
+	const bool deskLayout = owner.windowObject && owner.windowObject->isDeskMode();
+	return !hero->getHeroType()->getJsonKey().starts_with("cultivation:") && !deskLayout;
+}
+
 void BattleHero::collectRenderableObjects(BattleRenderer & renderer)
 {
-	// Cultivation commanders represent the hero on the battlefield; keep spell animation timing alive.
-	if(hero->getCommander() && hero->getHeroType()->getJsonKey().starts_with("cultivation:"))
-		return;
-	// 修仙宗门玩法：英雄本人以肉身上场，战场两侧不画英雄（规则表 heroes.hideBattleImage；有肉身时一律不画）
-	if(const auto cultivation = CultivationLogic::rules(*hero->cb); cultivation->enabled && (cultivation->hideBattleHeroes || hero->getCommander()))
+	// 不画时动画照样走（tick），施法动画的时间线还要用
+	if(!shown())
 		return;
 
 	auto hex = defender ? BattleHex(GameConstants::BFIELD_WIDTH-1) : BattleHex(0);

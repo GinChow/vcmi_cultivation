@@ -164,6 +164,36 @@ void CMessage::dispose()
 	namedStyleCache.clear();
 }
 
+namespace
+{
+/// 逐字断行（中日韩没有空格可断）时，printable 里 offset 字节处这道字缝能不能断：
+/// 不拆开一串数字 / 拉丁字母（“1360”不会断成“13”“60”），行首不放句读等收尾标点和名字里的间隔号
+bool canBreakBetweenSymbols(const std::string & printable, size_t offset)
+{
+	if(offset == 0 || offset >= printable.size())
+		return true;
+
+	size_t previous = offset - 1;
+	while(previous > 0 && (static_cast<ui8>(printable[previous]) & 0xC0) == 0x80)
+		previous--;
+	const std::string_view before = std::string_view(printable).substr(previous, offset - previous);
+	const std::string_view after = std::string_view(printable).substr(offset, TextOperations::getUnicodeCharacterSize(printable[offset]));
+
+	static const std::array<std::string_view, 22> closing = {
+		"。", "，", "、", "；", "：", "？", "！", "）", "」", "』", "】", "》", "〉", "”", "’", "…", "·", "・",
+		".", ",", ";", ":"
+	};
+	if(std::find(closing.begin(), closing.end(), after) != closing.end())
+		return false;
+
+	const auto isAsciiWordSymbol = [](std::string_view symbol)
+	{
+		return symbol.size() == 1 && std::isalnum(static_cast<unsigned char>(symbol[0]));
+	};
+	return !(isAsciiWordSymbol(before) && isAsciiWordSymbol(after));
+}
+}
+
 /// State of line breaking after some symbols of the text were consumed
 struct BreakTextStep
 {
@@ -295,7 +325,21 @@ std::vector<std::string> CMessage::breakText(std::string text, size_t maxLineWid
 				color = last.wordBreakColor;
 			}
 			else
-				currPos -= last.symbolSize;
+			{
+				// 逐字断：从放得下的最后一个字往前找能断的字缝（见 canBreakBetweenSymbols），行里至少留一个字；找不到照原样在最后一个字后断
+				size_t breakStep = lineEnd - 1;
+				while(breakStep > 1 && steps[breakStep - 1].printableSize > 0 && !canBreakBetweenSymbols(printableString, steps[breakStep].printableSize))
+					breakStep--;
+
+				if(canBreakBetweenSymbols(printableString, steps[breakStep].printableSize))
+				{
+					currPos = steps[breakStep].textPos;
+					opened = steps[breakStep].opened;
+					color = steps[breakStep].color;
+				}
+				else
+					currPos -= last.symbolSize;
+			}
 		}
 
 		//non-blank line

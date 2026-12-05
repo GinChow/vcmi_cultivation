@@ -145,6 +145,23 @@ public:
 	/// Translator must not be null - use LIBRARY->staticTexts() if no better one is at hand
 	std::string toString(const ITranslator * translator) const;
 
+	/// 填进占位符的一段文字是什么（战报分色用）
+	struct Insertion
+	{
+		/// 填的是数字（%d、%+d、数字记号）
+		bool number = false;
+		/// 填的文字来自哪个文本键（单位名、法术名等）；原样字符串、数字为空
+		std::string textID;
+		/// 占位符所在那段模板的文本键（本地串按 core.genrltxt.N 等算）；原样字符串拼的为空。
+		/// 一句由几段模板拼成、替换又全写在后面时（Lua 战报就是这样），按占位符落在哪段里算
+		std::string templateID;
+	};
+	/// 拿到一段要填的文字和它的来历，返回实际填进去的文字（比如包上 {#色|…} 颜色标记）
+	using Decorator = std::function<std::string(const Insertion & insertion, const std::string & value)>;
+
+	/// 同 toString，但每段填进占位符的文字先交给 decorate 改写；decorate 为空时与 toString 完全一样
+	std::string toString(const ITranslator * translator, const Decorator & decorate) const;
+
 	/// Returns true if current string is empty
 	bool empty() const;
 

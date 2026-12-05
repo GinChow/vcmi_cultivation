@@ -11,6 +11,7 @@
 #include "BattleConsole.h"
 
 #include "BattleInterface.h"
+#include "BattleWindow.h"
 
 #include "../CPlayerInterface.h"
 #include "../GameEngine.h"
@@ -144,6 +145,7 @@ bool BattleConsole::addText(const std::string & text)
 {
 	logGlobal->trace("CBattleConsole message: %s", text);
 
+	fullEntries.push_back(text);
 	auto newLines = splitText(text);
 
 	logEntries.insert(logEntries.end(), newLines.begin(), newLines.end());
@@ -202,9 +204,7 @@ void BattleConsole::deactivate()
 void BattleConsole::clickPressed(const Point & cursorPosition)
 {
 	if(owner.makingTurn() && !owner.openingPlaying())
-	{
-		ENGINE->windows().createAndPushWindow<BattleConsoleWindow>(boost::algorithm::join(logEntries, "\n"));
-	}
+		owner.windowObject->showBattleLogWindow();
 }
 
 void BattleConsole::setEnteringMode(bool on)

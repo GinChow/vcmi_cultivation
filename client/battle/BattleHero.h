@@ -48,6 +48,10 @@ public:
 
 	void setPhase(EHeroAnimType newPhase); //sets phase of hero animation
 
+	/// 战场两侧画不画这个英雄形象（不画时也不接悬停、点击，施法由肉身放）。英雄本人以肉身（指挥官单位）上场时不画：
+	/// 宗门规则开着（规则表 heroes.hideBattleImage 连没肉身的也不画）、修仙英雄、整案战斗界面三种情况
+	bool shown() const;
+
 	void collectRenderableObjects(BattleRenderer & renderer);
 	void tick(uint32_t msPassed) override;
 

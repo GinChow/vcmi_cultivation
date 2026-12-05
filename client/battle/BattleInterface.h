@@ -171,7 +171,8 @@ public:
 
 	void executeSpellCast(); //called when a hero casts a spell
 
-	void appendBattleLog(const std::string & newEntry);
+	/// 往战报里加一句；整案模式下单位名、功法名、伤害、治疗数字按卷轴配色加颜色标记（BattleLogScroll::formatLine）
+	void appendBattleLog(const MetaString & line);
 
 	void redrawBattlefield(); //refresh GUI after changing stack range / grid settings
 	CPlayerInterface *getCurrentPlayerInterface() const;

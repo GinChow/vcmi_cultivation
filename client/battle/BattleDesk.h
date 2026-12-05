@@ -51,6 +51,8 @@ namespace BattleDeskDraw
 {
 	/// 左对齐、竖直居中画一行字。Canvas::drawText 不认 CENTERLEFT（GPU 下当成左上角、软件渲染下不画），按行高自己算
 	void textLeftCentered(Canvas & to, const Point & leftCenter, EFonts font, const ColorRGBA & color, const std::string & text);
+	/// 同上，但认 {#RRGGBB|…} 颜色标记（同 CTextContainer：括号里没有颜色的按 color 画），一段一段接着画
+	void richTextLeftCentered(Canvas & to, const Point & leftCenter, EFonts font, const ColorRGBA & color, const std::string & text);
 }
 
 /// 宽幅战场底图：补画出来的宽幅图（逻辑 1200×640，战场在 fieldAt）按战场在屏幕上的位置贴满整屏。

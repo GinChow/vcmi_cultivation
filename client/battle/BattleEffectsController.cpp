@@ -124,7 +124,7 @@ void BattleEffectsController::battleTriggerEffect(const BattleTriggerEffect & bt
 			MetaString hlp = MetaString::createFromTextID("core.genrltxt.33");
 			hlp.replaceName(stack->unitType()->getId(), stack->getCount());
 			displayEffect(EBattleEffect::GOOD_MORALE, AudioPath::builtin("GOODMRLE"), stack->getPosition());
-			owner.appendBattleLog(hlp.toString(&GAME->translator()));
+			owner.appendBattleLog(hlp);
 			break;
 		}
 		default:
@@ -142,10 +142,10 @@ void BattleEffectsController::startAction(const BattleAction & action)
 	switch(action.actionType)
 	{
 	case EActionType::WAIT:
-		owner.appendBattleLog(stack->formatGeneralMessage(136, &GAME->translator()));
+		owner.appendBattleLog(stack->generalMessage(136));
 		break;
 	case EActionType::BAD_MORALE:
-		owner.appendBattleLog(stack->formatGeneralMessage(-34, &GAME->translator()));
+		owner.appendBattleLog(stack->generalMessage(-34));
 		displayEffect(EBattleEffect::BAD_MORALE, AudioPath::builtin("BADMRLE"), stack->getPosition());
 		owner.stacksController->addNewAnim(new HittedAnimation(owner, stack)); // H3: unit flinches when it fails morale
 		break;

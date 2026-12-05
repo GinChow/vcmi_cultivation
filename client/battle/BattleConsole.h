@@ -40,6 +40,9 @@ private:
 	/// List of all texts added during battle, essentially - log of entire battle
 	std::vector<std::string> logEntries;
 
+	/// 整场战报原文：每次 addText 一条、不拆行（整份战报大窗口按它自己的宽度重新折行；logEntries 是按控制台或卷轴宽度拆好的）
+	std::vector<std::string> fullEntries;
+
 	/// Current scrolling position, to allow showing older entries via scroll buttons
 	int scrollPosition;
 
@@ -74,6 +77,8 @@ public:
 
 	/// 整场战报（已按宽度拆好行）
 	const std::vector<std::string> & getLogEntries() const { return logEntries; }
+	/// 整场战报原文（一条一句，没拆行）
+	const std::vector<std::string> & getFullEntries() const { return fullEntries; }
 	/// 正显示悬停说明或在输入控制台文字（整案模式下这时书案不画段名）
 	bool hasStatusText() const { return enteringText || !hoverText.empty() || !consoleText.empty(); }
 

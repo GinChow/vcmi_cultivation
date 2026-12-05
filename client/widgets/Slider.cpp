@@ -385,6 +385,9 @@ void CSlider::setAmount( int to )
 		barLength = 16;
 
 	updateSlider();
+	// 换皮滑块是固定大小的图（setSkin）：按图的长度算能走的范围，否则“界面增强”开着时按内容算出的长度比图长，滑到底停在半路
+	if(!skinKnob.empty())
+		barLength = getOrientation() == Orientation::HORIZONTAL ? slider->pos.w : slider->pos.h;
 	updateSliderPos();
 }
 
@@ -410,6 +413,7 @@ void CSlider::setSkin(const Skin & skin)
 		skinKnob = skin.knob;
 		Point oldPos = slider->pos.topLeft();
 		updateSlider();
+		barLength = getOrientation() == Orientation::HORIZONTAL ? slider->pos.w : slider->pos.h;
 		slider->moveTo(oldPos);
 		updateSliderPos();
 	}

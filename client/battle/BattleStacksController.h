@@ -54,6 +54,12 @@ class BattleStacksController
 	std::shared_ptr<IImage> amountNegative;
 	std::shared_ptr<IImage> amountPositive;
 	std::shared_ptr<IImage> amountEffNeutral;
+	/// 2026-12-05 脚下血条：battleWindow2.json 的 theme.unitBars 有内容时，代替原版数量框和肉身名牌——
+	/// 脚下一排左对齐：左端小牌（普通兵写人数，英雄肉身画英雄标记 heroEmblem），右边气血条，英雄再加一条灵力条
+	bool unitBars = false;
+	/// unitBars.onTop：true 压在所有单位之上画（总看得见，但同一列下两行那个兵的头会顶在条上）；false 按所在行画，前排的人挡住后排的条
+	bool unitBarsOnTop = true;
+	std::shared_ptr<IImage> heroEmblem;
 	std::shared_ptr<CAnimation> activeUnitMarker;
 	float activeUnitMarkerFrame = 0.f;
 	const CStack * actingStack = nullptr;
@@ -99,6 +105,7 @@ class BattleStacksController
 
 	bool stackNeedsAmountBox(const CStack * stack) const;
 	void showStackAmountBox(Canvas & canvas, const CStack * stack);
+	void showUnitBars(Canvas & canvas, const CStack * stack);
 	BattleHex getStackCurrentPosition(const CStack * stack) const;
 
 	void lockStackAmountBox(const CStack * stack);
