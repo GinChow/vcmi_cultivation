@@ -215,7 +215,10 @@ constant float buildingFog = 0.75;       // 贴地的雾落到建筑上的比例
 constant float buildingCloud = 0.65;     // 山腰云海盖到建筑上的比例
 constant float buildingSideLight = 0.3;  // 朝太阳一侧提亮、背阴一侧压暗的幅度（太阳在正东、正西时最大）
 constant float buildingFootShade = 0.3;  // 墙脚压暗：离地 0 处压这么多，往上 buildingFootHeight 个图块淡出
-constant float buildingBounce = 0.35;    // 墙脚映上地面的颜色（草地偏绿、雪地偏白）
+// 墙脚映上地面的颜色（草地偏绿、雪地偏白）。2026-12-07 用户问“建筑底部为什么发绿”后关掉（原 0.35）：12-05 地面调成饱和深绿后，
+// 地面色 ÷ 亮度夹到 0.75～1.25，墙脚每点被推绿约 9%，白墙、白台基一圈薄荷绿。实机只关这一项绿就没了，墙脚压暗（上面）保留、建筑仍落地；
+// 两项都关墙脚亮一大截又飘起来（h3_art_design/building-inkcolor-2026-12-06 README“建筑底部发绿”）
+constant float buildingBounce = 0.0;
 constant float buildingFootHeight = 0.6;
 // 明度匹配：大地图是淡墨底子，亮部到 0.5～0.7 为止、暗部到 0.15；工笔建筑白墙近 0.9、最暗处 0.25～0.4，
 // 整张图里只有它像在棚里打了光。亮部从 buildingKnee 起按 buildingHighlight 压缓，暗部（亮度 0.1 处最多）再压深，
