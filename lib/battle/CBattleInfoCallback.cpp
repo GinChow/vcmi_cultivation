@@ -350,7 +350,8 @@ std::vector<PossiblePlayerBattleAction> CBattleInfoCallback::getClientActionsFor
 			allowedActionList.push_back(PossiblePlayerBattleAction::WALK_AND_ATTACK);
 		}
 
-		if(stack->canMove() && stack->getMovementRange(0)) //probably no reason to try move war machines or bound stacks
+		// 修仙两步回合：走过一段还能改走的单位（getMovementRange 已为 0）也能点格子改走
+		if(stack->canMove() && (stack->getMovementRange(0) || stack->walkOrigin().isValid())) //probably no reason to try move war machines or bound stacks
 			allowedActionList.push_back(PossiblePlayerBattleAction::MOVE_STACK);
 
 		const auto * siegedTown = battleGetDefendedTown();
@@ -712,6 +713,33 @@ BattleHexArray CBattleInfoCallback::battleGetAvailableHexes(const ReachabilityIn
 	return ret;
 }
 
+BattleHexArray CBattleInfoCallback::battleGetRewalkHexes(const battle::Unit * unit) const
+{
+	BattleHexArray ret;
+
+	RETURN_IF_NOT_BATTLE(ret);
+	const BattleHex origin = unit->walkOrigin();
+	if(!origin.isValid() || !unit->getPosition().isValid())
+		return ret;
+
+	// 从出发格寻路；单位眼下站的格子（和出发格一样）算空，免得挡住自己
+	ReachabilityInfo::Parameters params(unit, origin);
+	BattleHexArray ownHexes = *params.knownAccessible;
+	for(const auto & hex : unit->getHexes())
+		ownHexes.insert(hex);
+	params.knownAccessible = &ownHexes;
+	if(!battleDoWeKnowAbout(unit->unitSide()))
+		params.perspective = battleGetMySide();
+
+	const auto reachability = getReachability(params);
+	const auto range = static_cast<int>(unit->walkOriginRange());
+	for(int i = 0; i < GameConstants::BFIELD_SIZE; ++i)
+		if(reachability.isReachable(i) && reachability.distances[i] <= range)
+			ret.insert(i);
+
+	return ret;
+}
+
 BattleHexArray CBattleInfoCallback::battleGetOccupiableHexes(const battle::Unit * unit, bool obtainMovementRange) const
 {
 	return battleGetOccupiableHexes(battleGetAvailableHexes(unit, obtainMovementRange), unit);
@@ -874,6 +902,8 @@ BattleHex CBattleInfoCallback::fromWhichHexAttack(const battle::Unit * attacker,
 
 BattleHex CBattleInfoCallback::toWhichHexMove(const battle::Unit * unit, const BattleHex & position) const
 {
+	if(unit && unit->walkOrigin().isValid())
+		return toWhichHexMove(battleGetRewalkHexes(unit), unit, position);
 	return toWhichHexMove(battleGetAvailableHexes(unit, false), unit, position);
 }
 

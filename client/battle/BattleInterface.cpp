@@ -198,7 +198,11 @@ void BattleInterface::stackActivated(const CStack *stack)
 
 void BattleInterface::stackMoved(const CStack *stack, const BattleHexArray & destHex, int distance, bool teleport)
 {
-	if (teleport)
+	// 修仙两步回合撤回这一段：服务器发的是瞬移回出发格（此时局面还没应用这一步，walkOrigin 仍是出发格），
+	// 直接放回去，不播法术传送那套淡出淡入
+	if (teleport && stack->walkOrigin().isValid() && destHex.back() == stack->walkOrigin())
+		stacksController->stackReturned(stack, destHex.back());
+	else if (teleport)
 		stacksController->stackTeleported(stack, destHex, distance);
 	else
 		stacksController->stackMoved(stack, destHex, distance);

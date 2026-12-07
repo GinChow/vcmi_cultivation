@@ -1354,7 +1354,13 @@ void GameStatePackVisitor::visitBattleNextRound(BattleNextRound & pack)
 
 void GameStatePackVisitor::visitBattleSetActiveStack(BattleSetActiveStack & pack)
 {
-	gs.getBattle(pack.battleID)->nextTurn(pack.stack, pack.reason);
+	auto * battle = gs.getBattle(pack.battleID);
+	battle->nextTurn(pack.stack, pack.reason);
+
+	// 修仙两步回合：走完一段后能不能改走，由服务器随包带来出发格（nextTurn 里先清掉了）
+	if(pack.reason == BattleUnitTurnReason::UNIT_WALKED)
+		if(CStack * st = battle->getStack(pack.stack))
+			st->walkStart = pack.walkStart;
 }
 
 void GameStatePackVisitor::visitBattleTriggerEffect(BattleTriggerEffect & pack)
@@ -1482,10 +1488,14 @@ void GameStatePackVisitor::visitStartAction(StartAction & pack)
 			case EActionType::HERO_SPELL: //no change in current stack state
 				break;
 			case EActionType::WALK:
+			{
 				// 修仙两步回合：走完还留在本次行动里，等主要行动结束才算行动完毕；“走过了”由随后的
 				// BattleSetActiveStack(UNIT_WALKED) 记下（见 CUnitState::afterGetsTurn）。
-				// 已经走过一段又来一次“走”（AI 原地踏步之类）按什么也不做结束本次行动，免得反复停在行动里
-				if (LIBRARY->engineSettings()->getBoolean(EGameSettings::COMBAT_SPLIT_MOVE_AND_ACTION) && !st->walkedThisTurn)
+				// 走过之后还能改走（walkOrigin 有效）时，往别的格子走仍留在行动里；
+				// 原地再“走”一次（AI 原地踏步之类）或已不能改走时按什么也不做结束本次行动，免得反复停在行动里
+				const bool splitTurn = LIBRARY->engineSettings()->getBoolean(EGameSettings::COMBAT_SPLIT_MOVE_AND_ACTION);
+				const bool rewalk = st->walkOrigin().isValid() && !pack.ba.target.empty() && pack.ba.target.front().hexValue != st->getPosition();
+				if (splitTurn && (!st->walkedThisTurn || rewalk))
 				{
 					st->waiting = false;
 					break;
@@ -1493,6 +1503,7 @@ void GameStatePackVisitor::visitStartAction(StartAction & pack)
 				st->waiting = false;
 				st->movedThisRound = true;
 				break;
+			}
 			default: //any active stack action - attack, catapult, heal, spell...
 				st->waiting = false;
 				st->movedThisRound = true;

@@ -21,6 +21,9 @@ enum class BattleUnitTurnReason : int8_t
 	UNIT_SPELLCAST,
 	/// Unit gained turn for automatic action, player can not select action for this unit
 	AUTOMATIC_ACTION,
-	/// 修仙两步回合（2026-12-06）：单位刚走完一段，留在本次行动里选主要行动（攻击 / 施法 / 防御），不能再走、不能等待
-	UNIT_WALKED
+	/// 修仙两步回合（2026-12-06）：单位刚走完一段，留在本次行动里选主要行动（攻击 / 施法 / 防御），不能等待；
+	/// 走的路上没触发任何东西时还能改走（见 CUnitState::walkOrigin）
+	UNIT_WALKED,
+	/// 修仙两步回合：走过的单位又走回了出发格（Esc 撤回或点回原位），恢复成刚轮到时的样子（又能等待），但不是新的一次行动
+	UNIT_WALK_UNDONE
 };

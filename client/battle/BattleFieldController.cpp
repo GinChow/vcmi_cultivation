@@ -174,6 +174,10 @@ BattleFieldController::BattleFieldController(BattleInterface & owner):
 	cellHoverBorder = themedCell("hexHoverBorder", nullptr);
 	cellEnemyShade = themedCell("hexEnemy", nullptr);
 	cellEnemyBorder = themedCell("hexEnemyBorder", nullptr);
+	cellAttackShade = themedCell("hexAttack", cellRangeShade);
+	cellAttackBorder = themedCell("hexAttackBorder", cellActiveBorder);
+	cellSpellShade = themedCell("hexSpell", cellRangeShade);
+	cellSpellBorder = themedCell("hexSpellBorder", cellActiveBorder);
 	cellUnitMovementHighlight = ENGINE->renderHandler().loadImage(ImagePath::builtin("UnitMovementHighlight.PNG"), EImageBlitMode::COLORKEY);
 	cellUnitMaxMovementHighlight = ENGINE->renderHandler().loadImage(ImagePath::builtin("UnitMaxMovementHighlight.PNG"), EImageBlitMode::COLORKEY);
 
@@ -414,9 +418,16 @@ void BattleFieldController::rebuildBackgroundWithHexes()
 
 	const CStack *activeStack = owner.stacksController->getActiveStack();
 	if(activeStack)
-		availableHexes = owner.getBattle()->battleGetAvailableHexes(activeStack, false);
+	{
+		// 修仙两步回合：走过一段还能改走时，可走格按出发格的原范围铺；出手只能在原地（走过以后移动力为 0，可用格只剩脚下）
+		attackFromHexes = owner.getBattle()->battleGetAvailableHexes(activeStack, false);
+		availableHexes = activeStack->walkOrigin().isValid() ? owner.getBattle()->battleGetRewalkHexes(activeStack) : attackFromHexes;
+	}
 	else
+	{
 		availableHexes.clear();
+		attackFromHexes.clear();
+	}
 
 	// prepare background graphic with hexes and shaded hexes
 	backgroundWithHexes->draw(background, Point(0,0));
@@ -425,8 +436,10 @@ void BattleFieldController::rebuildBackgroundWithHexes()
 		owner.siegeController->showAbsoluteObstacles(*backgroundWithHexes);
 
 	BattleHexArray highlightedHexes;
+	BattleHexArray attackRangeHexes;
+	BattleHexArray spellHexes;
 	BattleHexArray enemyHexes;
-	// 修仙两步回合：点了行动菜单的“攻击”，范围格画站在原地够得着的范围（近战按攻击形状、远程按射程），
+	// 修仙两步回合：点了行动菜单的“攻击”，出手范围用攻击格（赭金）画站在原地够得着的范围（近战按攻击形状、远程按射程），
 	// 红格只标原地就能打的敌人
 	if(activeStack && owner.actionsController->attackModeActive())
 	{
@@ -460,10 +473,17 @@ void BattleFieldController::rebuildBackgroundWithHexes()
 			}
 			else if(reach.contains(hex))
 			{
-				showHighlightedHex(*backgroundWithHexes, cellRangeShade, hex, false);
-				highlightedHexes.insert(hex);
+				showHighlightedHex(*backgroundWithHexes, cellAttackShade, hex, false);
+				attackRangeHexes.insert(hex);
 			}
 		}
+	}
+	// 施法选目标（修士功法、兵种法术）：不画移动范围，只铺这个法术能施放的格子（全场都能放的不铺，见 spellTargetHexes）
+	else if(owner.actionsController->spellTargetingActive())
+	{
+		spellHexes = owner.actionsController->spellTargetHexes();
+		for(const auto & hex : spellHexes)
+			showHighlightedHex(*backgroundWithHexes, cellSpellShade, hex, false);
 	}
 	// show shaded hexes for active's stack valid movement and the hexes that it can attack
 	else if(activeStack && settings["battle"]["stackRange"].Bool())
@@ -475,7 +495,7 @@ void BattleFieldController::rebuildBackgroundWithHexes()
 		{
 			const CStack * target = owner.getBattle()->battleGetStackByPos(hex, true);
 			if((owner.getBattle()->battleCanAttackUnit(activeStack, target) &&
-					owner.getBattle()->battleCanAttackHex(availableHexes, activeStack, hex)) ||
+					owner.getBattle()->battleCanAttackHex(attackFromHexes, activeStack, hex)) ||
 				(target && owner.getBattle()->battleCanShoot(activeStack, hex)))
 			{
 				attackableHexes.insert(hex);
@@ -520,6 +540,12 @@ void BattleFieldController::rebuildBackgroundWithHexes()
 	if(cellActiveBorder)
 		for(const auto & hex : highlightedHexes)
 			backgroundWithHexes->draw(cellActiveBorder, hexPositionLocal(hex).topLeft() - Point(2, 2));
+	if(cellAttackBorder)
+		for(const auto & hex : attackRangeHexes)
+			backgroundWithHexes->draw(cellAttackBorder, hexPositionLocal(hex).topLeft() - Point(2, 2));
+	if(cellSpellBorder)
+		for(const auto & hex : spellHexes)
+			backgroundWithHexes->draw(cellSpellBorder, hexPositionLocal(hex).topLeft() - Point(2, 2));
 	// 红边最后画：和范围格共用的那条边以红色为准
 	if(cellEnemyBorder)
 		for(const auto & hex : enemyHexes)
@@ -595,13 +621,23 @@ BattleHexArray BattleFieldController::getHighlightedHexesForMovementTarget()
 	if(!stack)
 		return {};
 
-	// 原地出手（菜单“攻击”或走过一段之后）没有“走到哪一格”可预览
+	// 原地出手（菜单“攻击”或走过一段之后）没有“走到哪一格”可预览；
+	// 走过一段还能改走时，悬停空格照样预览改走到哪
 	if(owner.actionsController->attackInPlaceOnly())
-		return {};
+	{
+		if(owner.actionsController->attackModeActive() || !stack->walkOrigin().isValid())
+			return {};
+		const auto rewalkHex = owner.getBattle()->toWhichHexMove(availableHexes, stack, hoveredHex);
+		if(!rewalkHex.isValid() || rewalkHex == stack->getPosition())
+			return {};
+		if(stack->doubleWide())
+			return {rewalkHex, stack->occupiedHex(rewalkHex)};
+		return {rewalkHex};
+	}
 
 	auto hoveredStack = owner.getBattle()->battleGetStackByPos(hoveredHex, false);
 
-	bool canReach = owner.getBattle()->battleCanAttackHex(availableHexes, stack, hoveredHex);
+	bool canReach = owner.getBattle()->battleCanAttackHex(attackFromHexes, stack, hoveredHex);
 	bool canAttack = canReach && (owner.getBattle()->battleCanAttackUnit(stack, hoveredStack));
 	bool adjacentSpellCaster = stack->hasBonusOfType(BonusType::ADJACENT_SPELLCASTER) && stack->canCast();
 	bool canCastAdjacentSpell = false;
@@ -959,14 +995,14 @@ BattleHex::EDir BattleFieldController::selectAttackDirection(const BattleHex & m
 	testPoint.fill(Point::makeInvalid());
 
 	for (size_t i = 0; i < 6; ++i)
-		if (owner.getBattle()->battleCanAttackHex(availableHexes, attacker, myNumber, BattleHex::EDir(i)))
+		if (owner.getBattle()->battleCanAttackHex(attackFromHexes, attacker, myNumber, BattleHex::EDir(i)))
 			testPoint[i] = hexPositionAbsolute(neighbours[i]).center();
 
 	// For bottom/top directions select central point, but move it a bit away from true center to reduce zones allocated to them
-	if (owner.getBattle()->battleCanAttackHex(availableHexes, attacker, myNumber, BattleHex::EDir(6)))
+	if (owner.getBattle()->battleCanAttackHex(attackFromHexes, attacker, myNumber, BattleHex::EDir(6)))
 		testPoint[6] = (hexPositionAbsolute(neighbours[0]).center() + hexPositionAbsolute(neighbours[1]).center()) / 2 + Point(0, -5);
 
-	if (owner.getBattle()->battleCanAttackHex(availableHexes, attacker, myNumber, BattleHex::EDir(7)))
+	if (owner.getBattle()->battleCanAttackHex(attackFromHexes, attacker, myNumber, BattleHex::EDir(7)))
 		testPoint[7] = (hexPositionAbsolute(neighbours[3]).center() + hexPositionAbsolute(neighbours[4]).center()) / 2 + Point(0,  5);
 
 	// Compute distance between tested position & cursor position and pick nearest

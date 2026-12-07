@@ -156,6 +156,7 @@ bool BattleActionProcessor::doWalkAction(const CBattleInfoCallback & battle, con
 {
 	const CStack * stack = battle.battleGetStackByID(ba.stackNumber);
 	battle::Target target = ba.getTarget(&battle);
+	lastWalk.reset();
 
 	if (!canStackAct(battle, stack))
 		return false;
@@ -166,20 +167,104 @@ bool BattleActionProcessor::doWalkAction(const CBattleInfoCallback & battle, con
 		return false;
 	}
 
-	// 修仙两步回合：一次行动只能走一段
-	if(stack->walkedThisTurn && target.at(0).hexValue != stack->getPosition())
+	const bool splitTurn = LIBRARY->engineSettings()->getBoolean(EGameSettings::COMBAT_SPLIT_MOVE_AND_ACTION);
+	const BattleHex start = stack->getPosition();
+	BattleHex dest = target.at(0).hexValue;
+
+	// 修仙两步回合：走过一段之后、出手之前，可以在这次行动的原范围（从出发格按全额移动力算）里改走；
+	// 那一段碰过障碍之类撤不回的东西时不能再改
+	bool rewalk = false;
+	if(stack->walkedThisTurn && dest != start)
 	{
-		gameHandler->complain("Unit has already moved this turn!");
-		return false;
+		if(!stack->walkOrigin().isValid())
+		{
+			gameHandler->complain("Unit has already moved this turn!");
+			return false;
+		}
+		dest = battle.toWhichHexMove(stack, dest);
+		if(!dest.isValid())
+		{
+			gameHandler->complain("Destination is outside of this turn's movement range!");
+			return false;
+		}
+		rewalk = true;
 	}
 
-	auto movementResult = moveStack(battle, ba.stackNumber, target.at(0).hexValue); //move
+	const BattleHex origin = rewalk ? stack->walkOrigin() : start;
+
+	// 回到出发格＝撤回这一段（Esc 或点回出发格）：瞬移回去，不再走一遍路，也不碰路上的东西。
+	// 能撤回说明那一段没触发过任何效果，回去就和没走过一样（BattleFlowProcessor 按 UNIT_WALK_UNDONE 接着轮到它）
+	if(rewalk && dest == origin)
+	{
+		BattleStackMoved sm;
+		sm.battleID = battle.getBattle()->getBattleID();
+		sm.stack = stack->unitId();
+		sm.tilesToMove.insert(origin);
+		sm.distance = 0;
+		sm.teleporting = true;
+		gameHandler->sendAndApply(sm);
+		lastWalk = WalkOutcome{stack->unitId(), origin, true};
+		return true;
+	}
+
+	bool clean = splitTurn && (rewalk || !stack->walkedThisTurn) && walkLeavesNoTrace(battle, stack, dest);
+	const int64_t healthBefore = stack->getAvailableHealth();
+	const EGateState gateBefore = battle.battleGetGateState();
+
+	auto movementResult = moveStack(battle, ba.stackNumber, dest, rewalk); //move
 	if (movementResult.invalidRequest)
 	{
 		gameHandler->complain("Stack failed movement!");
 		return false;
 	}
+
+	// 走完再核一遍：被障碍拦下、掉了血、城门开合过，这一段都作数
+	const CStack * walker = battle.battleGetStackByID(ba.stackNumber);
+	clean = clean && walker && walker->alive() && !movementResult.obstacleHit
+		&& walker->getAvailableHealth() == healthBefore && battle.battleGetGateState() == gateBefore;
+	if(splitTurn && walker)
+		lastWalk = WalkOutcome{walker->unitId(), clean ? origin : BattleHex(), walker->getPosition() != start};
 	return true;
+}
+
+bool BattleActionProcessor::walkLeavesNoTrace(const CBattleInfoCallback & battle, const CStack * stack, const BattleHex & dest)
+{
+	// 模组配的“移动前 / 移动后”反应，效果撤不回
+	std::vector<PendingTrigger> pending;
+	collectEventTriggers(battle, pending, CombatEventType::BEFORE_MOVE, stack, nullptr);
+	collectEventTriggers(battle, pending, CombatEventType::AFTER_MOVE, stack, nullptr);
+	if(!pending.empty())
+		return false;
+
+	if(dest == stack->getPosition())
+		return true;
+
+	// 路上和终点有障碍（走上去会触发）就作数；起点上的不算。飞行单位只落在终点
+	BattleHexArray passed;
+	if(!stack->hasBonusOfType(BonusType::FLYING))
+		passed = battle.getPath(stack->getPosition(), dest, stack).first;
+	passed.insert(dest);
+
+	const BattleHexArray & startHexes = stack->getHexes();
+	for(const auto & hex : passed)
+	{
+		for(const auto & occupied : battle::Unit::getHexes(hex, stack->doubleWide(), stack->unitSide()))
+		{
+			if(!occupied.isValid() || startHexes.contains(occupied))
+				continue;
+			if(!battle.battleGetAllObstaclesOnPos(occupied, false).empty())
+				return false;
+		}
+	}
+	return true;
+}
+
+std::optional<BattleActionProcessor::WalkOutcome> BattleActionProcessor::takeWalkOutcome(uint32_t unitId)
+{
+	auto result = std::exchange(lastWalk, std::nullopt);
+	if(result && result->unit != unitId)
+		return std::nullopt;
+	return result;
 }
 
 bool BattleActionProcessor::doDefendAction(const CBattleInfoCallback & battle, const BattleAction & ba)
@@ -813,7 +898,7 @@ bool BattleActionProcessor::makeBattleActionImpl(const CBattleInfoCallback & bat
 	return result;
 }
 
-BattleActionProcessor::MovementResult BattleActionProcessor::moveStack(const CBattleInfoCallback & battle, int stack, BattleHex dest)
+BattleActionProcessor::MovementResult BattleActionProcessor::moveStack(const CBattleInfoCallback & battle, int stack, BattleHex dest, bool rewalk)
 {
 	const CStack *currentUnit = battle.battleGetStackByID(stack);
 
@@ -891,6 +976,10 @@ BattleActionProcessor::MovementResult BattleActionProcessor::moveStack(const CBa
 	int unitMovementRange = currentUnit->getMovementRange(0);
 
 	if (battle.battleGetTacticDist() > 0 && unitMovementRange > 0)
+		unitMovementRange = GameConstants::BFIELD_SIZE;
+
+	// 两步回合里改走：目的地已在出发格的原范围里核过，从眼下的位置走过去可以超过移动力（最多绕回出发格再走）
+	if (rewalk)
 		unitMovementRange = GameConstants::BFIELD_SIZE;
 
 	if (pathDistance > unitMovementRange)

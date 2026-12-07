@@ -374,12 +374,6 @@ Point BattleDesk::systemKeysPosition() const
 	return Point(pos.right() - rightWidth + right["keysX"].Integer(), pos.y + right["rowsY"].Vector().at(1).Integer());
 }
 
-Point BattleDesk::longKeyPosition(int row) const
-{
-	const auto & right = config["right"];
-	return Point(pos.right() - rightWidth + right["long"].Vector().at(0).Integer(), pos.y + right["rowsY"].Vector().at(row).Integer());
-}
-
 Rect BattleDesk::statusArea() const
 {
 	const auto & center = config["center"];

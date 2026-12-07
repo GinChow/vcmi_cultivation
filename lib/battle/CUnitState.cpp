@@ -331,6 +331,7 @@ CUnitState::CUnitState():
 	waiting(false),
 	waitedThisTurn(false),
 	walkedThisTurn(false),
+	walkStart(),
 	casts(this),
 	counterAttacks(this),
 	health(this),
@@ -361,6 +362,7 @@ CUnitState & CUnitState::operator=(const CUnitState & other)
 	waiting = other.waiting;
 	waitedThisTurn = other.waitedThisTurn;
 	walkedThisTurn = other.walkedThisTurn;
+	walkStart = other.walkStart;
 	casts = other.casts;
 	counterAttacks = other.counterAttacks;
 	shots = other.shots;
@@ -831,6 +833,10 @@ void CUnitState::serializeJson(JsonSerializeFormat & handler)
 	si16 posValue = position.toInt();
 	handler.serializeInt("position", posValue);
 	position = posValue;
+
+	si16 walkStartValue = walkStart.toInt();
+	handler.serializeInt("walkStart", walkStartValue, BattleHex::INVALID);
+	walkStart = walkStartValue;
 }
 
 void CUnitState::localInit(const IUnitEnvironment * env_)
@@ -857,6 +863,7 @@ void CUnitState::reset()
 	waiting = false;
 	waitedThisTurn = false;
 	walkedThisTurn = false;
+	walkStart = BattleHex();
 
 	casts.reset();
 	counterAttacks.reset();
@@ -933,6 +940,7 @@ void CUnitState::afterNewRound()
 	waiting = false;
 	waitedThisTurn = false;
 	walkedThisTurn = false;
+	walkStart = BattleHex();
 	movedThisRound = false;
 	hadMorale = false;
 	castSpellThisTurn = false;
@@ -953,11 +961,27 @@ void CUnitState::afterGetsTurn(BattleUnitTurnReason reason)
 		movedThisRound = false;
 		walkedThisTurn = false;
 	}
-	// 修仙两步回合：正常轮到时从头开始；走完一段被留在行动里时记下“走过了”（之后不能再走、不能待机）
-	if(reason == BattleUnitTurnReason::TURN_QUEUE)
+	// 修仙两步回合：正常轮到时从头开始；走完一段被留在行动里时记下“走过了”（之后不能待机，只能改走或出手）；
+	// 改走回到出发格时恢复成没走过。能不能改走（出发格）由随后应用 BattleSetActiveStack 的地方另记
+	if(reason == BattleUnitTurnReason::TURN_QUEUE || reason == BattleUnitTurnReason::UNIT_WALK_UNDONE)
 		walkedThisTurn = false;
 	if(reason == BattleUnitTurnReason::UNIT_WALKED)
 		walkedThisTurn = true;
+	walkStart = BattleHex();
+}
+
+BattleHex CUnitState::walkOrigin() const
+{
+	if(walkedThisTurn && !movedThisRound && !defending)
+		return walkStart;
+	return BattleHex();
+}
+
+ui32 CUnitState::walkOriginRange() const
+{
+	if(!walkOrigin().isValid() || immobilizedPerTurn.getValue(0) != 0)
+		return 0;
+	return std::max(0, stackSpeedPerTurn.getValue(0));
 }
 
 void CUnitState::makeGhost()

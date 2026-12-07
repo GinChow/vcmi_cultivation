@@ -45,6 +45,8 @@ public:
 	std::vector<CatapultAttack> catapultAttacks;
 	std::vector<BattleResult> battleResults;
 	std::vector<StacksInjured> injuries;
+	/// 单位移动（含瞬移），按发生顺序
+	std::vector<BattleStackMoved> moves;
 
 	void setState(EServerState value) override { state = value; }
 	EServerState getState() const override { return state; }

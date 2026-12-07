@@ -146,6 +146,12 @@ public:
 	virtual bool willMove(int turn = 0) const = 0; //if stack has remaining move this turn
 	virtual bool waited(int turn = 0) const = 0;
 
+	/// 修仙两步回合（2026-12-06）：走过一段、还没出手、走的路上没触发任何东西（障碍、城门、移动事件）的单位还能改走——
+	/// 改到出发格按全额移动力够得着的任一格，或走回出发格。返回这次行动的出发格；不能改走时返回无效格
+	virtual BattleHex walkOrigin() const { return BattleHex(); }
+	/// 改走时从出发格算的移动力（走过以后 getMovementRange(0) 为 0）
+	virtual ui32 walkOriginRange() const { return 0; }
+
 	virtual std::shared_ptr<Unit> acquire() const = 0;
 	virtual std::shared_ptr<CUnitState> acquireState() const = 0;
 

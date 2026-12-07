@@ -134,7 +134,7 @@ BattleWindow::BattleWindow(BattleInterface & Owner)
 	addShortcut(EShortcut::BATTLE_TOGGLE_QUEUE, [this](){ this->toggleQueueVisibility();});
 	addShortcut(EShortcut::BATTLE_TOGGLE_HEROES_STATS, [this](){ this->toggleStickyHeroWindowsVisibility();});
 	addShortcut(EShortcut::BATTLE_USE_CREATURE_SPELL, [this](){ this->owner.actionsController->enterCreatureCastingMode(); });
-	addShortcut(EShortcut::GLOBAL_CANCEL, [this](){ this->owner.actionsController->endCastingSpell(); });
+	addShortcut(EShortcut::GLOBAL_CANCEL, std::bind(&BattleWindow::bCancelf, this));
 	addShortcut(EShortcut::ADVENTURE_QUICK_LOAD, [this](){
 		//allow quick load only on player turn while no animations are ongoing
 		if (!this->owner.hasAnimations() && this->owner.stacksController->getActiveStack())
@@ -290,6 +290,8 @@ void BattleWindow::createActionMenu()
 	callbacks.cast = [this]() { castFromMenu(); };
 	callbacks.defend = [this]() { bDefencef(); };
 	callbacks.wait = [this]() { bWaitf(); };
+	callbacks.tacticNext = [this]() { bTacticNextStack(); };
+	callbacks.tacticEnd = [this]() { bTacticPhaseEnd(); };
 	callbacks.canCast = [this]() { return canCastFromMenu(); };
 	actionMenu = std::make_shared<BattleActionMenu>(owner, std::as_const(deskConfig)["actionMenu"], callbacks);
 
@@ -354,7 +356,8 @@ void BattleWindow::createDeskButtons()
 		removeWidget(name);
 	deskButtonNames.clear();
 
-	// 右段下排：设置、议和、遁走、托管；右侧两枚长键：防御 / 待机（布阵时换成下一队 / 结束布阵）；中段左端功法谱
+	// 右段下排：设置、议和、遁走、托管；中段左端功法谱。
+	// 防御 / 待机、布阵的下一队 / 结束布阵都在单位旁的行动菜单里（BattleActionMenu），书案上不再放长键；快捷键照旧
 	const auto & keys = deskConfig["right"]["keys"];
 	const int pitch = deskConfig["right"]["keyPitch"].Integer();
 	const Point system = desk->systemKeysPosition();
@@ -362,21 +365,7 @@ void BattleWindow::createDeskButtons()
 	addDeskButton("deskSurrender", system + Point(pitch, 0), keys["keySurrender"], "core.help.379", EShortcut::BATTLE_SURRENDER);
 	addDeskButton("deskFlee", system + Point(2 * pitch, 0), keys["keyRetreat"], "core.help.380", EShortcut::BATTLE_RETREAT);
 	addDeskButton("deskAutofight", system + Point(3 * pitch, 0), keys["keyAuto"], "core.help.382", EShortcut::BATTLE_AUTOCOMBAT);
-	addDeskButton("deskDefence", desk->longKeyPosition(0), keys["longDefend"], "core.help.387", EShortcut::BATTLE_DEFEND);
-	addDeskButton("deskWait", desk->longKeyPosition(1), keys["longWait"], "core.help.386", EShortcut::BATTLE_WAIT);
-	addDeskButton("deskTacticNext", desk->longKeyPosition(0), keys["longTacticNext"], "core.help.388", EShortcut::BATTLE_TACTICS_NEXT);
-	addDeskButton("deskTacticEnd", desk->longKeyPosition(1), keys["longTacticEnd"], "core.help.389", EShortcut::BATTLE_TACTICS_END);
 	addDeskButton("deskCast", desk->bookPosition(), deskConfig["center"]["bookImage"], "core.help.385", EShortcut::BATTLE_CAST_SPELL);
-
-	setDeskTacticsMode(owner.isInTacticsMode());
-}
-
-void BattleWindow::setDeskTacticsMode(bool tactics)
-{
-	widget<CIntObject>("deskDefence")->setEnabled(!tactics);
-	widget<CIntObject>("deskWait")->setEnabled(!tactics);
-	widget<CIntObject>("deskTacticNext")->setEnabled(tactics);
-	widget<CIntObject>("deskTacticEnd")->setEnabled(tactics);
 }
 
 void BattleWindow::createQueue()
@@ -863,11 +852,9 @@ void BattleWindow::clickPressed(const Point & cursorPosition)
 
 void BattleWindow::tacticPhaseStarted()
 {
+	// 整案模式：布阵键在单位旁的行动菜单里，随布阵阶段自己换
 	if(deskMode)
-	{
-		setDeskTacticsMode(true);
 		return;
-	}
 
 	auto menuBattle = widget<CIntObject>("menuBattle");
 	auto console = widget<CIntObject>("console");
@@ -888,10 +875,7 @@ void BattleWindow::tacticPhaseStarted()
 void BattleWindow::tacticPhaseEnded()
 {
 	if(deskMode)
-	{
-		setDeskTacticsMode(false);
 		return;
-	}
 
 	auto menuBattle = widget<CIntObject>("menuBattle");
 	auto console = widget<CIntObject>("console");
@@ -1176,6 +1160,40 @@ void BattleWindow::bWaitf()
 	// 修仙两步回合：走过一段之后不能等待（服务器同样不收）
 	if (stack != nullptr && !stack->walkedThisTurn)
 		owner.giveCommand(EActionType::WAIT);
+}
+
+void BattleWindow::bCancelf()
+{
+	// Esc 一层层退：防御确认 → 回到行动菜单；原地出手选目标 → 回到行动菜单（背景换回移动范围）；施法选目标 → 取消；
+	// 都没有时，走过一段还能撤回的单位瞬移回出发格
+	const auto & actions = owner.actionsController;
+	if(actionMenu && actionMenu->cancelConfirm())
+		return;
+	if(actions->attackModeActive())
+	{
+		actions->leaveAttackMode();
+		return;
+	}
+	if(!actions->heroSpellcastingModeActive() && !actions->creatureSpellcastingModeActive() && undoWalk())
+		return;
+	actions->endCastingSpell();
+}
+
+bool BattleWindow::undoWalk()
+{
+	if(owner.isInTacticsMode())
+		return false;
+
+	const CStack * stack = owner.stacksController->getActiveStack();
+	if(!stack)
+		return false;
+
+	const BattleHex origin = stack->walkOrigin();
+	if(!origin.isValid() || origin == stack->getPosition())
+		return false;
+
+	owner.giveCommand(EActionType::WALK, origin);
+	return true;
 }
 
 void BattleWindow::bDefencef()

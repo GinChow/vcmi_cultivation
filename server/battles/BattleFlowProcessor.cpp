@@ -10,6 +10,7 @@
 #include "StdInc.h"
 #include "BattleFlowProcessor.h"
 
+#include "BattleActionProcessor.h"
 #include "BattleProcessor.h"
 
 #include "../CGameHandler.h"
@@ -681,13 +682,24 @@ void BattleFlowProcessor::onActionMade(const CBattleInfoCallback & battle, const
 
 	const bool splitTurn = LIBRARY->engineSettings()->getBoolean(EGameSettings::COMBAT_SPLIT_MOVE_AND_ACTION);
 
-	// 修仙两步回合：走完一段的单位留在本次行动里，接着选攻击 / 施法 / 防御
-	// （第二次“走”在 StartAction 里已经记成行动完毕，movedThisRound 为真，直接轮到下一个）
+	// 修仙两步回合：走完一段的单位留在本次行动里，接着选攻击 / 施法 / 防御，或在原范围里改走
+	// （原地再“走”、已不能改走时再“走”，在 StartAction 里已经记成行动完毕，movedThisRound 为真，直接轮到下一个）
 	if(splitTurn && ba.actionType == EActionType::WALK && actedStack && actedStack == activeStack)
 	{
 		if(actedStack->alive() && actedStack->canMove() && !actedStack->movedThisRound)
 		{
-			setActiveStack(battle, actedStack, BattleUnitTurnReason::UNIT_WALKED);
+			// 这一段走得干净才能接着改走；动作被驳回时没有结果，保留原来的出发格
+			const auto walk = owner->actionsProcessor->takeWalkOutcome(actedStack->unitId());
+			const BattleHex origin = walk ? walk->origin : actedStack->walkOrigin();
+
+			// 改走回到了出发格（Esc 撤回或点回原位）：恢复成刚轮到时的样子，又能等待
+			if(walk && walk->moved && origin.isValid() && actedStack->getPosition() == origin)
+			{
+				setActiveStack(battle, actedStack, BattleUnitTurnReason::UNIT_WALK_UNDONE);
+				return;
+			}
+
+			setActiveStack(battle, actedStack, BattleUnitTurnReason::UNIT_WALKED, origin);
 			return;
 		}
 
@@ -934,7 +946,7 @@ void BattleFlowProcessor::stackTurnTrigger(const CBattleInfoCallback & battle, c
 	}
 }
 
-void BattleFlowProcessor::setActiveStack(const CBattleInfoCallback & battle, const battle::Unit * stack, BattleUnitTurnReason reason)
+void BattleFlowProcessor::setActiveStack(const CBattleInfoCallback & battle, const battle::Unit * stack, BattleUnitTurnReason reason, const BattleHex & walkStart)
 {
 	assert(stack);
 
@@ -942,6 +954,7 @@ void BattleFlowProcessor::setActiveStack(const CBattleInfoCallback & battle, con
 	sas.battleID = battle.getBattle()->getBattleID();
 	sas.stack = stack->unitId();
 	sas.reason = reason;
+	sas.walkStart = walkStart;
 	gameHandler->sendAndApply(sas);
 }
 

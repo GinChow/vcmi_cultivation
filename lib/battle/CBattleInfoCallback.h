@@ -91,6 +91,9 @@ public:
 	///returns reachable hexes (valid movement destinations), DOES contain stack current position (lite version)
 	BattleHexArray battleGetAvailableHexes(const battle::Unit * unit, bool obtainMovementRange) const;
 	BattleHexArray battleGetAvailableHexes(const ReachabilityInfo & cache, const battle::Unit * unit, bool obtainMovementRange) const;
+	/// 修仙两步回合（2026-12-06）：走过一段、还能改走的单位这次行动能去的格子——从出发格按全额移动力算
+	/// （单位眼下站的格子算空），含出发格和眼下站的格子；不能改走时为空
+	BattleHexArray battleGetRewalkHexes(const battle::Unit * unit) const;
 
 	//returns hexes the unit can occupy, obtainMovementRange ignores tactics mode (for double-wide units includes both head and tail)
 	BattleHexArray battleGetOccupiableHexes(const battle::Unit * unit, bool obtainMovementRange) const;
@@ -99,6 +102,7 @@ public:
 	BattleHex fromWhichHexAttack(const battle::Unit * attacker, const BattleHex & target, const BattleHex::EDir & direction, bool allowLongWeapon = true) const;
 
 	//returns to which hex the (head of) unit would move to occupy position (possibly by tail)
+	/// 点 position 时单位走到哪一格（双格单位可能换成头所在的格子）；走不到时为无效格。走过一段还能改走的单位按改走范围算
 	BattleHex toWhichHexMove(const battle::Unit * unit, const BattleHex & position) const;
 	BattleHex toWhichHexMove(const BattleHexArray & availableHexes, const battle::Unit * unit, const BattleHex & position) const;
 

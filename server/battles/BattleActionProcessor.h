@@ -40,6 +40,18 @@ class Spell;
 /// Processes incoming battle action requests and applies requested action(s)
 class BattleActionProcessor : boost::noncopyable
 {
+public:
+	/// 修仙两步回合（2026-12-06）：一次“走”的结果。走完单位留在行动里时，由 BattleFlowProcessor 取走，决定它还能不能改走
+	struct WalkOutcome
+	{
+		uint32_t unit = 0;
+		/// 这次行动的出发格。这一段走得“干净”（没碰障碍、城门、移动事件，没掉血）时有效；否则无效，这一段作数、不能再改
+		BattleHex origin;
+		/// 这一段真的挪了位置（原地“走”不算）
+		bool moved = false;
+	};
+
+private:
 	struct MovementResult
 	{
 		/// Number of traversed hexes; undefined for flying units
@@ -115,7 +127,13 @@ class BattleActionProcessor : boost::noncopyable
 		bool counter = false;
 	};
 
-	MovementResult moveStack(const CBattleInfoCallback & battle, int stack, BattleHex dest);
+	/// rewalk：两步回合里改走——目的地已按出发格的原范围核过，眼下位置到目的地可以超过移动力
+	MovementResult moveStack(const CBattleInfoCallback & battle, int stack, BattleHex dest, bool rewalk = false);
+
+	/// 最近一次“走”的结果（见 takeWalkOutcome）
+	std::optional<WalkOutcome> lastWalk;
+	/// 单位从眼下的位置走到 dest，路上会不会碰到撤不回的东西：模组配的移动事件、障碍（火墙、地雷、流沙、护城河……）
+	bool walkLeavesNoTrace(const CBattleInfoCallback & battle, const CStack * stack, const BattleHex & dest);
 	void makeAttack(const CBattleInfoCallback & battle, const CStack * attacker, const CStack * defender, const AttackDescriptor & attack);
 
 	/// Runs one melee attack to completion: first strike, every attacker hit, the retaliation,
@@ -179,6 +197,9 @@ public:
 
 	/// Discards queued deaths when a battle ends
 	void forgetPendingDeaths(const BattleID & battleID);
+
+	/// 修仙两步回合：取走 unitId 最近一次“走”的结果；没有（动作被驳回之类）或不是它的返回空
+	std::optional<WalkOutcome> takeWalkOutcome(uint32_t unitId);
 
 	bool makeAutomaticBattleAction(const CBattleInfoCallback & battle, const BattleAction & ba);
 	bool makePlayerBattleAction(const CBattleInfoCallback & battle, PlayerColor player, const BattleAction & ba);

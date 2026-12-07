@@ -218,6 +218,8 @@ BattleActionsController::BattleActionsController(BattleInterface & owner):
 void BattleActionsController::endCastingSpell()
 {
 	// Esc 也走这里：原地出手选目标时回到行动菜单（下面会按当前单位恢复全部动作）
+	if(attackInPlace)
+		ENGINE->statusbar()->clear();
 	attackInPlace = false;
 
 	if(heroSpellToCast)
@@ -240,6 +242,8 @@ void BattleActionsController::endCastingSpell()
 	}
 
 	selectedStack = nullptr;
+	// 攻击范围、施法目标格都铺在背景上，退出时换回移动范围
+	owner.fieldController->redrawBackgroundWithHexes();
 	ENGINE->fakeMouseMove();
 }
 
@@ -315,6 +319,7 @@ void BattleActionsController::enterCreatureCastingMode()
 	};
 
 	vstd::erase_if(possibleActions, actionFilterPredicate);
+	owner.fieldController->redrawBackgroundWithHexes(); // 背景换成施法目标格
 	ENGINE->fakeMouseMove();
 }
 
@@ -441,6 +446,7 @@ void BattleActionsController::castThisSpell(SpellID spellID)
 	{
 		possibleActions.clear();
 		possibleActions.push_back (spellSelMode); //only this one action can be performed at the moment
+		owner.fieldController->redrawBackgroundWithHexes(); // 背景换成施法目标格
 		ENGINE->fakeMouseMove();//update cursor
 	}
 
@@ -1030,6 +1036,7 @@ void BattleActionsController::actionRealize(PossiblePlayerBattleAction action, c
 				else
 					monsterSpellTargets.push_back(targetHex);
 				selectedStack = targetStack;
+				owner.fieldController->redrawBackgroundWithHexes(); // 第二步的可选格不同
 				return;
 			}
 			[[fallthrough]];
@@ -1047,6 +1054,7 @@ void BattleActionsController::actionRealize(PossiblePlayerBattleAction action, c
 				else
 					monsterSpellTargets.push_back(targetHex);
 				selectedStack = targetStack;
+				owner.fieldController->redrawBackgroundWithHexes(); // 第二步的可选格不同
 				return;
 			}
 			[[fallthrough]];
@@ -1479,6 +1487,42 @@ BattleHexArray BattleActionsController::attackShapePreview(const BattleHex & hov
 	for (const auto & hex : covered)
 		if (hex.isAvailable() && !own.contains(hex))
 			result.insert(hex);
+	return result;
+}
+
+bool BattleActionsController::spellTargetingActive() const
+{
+	if(heroSpellToCast)
+		return true;
+	return creatureSpellcastingModeActive()
+		&& std::any_of(possibleActions.begin(), possibleActions.end(), [](const PossiblePlayerBattleAction & action) { return action.spellcast(); });
+}
+
+BattleHexArray BattleActionsController::spellTargetHexes()
+{
+	BattleHexArray result;
+	if(!spellTargetingActive())
+		return result;
+
+	size_t available = 0;
+	for(si16 hex = 0; hex < GameConstants::BFIELD_SIZE; hex++)
+	{
+		const BattleHex target(hex);
+		if(!target.isAvailable())
+			continue;
+		++available;
+		for(const auto & action : possibleActions)
+		{
+			if(action.spellcast() && actionIsLegal(action, target))
+			{
+				result.insert(target);
+				break;
+			}
+		}
+	}
+	// 落点类法术全场都能放：满场铺底和不铺一样，只看悬停时的范围预览
+	if(result.size() == available)
+		result.clear();
 	return result;
 }
 

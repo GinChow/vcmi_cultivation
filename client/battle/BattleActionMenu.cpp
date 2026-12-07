@@ -53,6 +53,8 @@ BattleActionMenu::BattleActionMenu(BattleInterface & owner, const JsonNode & con
 {
 	if(config["key"].isVector() && config["key"].Vector().size() >= 2)
 		keySize = Point(config["key"][0].Integer(), config["key"][1].Integer());
+	if(config["wideKey"].isVector() && config["wideKey"].Vector().size() >= 2)
+		wideKeySize = Point(config["wideKey"][0].Integer(), config["wideKey"][1].Integer());
 	if(!config["gap"].isNull())
 		gap = config["gap"].Integer();
 	if(!config["offset"].isNull())
@@ -60,10 +62,12 @@ BattleActionMenu::BattleActionMenu(BattleInterface & owner, const JsonNode & con
 	if(!config["lift"].isNull())
 		lift = config["lift"].Integer();
 
-	const auto makeEntry = [&](EEntry id, const std::string & name, std::function<void()> action)
+	const auto makeEntry = [&](EEntry id, const std::string & name, std::function<void()> action, EGroup group = EGroup::ACTIONS, bool caption = false)
 	{
 		Entry entry;
 		entry.id = id;
+		entry.group = group;
+		entry.caption = caption;
 		entry.label = translated("vcmi.battle.menu." + name);
 		entry.help = translated("vcmi.battle.menu." + name + ".help");
 		entry.action = std::move(action);
@@ -75,8 +79,18 @@ BattleActionMenu::BattleActionMenu(BattleInterface & owner, const JsonNode & con
 
 	makeEntry(EEntry::ATTACK, "attack", this->callbacks.attack);
 	makeEntry(EEntry::CAST, "cast", this->callbacks.cast);
-	makeEntry(EEntry::DEFEND, "defend", this->callbacks.defend);
+	makeEntry(EEntry::DEFEND, "defend", [this]() { defendPressed(); });
 	makeEntry(EEntry::WAIT, "wait", this->callbacks.wait);
+	makeEntry(EEntry::TACTIC_NEXT, "tacticNext", this->callbacks.tacticNext, EGroup::TACTICS);
+	makeEntry(EEntry::TACTIC_END, "tacticEnd", this->callbacks.tacticEnd, EGroup::TACTICS);
+	makeEntry(EEntry::CONFIRM_NOTE, "confirmNote", nullptr, EGroup::CONFIRM_DEFEND, true);
+	makeEntry(EEntry::CONFIRM_DEFEND, "confirmDefend", [this]()
+	{
+		confirmingUnit.reset();
+		if(this->callbacks.defend)
+			this->callbacks.defend();
+	}, EGroup::CONFIRM_DEFEND);
+	makeEntry(EEntry::CONFIRM_BACK, "confirmBack", [this]() { confirmingUnit.reset(); }, EGroup::CONFIRM_DEFEND);
 
 	pos = Rect();
 	addUsedEvents(LCLICK | HOVER | MOVE | TIME);
@@ -86,11 +100,49 @@ bool BattleActionMenu::shouldShow(const CStack * stack) const
 {
 	if(!stack || !LIBRARY->engineSettings()->getBoolean(EGameSettings::COMBAT_SPLIT_MOVE_AND_ACTION))
 		return false;
-	if(owner.isInTacticsMode() || owner.openingPlaying() || owner.curInt->isAutoFightOn)
+	if(owner.openingPlaying() || owner.curInt->isAutoFightOn)
 		return false;
+	if(owner.isInTacticsMode())
+		return true;
 
 	const auto & actions = owner.actionsController;
 	return !actions->heroSpellcastingModeActive() && !actions->creatureSpellcastingModeActive() && !actions->attackModeActive();
+}
+
+bool BattleActionMenu::couldStillMove(const CStack * stack)
+{
+	return stack && !stack->walkedThisTurn && stack->canMove() && stack->getMovementRange(0) > 0;
+}
+
+BattleActionMenu::EGroup BattleActionMenu::currentGroup(const CStack * stack) const
+{
+	if(owner.isInTacticsMode())
+		return EGroup::TACTICS;
+	if(confirmingUnit && stack && stack->unitId() == *confirmingUnit)
+		return EGroup::CONFIRM_DEFEND;
+	return EGroup::ACTIONS;
+}
+
+void BattleActionMenu::defendPressed()
+{
+	const CStack * stack = owner.stacksController->getActiveStack();
+	if(couldStillMove(stack))
+	{
+		confirmingUnit = stack->unitId();
+		return;
+	}
+	if(callbacks.defend)
+		callbacks.defend();
+}
+
+bool BattleActionMenu::cancelConfirm()
+{
+	if(!confirmingUnit)
+		return false;
+	confirmingUnit.reset();
+	setHovered(-1);
+	refresh();
+	return true;
 }
 
 void BattleActionMenu::layout(const CStack * stack)
@@ -102,8 +154,17 @@ void BattleActionMenu::layout(const CStack * stack)
 	if(stack->doubleWide())
 		unitArea = unitArea.include(field->hexPositionAbsolute(stack->occupiedHex()));
 
-	const int count = static_cast<int>(entries.size());
-	const Point size(keySize.x, count * keySize.y + (count - 1) * gap);
+	// 只排当前这一组：平时四枚单字行动键；布阵、确认防御用宽键
+	const EGroup group = currentGroup(stack);
+	const Point key = group == EGroup::ACTIONS ? keySize : wideKeySize;
+	int count = 0;
+	for(auto & entry : entries)
+	{
+		entry.shown = entry.group == group;
+		if(entry.shown)
+			++count;
+	}
+	const Point size(key.x, count * key.y + std::max(0, count - 1) * gap);
 
 	// 菜单只能落在每帧重画的范围里（GPU 合成时画在战场层上，洞外会被屏幕层盖住）
 	const Rect bounds = field->erasedEachFrame().intersect(Rect(Point(0, 0), ENGINE->screenDimensions()));
@@ -121,8 +182,13 @@ void BattleActionMenu::layout(const CStack * stack)
 	y = std::clamp(y, bounds.y, std::max(bounds.y, bounds.bottom() - size.y));
 
 	pos = Rect(Point(x, y), size);
-	for(int i = 0; i < count; ++i)
-		entries[i].area = Rect(Point(x, y + i * (keySize.y + gap)), keySize);
+	int row = 0;
+	for(auto & entry : entries)
+	{
+		entry.area = entry.shown ? Rect(Point(x, y + row * (key.y + gap)), key) : Rect();
+		if(entry.shown)
+			++row;
+	}
 }
 
 void BattleActionMenu::refresh()
@@ -139,7 +205,15 @@ void BattleActionMenu::refresh()
 			setHovered(-1);
 			pressedIndex = -1;
 		}
+		confirmingUnit.reset();
 		return;
+	}
+
+	// 确认只对点“防御”的那一次有效：轮到别人、已经走了（点格子改走）就收起
+	if(confirmingUnit && (stack->unitId() != *confirmingUnit || !couldStillMove(stack)))
+	{
+		confirmingUnit.reset();
+		setHovered(-1);
 	}
 
 	visible = true;
@@ -161,6 +235,13 @@ void BattleActionMenu::refresh()
 			case EEntry::WAIT:
 				entry.enabled = !stack->waitedThisTurn && !stack->walkedThisTurn;
 				break;
+			case EEntry::TACTIC_NEXT:
+			case EEntry::TACTIC_END:
+			case EEntry::CONFIRM_NOTE:
+			case EEntry::CONFIRM_DEFEND:
+			case EEntry::CONFIRM_BACK:
+				entry.enabled = true;
+				break;
 		}
 	}
 }
@@ -180,7 +261,7 @@ int BattleActionMenu::entryAt(const Point & position) const
 	if(!visible)
 		return -1;
 	for(size_t i = 0; i < entries.size(); ++i)
-		if(entries[i].area.isInside(position))
+		if(entries[i].shown && !entries[i].caption && entries[i].area.isInside(position))
 			return static_cast<int>(i);
 	return -1;
 }
@@ -199,6 +280,10 @@ void BattleActionMenu::setHovered(int index)
 	{
 		const auto & entry = entries[index];
 		statusText = entry.enabled ? entry.help : entry.label + " - " + translated("vcmi.battle.menu.unavailable");
+		// 走过之后“等待”变灰：说明还能改走、Esc 撤回（那一段碰过机关的则已作数）
+		const CStack * stack = owner.stacksController->getActiveStack();
+		if(entry.id == EEntry::WAIT && !entry.enabled && stack && stack->walkedThisTurn)
+			statusText = translated(stack->walkOrigin().isValid() ? "vcmi.battle.menu.walked" : "vcmi.battle.menu.walkCommitted");
 		ENGINE->statusbar()->write(statusText);
 		ENGINE->cursor().set(Cursor::Combat::POINTER);
 	}
@@ -273,11 +358,15 @@ void BattleActionMenu::paint(Canvas & to) const
 	for(size_t i = 0; i < entries.size(); ++i)
 	{
 		const auto & entry = entries[i];
+		if(!entry.shown)
+			continue;
 		const bool hovered = static_cast<int>(i) == hoveredIndex;
 		const bool pressed = static_cast<int>(i) == pressedIndex && hovered;
 
 		size_t frame = FRAME_NORMAL;
-		if(!entry.enabled)
+		if(entry.caption)
+			frame = FRAME_NORMAL;
+		else if(!entry.enabled)
 			frame = FRAME_DISABLED;
 		else if(pressed)
 			frame = FRAME_PRESSED;
@@ -296,7 +385,12 @@ void BattleActionMenu::paint(Canvas & to) const
 			}
 		}
 
-		// 没有键图：石青底、泥金边、米色字（禁用时灰）
+		// 没有键图：题签只写泥金字；键是石青底、泥金边、米色字（禁用时灰）
+		if(entry.caption)
+		{
+			to.drawText(entry.area.center(), EFonts::FONT_SMALL, ColorRGBA(222, 186, 112, 255), ETextAlignment::CENTER, entry.label);
+			continue;
+		}
 		const ColorRGBA face = !entry.enabled ? ColorRGBA(92, 96, 92, 230) : (hovered ? ColorRGBA(46, 112, 106, 240) : ColorRGBA(30, 86, 82, 235));
 		const ColorRGBA rim = entry.enabled ? ColorRGBA(196, 160, 86, 255) : ColorRGBA(140, 136, 126, 255);
 		const ColorRGBA ink = entry.enabled ? ColorRGBA(242, 232, 206, 255) : ColorRGBA(176, 172, 164, 255);

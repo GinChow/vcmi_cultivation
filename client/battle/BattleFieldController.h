@@ -42,6 +42,12 @@ class BattleFieldController : public CIntObject
 	std::shared_ptr<IImage> cellHoverBorder;
 	std::shared_ptr<IImage> cellEnemyShade;
 	std::shared_ptr<IImage> cellEnemyBorder;
+	/// 2026-12-07 菜单“攻击”之后的出手范围、施法选目标时能施放的格子，各用一套底色和描边，不和移动范围同色
+	/// （theme.images 的 hexAttack / hexAttackBorder、hexSpell / hexSpellBorder；没写时退回范围格那套）
+	std::shared_ptr<IImage> cellAttackShade;
+	std::shared_ptr<IImage> cellAttackBorder;
+	std::shared_ptr<IImage> cellSpellShade;
+	std::shared_ptr<IImage> cellSpellBorder;
 	std::shared_ptr<CAnimation> rangedFullDamageLimitImages;
 	std::shared_ptr<CAnimation> shootingRangeLimitImages;
 
@@ -82,6 +88,8 @@ class BattleFieldController : public CIntObject
 
 	/// hexes to which the currently active stack can move (for double-wide units only the head is considered)
 	BattleHexArray availableHexes;
+	/// 当前单位出手时能站的格子；两步回合里走过一段以后只剩脚下（availableHexes 则是改走范围）
+	BattleHexArray attackFromHexes;
 
 	/// hexes that when in front of a unit cause it's amount box to move back
 	std::array<bool, GameConstants::BFIELD_SIZE> stackCountOutsideHexes;

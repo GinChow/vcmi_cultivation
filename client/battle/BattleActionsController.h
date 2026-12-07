@@ -115,6 +115,10 @@ public:
 	void leaveAttackMode();
 	/// 悬停在能打的敌人上时，这一击的攻击形状盖到的格子（相邻单体为空，见 lib/battle/AttackShape.h）
 	BattleHexArray attackShapePreview(const BattleHex & hoveredHex);
+	/// 是否在给法术选目标（修士功法，或兵种法术选目标；只剩射击的 F 键模式不算）
+	bool spellTargetingActive() const;
+	/// 施法选目标时这个法术能施放的格子（目标是单位的，单位占的格子全算）；全场都能放的返回空，免得满场铺底
+	BattleHexArray spellTargetHexes();
 
 	/// enter targeted spellcasting mode for creature, e.g. via "F" hotkey
 	void enterCreatureCastingMode();

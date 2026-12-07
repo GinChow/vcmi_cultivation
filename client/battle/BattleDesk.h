@@ -167,7 +167,6 @@ public:
 	Point spellSlotsPosition() const;
 	Point actionKeysPosition() const;
 	Point systemKeysPosition() const;
-	Point longKeyPosition(int row) const;
 	int visibleSpellSlots() const { return spellSlots; }
 	/// 悬停说明一行（中段段名那一行）
 	Rect statusArea() const;

@@ -60,6 +60,8 @@ struct DLL_LINKAGE BattleSetActiveStack : public CPackForClient
 	BattleID battleID = BattleID::NONE;
 	uint32_t stack = 0;
 	BattleUnitTurnReason reason;
+	/// 修仙两步回合：reason 为 UNIT_WALKED 时，这次行动的出发格（走的路上没触发任何东西、还能改走）；不能改走时无效
+	BattleHex walkStart;
 
 	void visitTyped(ICPackVisitor & visitor) override;
 
@@ -68,6 +70,7 @@ struct DLL_LINKAGE BattleSetActiveStack : public CPackForClient
 		h & battleID;
 		h & stack;
 		h & reason;
+		h & walkStart;
 		assert(battleID != BattleID::NONE);
 	}
 };

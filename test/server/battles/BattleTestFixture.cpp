@@ -52,6 +52,8 @@ void RecordingGameServer::record(CPackForClient & pack)
 {
 	if(const auto * injury = dynamic_cast<const StacksInjured *>(&pack))
 		injuries.push_back(*injury);
+	if(const auto * moved = dynamic_cast<const BattleStackMoved *>(&pack))
+		moves.push_back(*moved);
 	if(const auto * catapultAttack = dynamic_cast<const CatapultAttack *>(&pack))
 	{
 		catapultAttacks.push_back(*catapultAttack);

@@ -690,8 +690,8 @@ void BattleInfo::nextTurn(uint32_t unitId, BattleUnitTurnReason reason)
 
 	CStack * st = getStack(activeStack);
 
-	// 走完一段留在行动里不算“新的一次行动”，不清“到下次行动为止”的效果
-	if (reason != BattleUnitTurnReason::UNIT_SPELLCAST && reason != BattleUnitTurnReason::UNIT_WALKED)
+	// 走完一段（或改走回出发格）留在行动里不算“新的一次行动”，不清“到下次行动为止”的效果
+	if (reason != BattleUnitTurnReason::UNIT_SPELLCAST && reason != BattleUnitTurnReason::UNIT_WALKED && reason != BattleUnitTurnReason::UNIT_WALK_UNDONE)
 	{
 		//remove bonuses that last until when stack gets new turn
 		st->removeBonusesRecursive(Bonus::UntilGetsTurn);

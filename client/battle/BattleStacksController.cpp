@@ -48,6 +48,43 @@
 #include "../../lib/texts/TextOperations.h"
 #include "../GameInstance.h"
 
+namespace
+{
+/// 两个单位之间最近的一对格子（2026-12-07）：offset 是 to 那格格心相对 from 那格格心的屏幕偏移
+/// （格宽 44、行高 42，单位像素），distance 是格距；任一方不在战场格上时 distance 为 int 最大值
+struct HexGap
+{
+	Point offset;
+	int distance = std::numeric_limits<int>::max();
+};
+
+/// 格心横坐标（不含整片战场的平移）：偶数行比奇数行往右错半格，与 BattleFieldController::hexPositionLocal 一致
+int hexCenterX(const BattleHex & hex)
+{
+	return 44 * hex.getX() + (hex.getY() % 2 == 0 ? 22 : 0);
+}
+
+HexGap closestHexGap(const CStack * from, const CStack * to)
+{
+	HexGap best;
+	if(!from->getPosition().isValid() || !to->getPosition().isValid())
+		return best;
+
+	for(const auto & a : from->getHexes())
+	{
+		for(const auto & b : to->getHexes())
+		{
+			const int distance = BattleHex::getDistance(a, b);
+			const Point offset(hexCenterX(b) - hexCenterX(a), 42 * (b.getY() - a.getY()));
+			// 一样近的取横向差最小的那对：宁可不转身，也别转错
+			if(distance < best.distance || (distance == best.distance && std::abs(offset.x) < std::abs(best.offset.x)))
+				best = HexGap{offset, distance};
+		}
+	}
+	return best;
+}
+}
+
 static void onAnimationFinished(const CStack *stack, std::weak_ptr<CreatureAnimation> anim)
 {
 	std::shared_ptr<CreatureAnimation> animation = anim.lock();
@@ -680,8 +717,13 @@ void BattleStacksController::stacksAreAttacked(std::vector<StackAttackedInfo> at
 		if (!owner.getBattle()->isMeleeAttackPossible(attackedInfo.attacker, attackedInfo.defender))
 			continue;
 
-		// defender need to face in direction opposited to out attacker
-		bool needsReverse = shouldAttackFacingRight(attackedInfo.attacker, attackedInfo.defender) == facingRight(attackedInfo.defender);
+		// 挨打的一方要不要转身（2026-12-07 修订）：原版照 H3 规则，攻方站在左上、左、左下三格都算“身后”就转身，
+		// 隔格的招式形状目标也一律当身后。我们的立绘比原版宽，攻方从斜后方半格扑来时爪牙、兵刃其实伸到了守方身前，
+		// 守方再转身就成了背对来招格挡（用户 12-07 实机看到）。改按最近一对格子的屏幕方位：
+		// 攻方在身后、且横向比竖向离得远才转身（同一行正后方；隔一行时横向差一格半及以上）；斜后方半格、正上正下都保持原朝向。
+		const HexGap gap = closestHexGap(attackedInfo.defender, attackedInfo.attacker);
+		const int behind = facingRight(attackedInfo.defender) ? -gap.offset.x : gap.offset.x;
+		bool needsReverse = gap.distance != std::numeric_limits<int>::max() && behind > std::abs(gap.offset.y);
 
 		// FIXME: this check is better, however not usable since stacksAreAttacked is called after net pack is applied - petrification is already removed
 		// if (needsReverse && !attackedInfo.defender->isFrozen())
@@ -763,6 +805,14 @@ void BattleStacksController::stackTeleported(const CStack *stack, const BattleHe
 	// animations will be executed by spell
 }
 
+void BattleStacksController::stackReturned(const CStack * stack, const BattleHex & origin)
+{
+	owner.checkForAnimations();
+	// 出发前站着时就是本方默认朝向（每次行动结束都会转回去），先定朝向再算位置：位置随朝向偏移
+	stackFacingRight[stack->unitId()] = stack->unitSide() == BattleSide::ATTACKER;
+	stackAnimation[stack->unitId()]->pos.moveTo(getStackPositionAtHex(origin, stack));
+}
+
 void BattleStacksController::stackMoved(const CStack *stack, const BattleHexArray & destHex, int distance)
 {
 	assert(destHex.size() > 0);
@@ -823,6 +873,13 @@ void BattleStacksController::stackAttacking( const StackAttackInfo & info )
 	if (info.indirectAttack || longWeaponMelee)
 	{
 		needsReverse = shouldRotate(attacker, attacker->position, info.tile);
+	}
+	else if (defender && closestHexGap(attacker, defender).distance > 1)
+	{
+		// 招式形状（直线、扇形）打到隔格的目标（2026-12-07）：原版 isToReverse 只认相邻格，隔格一律当“身后”，
+		// 出手的一方会背对目标出招。这里按左右位置朝向目标，目标在正上正下就保持原朝向
+		const int dx = closestHexGap(attacker, defender).offset.x;
+		needsReverse = (dx < 0 && facingRight(attacker)) || (dx > 0 && !facingRight(attacker));
 	}
 	else
 	{

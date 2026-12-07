@@ -63,7 +63,6 @@ class BattleWindow : public InterfaceObjectConfigurable
 	void createDesk();
 	void createDeskButtons();
 	void addDeskButton(const std::string & name, const Point & position, const JsonNode & image, const std::string & help, EShortcut key);
-	void setDeskTacticsMode(bool tactics);
 
 	std::shared_ptr<StackQueue> queue;
 	std::shared_ptr<BattleConsole> console;
@@ -89,6 +88,10 @@ class BattleWindow : public InterfaceObjectConfigurable
 	void bSpellf();
 	void bWaitf();
 	void bDefencef();
+	/// Esc：退出施法 / 原地出手选目标；都没开时撤回这次行动走过的一段（见 undoWalk）
+	void bCancelf();
+	/// 修仙两步回合：单位走过一段、还没出手且那一段没触发东西时，走回出发格（恢复成没走过）；做了返回 true
+	bool undoWalk();
 	void bConsoleUpf();
 	void bConsoleDownf();
 	void bTacticNextStack();

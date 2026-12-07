@@ -141,6 +141,8 @@ public:
 	/// 修仙两步回合（2026-12-06）：本次行动已经走过一段，只剩一次主要行动（攻击 / 施法 / 防御），不能再走、不能等待。
 	/// 由 WALK 动作开始时置上，主要行动结束（movedThisRound 置上）或新一轮、士气再动时清掉。
 	bool walkedThisTurn;
+	/// 修仙两步回合：走过一段之后还能改走时，这次行动的出发格（服务器随 BattleSetActiveStack(UNIT_WALKED) 发来）；不能改走时无效
+	BattleHex walkStart;
 
 	CCasts casts;
 	CRetaliations counterAttacks;
@@ -230,6 +232,8 @@ public:
 	bool moved(int turn = 0) const override;
 	bool willMove(int turn = 0) const override;
 	bool waited(int turn = 0) const override;
+	BattleHex walkOrigin() const override;
+	ui32 walkOriginRange() const override;
 
 	std::shared_ptr<Unit> acquire() const override;
 	std::shared_ptr<CUnitState> acquireState() const override;
