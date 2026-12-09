@@ -145,7 +145,16 @@ void WindowHandler::processPendingRedraws()
 	Canvas target = ENGINE->screenHandler().getScreenCanvas();
 
 	for(CIntObject * object : pending)
-		object->showAll(target);
+	{
+		// 延迟的重绘要守和 CIntObject::redraw() 一样的规矩：只画到现在还激活的控件。
+		// 请求是在控件激活时排进来的，但网络线程可能在主线程画下一帧之前就把它所在的窗口关了，
+		// 并释放了窗口里控件引用的数据。例如观战时战斗结束：EndAction 刷新出手顺序排了 StackBox，
+		// 紧接着 BattleResult 关掉战斗窗口、释放 BattleInterface，窗口本身要到帧末才销毁，
+		// 这时再画 StackBox 就会读已释放的 BattleInterface。关掉、被盖住的窗口都已停用，
+		// 重新露出来时会整窗重画，跳过不会少画。
+		if(object->isActive())
+			object->showAll(target);
+	}
 }
 
 void WindowHandler::totalRedrawImpl()
