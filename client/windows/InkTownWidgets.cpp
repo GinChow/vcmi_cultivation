@@ -161,17 +161,28 @@ void CInkHotspot::hover(bool on)
 
 // ---------------- 宗门整屏 ----------------
 
-CInkTownScreen::CInkTownScreen(CCastleInterface * castle, const CGTownInstance * Town, CCastleBuildings * Scene, const JsonNode & layout)
+CInkTownScreen::CInkTownScreen(CCastleInterface * castle, const CGTownInstance * Town, CCastleBuildings * Scene, const JsonNode & layout, std::function<void()> done)
 	: CIntObject(WHEEL)
 	, owner(castle)
 	, town(Town)
 	, scene(Scene)
 	, config(layout)
+	, onDone(std::move(done))
 {
 	pos = owner->pos;
+	hall = config["mode"].String() == "hall";
 
 	for(const auto & node : config["blocks"].Vector())
 		fixedAreas.push_back(WidgetLayout::rect(node, Rect()) + pos.topLeft());
+
+	// 营建页是另一扇窗：画面属于宗门主界面，不接它的回调。
+	// 各块没有不透明底（底图是窗口的），重建后要连窗口底一起重画，不然旧卡、旧字留在底下
+	if(hall)
+	{
+		setRedrawParent(true);
+		refresh();
+		return;
+	}
 
 	scene->coveredAt = [this](const Point & position){ return coveredAt(position); };
 	scene->onBuildingClicked = [this](const CBuilding * building)
@@ -241,7 +252,9 @@ bool CInkTownScreen::coveredAt(const Point & position) const
 
 bool CInkTownScreen::receiveEvent(const Point & position, int eventType) const
 {
-	// 自己只接滚轮（翻左栏列表）；各行、各键是子控件，各自接事件
+	// 自己只接滚轮（翻左栏列表 / 营建页的建筑卡）；各行、各键是子控件，各自接事件
+	if(eventType == WHEEL && hall)
+		return WidgetLayout::rect(config["grid"]["area"], Rect()).isInside(position - pos.topLeft());
 	if(eventType != WHEEL || leftCollapsed)
 		return false;
 	return WidgetLayout::rect(config["side"]["list"]["area"], Rect()).isInside(position - pos.topLeft());
@@ -249,6 +262,18 @@ bool CInkTownScreen::receiveEvent(const Point & position, int eventType) const
 
 void CInkTownScreen::wheelScrolled(int distance)
 {
+	if(hall)
+	{
+		const int rows = static_cast<int>(gridRows().size());
+		const int visible = static_cast<int>(config["grid"]["visibleRows"].Integer());
+		const int next = std::clamp(hallScroll + (distance < 0 ? 1 : -1), 0, std::max(0, rows - visible));
+		if(next == hallScroll)
+			return;
+		hallScroll = next;
+		buildGrid();
+		redraw();
+		return;
+	}
 	const int rows = static_cast<int>(listRows().size());
 	const int visible = config["side"]["list"]["visible"].isNumber() ? static_cast<int>(config["side"]["list"]["visible"].Integer()) : 12;
 	const int next = std::clamp(scroll + (distance < 0 ? 1 : -1), 0, std::max(0, rows - visible));
@@ -428,6 +453,14 @@ void CInkTownScreen::refresh()
 	if(selected < 0 && !entries.empty())
 		selected = 0;
 
+	if(hall)
+	{
+		buildGrid();
+		buildDetail();
+		redraw();
+		return;
+	}
+
 	if(selected >= 0)
 		scene->pinStructure(entries[selected].structure);
 
@@ -449,6 +482,13 @@ void CInkTownScreen::select(int index)
 	if(index < 0 || index >= static_cast<int>(entries.size()))
 		return;
 	selected = index;
+	if(hall)
+	{
+		buildGrid();
+		buildDetail();
+		redraw();
+		return;
+	}
 	scene->pinStructure(entries[index].structure);
 
 	// 选中的不在当前页签里就回到“全部”，并把它翻进可见范围
@@ -494,6 +534,12 @@ void CInkTownScreen::clickBuilding(int index)
 
 void CInkTownScreen::activate(int index)
 {
+	// 营建页：再点一下看说明（营建走右栏的营建键）
+	if(hall)
+	{
+		showInfo(index);
+		return;
+	}
 	const auto & entry = entries.at(index);
 	if(entry.built)
 		scene->buildingClicked(entry.building->bid);
@@ -508,6 +554,9 @@ void CInkTownScreen::construct(int index)
 	if(!target || entry.state != EBuildingState::ALLOWED)
 		return;
 	GAME->interface()->cb->buildBuilding(town, target->bid);
+	// 营建页：每日只能营建一处，建了就回宗门主界面（同原版大殿）
+	if(hall && onDone)
+		onDone();
 }
 
 void CInkTownScreen::showInfo(int index)
@@ -750,6 +799,227 @@ void CInkTownScreen::buildSide()
 	}
 }
 
+// ---------------- 营建页的建筑卡 ----------------
+
+int CInkTownScreen::hallStatus(const CTownBuildingList::Entry & entry) const
+{
+	// 1 可营建（含今日已营建）、2 已圆满、3 缺资源、4 前置未成
+	if(entry.built && !entry.next)
+		return 2;
+	if(entry.state == EBuildingState::ALLOWED || entry.state == EBuildingState::CANT_BUILD_TODAY)
+		return 1;
+	if(entry.state == EBuildingState::NO_RESOURCES)
+		return 3;
+	return 4;
+}
+
+std::vector<CInkTownScreen::GridRow> CInkTownScreen::gridRows() const
+{
+	const JsonNode & grid = config["grid"];
+	const int columns = std::max<int>(1, static_cast<int>(grid["columns"].Integer()));
+	std::vector<GridRow> rows;
+	const auto & groups = grid["groups"].Vector();
+	for(size_t g = 0; g < groups.size(); ++g)
+	{
+		std::vector<int> members;
+		for(size_t i = 0; i < entries.size(); ++i)
+			if(entryCategory(entries[i]) == groups[g]["category"].Integer() && (hallFilter == 0 || hallStatus(entries[i]) == hallFilter))
+				members.push_back(static_cast<int>(i));
+		const int count = (static_cast<int>(members.size()) + columns - 1) / columns;
+		for(int r = 0; r < count; ++r)
+		{
+			GridRow row;
+			row.group = static_cast<int>(g);
+			row.first = r == 0;
+			row.groupRows = count;
+			row.items.assign(members.begin() + r * columns, members.begin() + std::min<int>((r + 1) * columns, static_cast<int>(members.size())));
+			rows.push_back(row);
+		}
+	}
+	return rows;
+}
+
+void CInkTownScreen::buildGrid()
+{
+	OBJECT_CONSTRUCTION;
+	gridParts.clear();
+	const JsonNode & grid = config["grid"];
+
+	// 状态筛选：全部 / 可营建 / 已圆满 / 缺资源 / 前置未成，右边写件数
+	const JsonNode & filters = grid["filters"];
+	const Point filterOrigin = WidgetLayout::point(filters, Point(0, 0));
+	const int filterStep = static_cast<int>(filters["step"].Integer());
+	const Point filterSize(static_cast<int>(filters["w"].Integer()), static_cast<int>(filters["h"].Integer()));
+	for(int f = 0; f < 5; ++f)
+	{
+		const Point at = filterOrigin + Point(0, f * filterStep);
+		const bool on = f == hallFilter;
+		if(on)
+			if(auto active = InkHud::Sprite::read(filters["active"]).create(at))
+				gridParts.push_back(active);
+		const int count = f == 0 ? static_cast<int>(entries.size())
+			: static_cast<int>(std::count_if(entries.begin(), entries.end(), [this, f](const auto & e){ return hallStatus(e) == f; }));
+		gridParts.push_back(std::make_shared<CLabel>(at.x + static_cast<int>(filters["textX"].Integer()), at.y + filterSize.y / 2, WidgetLayout::font(filters["font"], FONT_MEDIUM),
+			ETextAlignment::CENTERLEFT, WidgetLayout::color(on ? filters["activeColor"] : filters["color"], Colors::WHITE), text("filter." + std::to_string(f))));
+		gridParts.push_back(std::make_shared<CLabel>(at.x + static_cast<int>(filters["countRight"].Integer()), at.y + filterSize.y / 2, WidgetLayout::font(filters["countFont"], FONT_TINY),
+			ETextAlignment::CENTERRIGHT, WidgetLayout::color(on ? filters["countActiveColor"] : filters["countColor"], Colors::WHITE), std::to_string(count)));
+		if(on)
+			if(auto mark = InkHud::Sprite::read(filters["mark"]).create(at))
+				gridParts.push_back(mark);
+		gridParts.push_back(hotspot(Rect(at, filterSize), [this, f]()
+		{
+			if(hallFilter == f)
+				return;
+			hallFilter = f;
+			hallScroll = 0;
+			buildGrid();
+			redraw();
+		}, nullptr, text("filter." + std::to_string(f))));
+	}
+	gridParts.push_back(makeLabel(grid["legend"], Point(0, 0), text("legend"), FONT_TINY, ETextAlignment::TOPLEFT, Colors::WHITE));
+
+	// 建筑卡：按组分行，组名竖排在左，朱线标出本组范围
+	const auto rows = gridRows();
+	const Rect area = WidgetLayout::rect(grid["area"], Rect());
+	const int visible = static_cast<int>(grid["visibleRows"].Integer());
+	hallScroll = std::clamp(hallScroll, 0, std::max(0, static_cast<int>(rows.size()) - visible));
+	const JsonNode & card = grid["card"];
+	const Point cardSize(static_cast<int>(card["w"].Integer()), static_cast<int>(card["h"].Integer()));
+	const int stepX = static_cast<int>(grid["stepX"].Integer());
+	const int stepY = static_cast<int>(grid["stepY"].Integer());
+	const int groupGap = static_cast<int>(grid["groupGap"].Integer());
+	const JsonNode & groupTitle = grid["groupTitle"];
+	const JsonNode & groupLine = grid["groupLine"];
+	int y = area.y;
+	if(rows.empty())
+		gridParts.push_back(makeLabel(grid["empty"], Point(0, 0), text("filter.empty"), FONT_SMALL, ETextAlignment::TOPLEFT, Colors::WHITE));
+	for(int r = hallScroll; r < static_cast<int>(rows.size()) && r < hallScroll + visible; ++r)
+	{
+		const auto & row = rows[r];
+		if(row.first && r != hallScroll)
+			y += groupGap;
+		if(row.first || r == hallScroll)
+		{
+			// 组名竖排（一字一行），朱线从本行顶到本组末行底（只画可见部分）
+			const std::string title = text("group." + std::to_string(grid["groups"].Vector()[row.group]["category"].Integer()));
+			const auto chars = splitCharacters(title);
+			const int charStep = static_cast<int>(groupTitle["step"].Integer());
+			for(size_t i = 0; i < chars.size(); ++i)
+				gridParts.push_back(std::make_shared<CLabel>(static_cast<int>(groupTitle["x"].Integer()) + pos.x, y + static_cast<int>(groupTitle["y"].Integer()) + static_cast<int>(i) * charStep + pos.y,
+					WidgetLayout::font(groupTitle["font"], FONT_MEDIUM), ETextAlignment::TOPCENTER, WidgetLayout::color(groupTitle["color"], Colors::WHITE), chars[i]));
+			int rowsLeft = 0;
+			for(int k = r; k < static_cast<int>(rows.size()) && k < hallScroll + visible && rows[k].group == row.group; ++k)
+				++rowsLeft;
+			const int lineHeight = rowsLeft * stepY - (stepY - cardSize.y);
+			gridParts.push_back(std::make_shared<CFilledTexture>(ImagePath::fromJson(groupLine["image"]), Rect(static_cast<int>(groupLine["x"].Integer()), y, static_cast<int>(groupLine["w"].Integer()), lineHeight)));
+		}
+		for(size_t c = 0; c < row.items.size(); ++c)
+		{
+			const int index = row.items[c];
+			const auto & entry = entries[index];
+			const Point origin(area.x + static_cast<int>(c) * stepX, y);
+			const bool on = index == selected;
+			const int status = hallStatus(entry);
+			const bool locked = status == 4;
+			if(auto background = InkHud::Sprite::read(on ? card["on"] : card["off"]).create(origin))
+				gridParts.push_back(background);
+			const JsonNode & picture = card["picture"];
+			gridParts.push_back(std::make_shared<CInkFitImage>(structureImage(entry), WidgetLayout::rect(picture, Rect(0, 0, 100, 56)) + origin, true));
+			if(auto fade = InkHud::Sprite::read(picture["fade"]).create(origin))
+				gridParts.push_back(fade);
+			if(locked)
+				if(auto veil = InkHud::Sprite::read(picture["veil"]).create(origin))
+					gridParts.push_back(veil);
+
+			// 名 + 级
+			const JsonNode & nameNode = card["name"];
+			const std::string name = shortName(entry.building);
+			const EFonts nameFont = WidgetLayout::font(nameNode["font"], FONT_SMALL);
+			const Point nameAt = origin + WidgetLayout::point(nameNode, Point());
+			gridParts.push_back(std::make_shared<CLabel>(nameAt.x, nameAt.y, nameFont, ETextAlignment::CENTERLEFT,
+				WidgetLayout::color(locked ? nameNode["dimColor"] : nameNode["color"], Colors::WHITE), name));
+			const JsonNode & levelNode = card["level"];
+			gridParts.push_back(std::make_shared<CLabel>(nameAt.x + textWidth(nameFont, name) + static_cast<int>(levelNode["gap"].Integer()), nameAt.y,
+				WidgetLayout::font(levelNode["font"], FONT_TINY), ETextAlignment::CENTERLEFT, readColor(levelNode, Colors::WHITE), levelText(entry)));
+
+			// 状态：签（可营建绿、已圆满金、今日已营建赭）或字（缺某资源几、需某建筑）
+			const JsonNode & badge = card["badge"];
+			const Point badgeAt = origin + WidgetLayout::point(badge, Point());
+			std::string badgeKey;
+			std::string badgeText;
+			if(status == 2)
+				badgeKey = "max";
+			else if(entry.state == EBuildingState::ALLOWED)
+				badgeKey = "build";
+			else if(entry.state == EBuildingState::CANT_BUILD_TODAY)
+				badgeKey = "today";
+			else if(status == 3)
+			{
+				badgeKey = "noResources";
+				const CBuilding * target = buildTarget(entry);
+				if(target)
+				{
+					const ResourceSet cost = town->getBuildingCost(target->bid);
+					for(const auto & resource : LIBRARY->resourceTypeHandler->getAllObjects())
+					{
+						const int have = GAME->interface()->cb->getResourceAmount(resource);
+						if(cost[resource] <= have)
+							continue;
+						MetaString line = MetaString::createFromRawString(text("badge.short"));
+						line.replaceRawString(resource.toResource()->getNameTranslated());
+						line.replaceNumber(cost[resource] - have);
+						badgeText = line.toString(&GAME->translator());
+						break;
+					}
+				}
+			}
+			else
+			{
+				badgeKey = "require";
+				const CBuilding * target = buildTarget(entry);
+				const std::string need = target ? requirementName(target) : "";
+				MetaString line = MetaString::createFromRawString(text("badge.require"));
+				line.replaceRawString(need);
+				badgeText = need.empty() ? text("badge.forbidden") : line.toString(&GAME->translator());
+			}
+			if(badgeText.empty())
+				badgeText = text("badge." + badgeKey);
+			const JsonNode & plate = badge["images"][badgeKey];
+			if(plate.isString())
+			{
+				auto plateImage = std::make_shared<CPicture>(ImagePath::fromJson(plate), badgeAt);
+				gridParts.push_back(plateImage);
+				gridParts.push_back(std::make_shared<CLabel>(badgeAt.x + plateImage->pos.w / 2, badgeAt.y + plateImage->pos.h / 2, WidgetLayout::font(badge["font"], FONT_TINY),
+					ETextAlignment::CENTER, WidgetLayout::color(badge["colors"][badgeKey], Colors::WHITE), badgeText));
+			}
+			else
+				gridParts.push_back(std::make_shared<CLabel>(badgeAt.x + 3, badgeAt.y + static_cast<int>(badge["h"].Integer()) / 2, WidgetLayout::font(badge["font"], FONT_TINY),
+					ETextAlignment::CENTERLEFT, WidgetLayout::color(badge["colors"][badgeKey], Colors::WHITE), badgeText));
+
+			gridParts.push_back(hotspot(Rect(origin, cardSize), [this, index]()
+			{
+				if(index == selected)
+					activate(index);
+				else
+					select(index);
+			}, [this, index](){ showInfo(index); }, name + "　·　" + badgeText));
+		}
+		y += stepY;
+	}
+
+	// 翻页刻度
+	if(static_cast<int>(rows.size()) > visible && grid["track"].isStruct())
+	{
+		const JsonNode & track = grid["track"];
+		const Rect trackRect = WidgetLayout::rect(track, Rect());
+		const int total = static_cast<int>(rows.size());
+		const int knobHeight = std::max(12, trackRect.h * visible / total);
+		const int knobY = trackRect.y + (trackRect.h - knobHeight) * hallScroll / std::max(1, total - visible);
+		gridParts.push_back(std::make_shared<CFilledTexture>(ImagePath::fromJson(track["image"]), trackRect));
+		gridParts.push_back(std::make_shared<CFilledTexture>(ImagePath::fromJson(track["knob"]), Rect(trackRect.x, knobY, trackRect.w, knobHeight)));
+	}
+}
+
 // ---------------- 右栏 ----------------
 
 void CInkTownScreen::buildDetail()
@@ -767,6 +1037,7 @@ void CInkTownScreen::buildDetail()
 
 	if(auto background = InkHud::Sprite::read(detail["background"]).create())
 		detailParts.push_back(background);
+	if(detail["toggle"].isStruct())
 	{
 		const JsonNode & toggle = detail["toggle"];
 		if(auto image = InkHud::Sprite::read(toggle).create())
@@ -985,6 +1256,8 @@ void CInkTownScreen::buildDetail()
 	// 营建、进入两键
 	const auto makeButton = [this](const JsonNode & node, const std::string & hint, std::function<void()> action, bool blocked)
 	{
+		if(!node.isStruct())
+			return;
 		auto button = std::make_shared<CButton>(WidgetLayout::point(node, Point(0, 0)), AnimationPath::fromJson(node["image"]), CButton::tooltip(hint), action);
 		if(node["text"].isString())
 			button->setTextOverlay(text(node["text"].String()), WidgetLayout::font(node["font"], FONT_MEDIUM), WidgetLayout::color(node["color"], Colors::WHITE));
@@ -1360,4 +1633,46 @@ void CInkTownScreen::buildEdgeTabs()
 		// 边签也挡画面
 		edgeAreas.push_back(area + pos.topLeft());
 	}
+}
+
+// ---------------- 营建页窗口 ----------------
+
+CInkHallWindow::CInkHallWindow(CCastleInterface * owner, const CGTownInstance * town, const JsonNode & layout)
+	: CWindowObject(PLAYER_COLORED, ImagePath::fromJson(layout["background"]))
+{
+	OBJECT_CONSTRUCTION;
+	const auto text = [](const std::string & key){ return LIBRARY->generaltexth->translate("vcmi.inkTown." + key); };
+
+	const JsonNode & backNode = layout["back"];
+	back = std::make_shared<CButton>(WidgetLayout::point(backNode, Point(0, 0)), AnimationPath::fromJson(backNode["image"]), CButton::tooltip(text("hall.back")),
+		[this](){ close(); }, EShortcut::GLOBAL_CANCEL);
+	parts.push_back(makeLabel(layout["title"], Point(0, 0), text("hall.title"), FONT_BIG, ETextAlignment::TOPLEFT, Colors::WHITE));
+	MetaString subtitle = MetaString::createFromRawString(text("hall.subtitle"));
+	subtitle.replaceRawString(GAME->translator().translate(town->getNameTextID()));
+	parts.push_back(makeLabel(layout["subtitle"], Point(0, 0), subtitle.toString(&GAME->translator()), FONT_SMALL, ETextAlignment::TOPLEFT, Colors::WHITE));
+
+	// 资源：灵石在前，其余按编号
+	const JsonNode & resources = layout["resources"];
+	const int iconSize = static_cast<int>(resources["icon"].Integer());
+	const EFonts font = WidgetLayout::font(resources["font"], FONT_SMALL);
+	int x = static_cast<int>(resources["x"].Integer());
+	const int y = static_cast<int>(resources["y"].Integer());
+	std::vector<GameResID> order = {EGameResID::GOLD};
+	for(const auto & resource : LIBRARY->resourceTypeHandler->getAllObjects())
+		if(resource != EGameResID::GOLD)
+			order.push_back(resource);
+	for(const auto & resource : order)
+	{
+		auto icon = ENGINE->renderHandler().loadImage(AnimationPath::builtin("SMALRES"), resource.getNum(), 0, EImageBlitMode::COLORKEY);
+		parts.push_back(std::make_shared<CInkFitImage>(icon, Rect(x, y, iconSize, iconSize), false));
+		const std::string amount = TextOperations::formatMetric(GAME->interface()->cb->getResourceAmount(resource), 6);
+		parts.push_back(std::make_shared<CLabel>(x + iconSize + 3, y + iconSize / 2, font, ETextAlignment::CENTERLEFT, WidgetLayout::color(resources["color"], Colors::WHITE), amount));
+		x += iconSize + 3 + textWidth(font, amount) + static_cast<int>(resources["gap"].Integer());
+	}
+
+	// 营建页本体；营建后、返回时关窗（排到事件分发之后，免得关窗时还在按钮回调里）
+	screen = std::make_shared<CInkTownScreen>(owner, town, owner->builds.get(), layout["screen"], [this]()
+	{
+		ENGINE->dispatchMainThread([this](){ close(); });
+	});
 }

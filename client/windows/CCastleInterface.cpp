@@ -1578,6 +1578,13 @@ void CCastleBuildings::openMagesGuild()
 
 void CCastleBuildings::openTownHall()
 {
+	// 水墨营建页（townWindows.json "hall"."ink"）：只在宗门主界面里开，要用它的建筑画面
+	const JsonNode & inkHall = townLayout("hall")["ink"];
+	if(inkHall.isStruct() && GAME->interface()->castleInt)
+	{
+		ENGINE->windows().createAndPushWindow<CInkHallWindow>(GAME->interface()->castleInt, town, inkHall);
+		return;
+	}
 	ENGINE->windows().createAndPushWindow<CHallInterface>(town);
 }
 
@@ -2325,9 +2332,18 @@ CCastleInterface::CCastleInterface(const CGTownInstance * Town, const CGTownInst
 	if(screenLayout["heroSlots"].isStruct())
 		heroes->setInkStyle(screenLayout["heroSlots"]);
 
-	// 城镇名（可改名）：{"x","y","w","h","font","color"}
+	// 城镇名（可改名）：{"x","y","w","h","font","color"}；"fonts" 为字体候选（由大到小），取第一个放得下名字的
 	const JsonNode & titleLayout = screenLayout["title"];
-	title = std::make_shared<CTextInputWithConfirm>(WidgetLayout::rect(titleLayout, Rect(83, 386, 140, 20)), WidgetLayout::font(titleLayout["font"], FONT_MEDIUM), ETextAlignment::TOPLEFT, GAME->translator().translate(town->getNameTextID()), true, [this](){ 
+	const std::string townName = GAME->translator().translate(town->getNameTextID());
+	EFonts titleFont = WidgetLayout::font(titleLayout["font"], FONT_MEDIUM);
+	const int titleWidth = WidgetLayout::rect(titleLayout, Rect(83, 386, 140, 20)).w;
+	for(const auto & candidate : titleLayout["fonts"].Vector())
+	{
+		titleFont = WidgetLayout::font(candidate, titleFont);
+		if(static_cast<int>(ENGINE->renderHandler().loadFont(titleFont)->getStringWidth(townName)) <= titleWidth)
+			break;
+	}
+	title = std::make_shared<CTextInputWithConfirm>(WidgetLayout::rect(titleLayout, Rect(83, 386, 140, 20)), titleFont, ETextAlignment::TOPLEFT, townName, true, [this](){ 
 		std::string name = title->getText();
 		std::string originalName = LIBRARY->generaltexth->translate(town->getNameTextID());
 		if(name == originalName)

@@ -77,6 +77,24 @@ class CInkTownScreen : public CIntObject
 	std::vector<std::shared_ptr<CIntObject>> tabParts;
 	std::vector<std::shared_ptr<CIntObject>> edgeParts;
 
+	/// 营建页（概念图 31）：同一套数据与右栏，左边换成状态筛选 + 分组建筑卡；布局 "mode": "hall"
+	bool hall = false;
+	int hallFilter = 0;
+	int hallScroll = 0;
+	std::vector<std::shared_ptr<CIntObject>> gridParts;
+	/// 营建页关窗（返回键、营建后）
+	std::function<void()> onDone;
+	struct GridRow
+	{
+		int group = -1;           ///< config grid.groups 下标
+		bool first = false;       ///< 本组第一行（画竖排组名）
+		int groupRows = 1;        ///< 本组共几行（组名旁的朱线长度）
+		std::vector<int> items;   ///< entries 下标
+	};
+	std::vector<GridRow> gridRows() const;
+	int hallStatus(const CTownBuildingList::Entry & entry) const;
+	void buildGrid();
+
 	Rect leftArea;  ///< 左栏展开时挡住画面的区域（屏幕坐标）
 	Rect rightArea; ///< 右栏
 	Rect menuArea;  ///< 情境菜单 + 说明卡
@@ -126,7 +144,8 @@ class CInkTownScreen : public CIntObject
 	std::shared_ptr<CInkHotspot> hotspot(const Rect & area, std::function<void()> onClick, std::function<void()> onPopup, const std::string & hint);
 
 public:
-	CInkTownScreen(CCastleInterface * owner, const CGTownInstance * town, CCastleBuildings * scene, const JsonNode & config);
+	/// onDone 只在营建页用：关窗
+	CInkTownScreen(CCastleInterface * owner, const CGTownInstance * town, CCastleBuildings * scene, const JsonNode & config, std::function<void()> onDone = nullptr);
 	~CInkTownScreen();
 
 	/// 建筑、资源、驻军变了以后重算列表、右栏、竖匾、底栏
@@ -135,4 +154,16 @@ public:
 	void wheelScrolled(int distance) override;
 	bool receiveEvent(const Point & position, int eventType) const override;
 	void showAll(Canvas & to) override;
+};
+
+/// 水墨营建页（概念图 31）：整屏，顶部返回键、标题“营建”、宗门名与资源；下面是营建模式的 CInkTownScreen。
+/// 布局 townWindows.json "hall"."ink"："background" 整屏底图、"back" 返回键、"title"/"subtitle"、"resources"{"x","y","icon","gap","font","color"}、
+/// "screen" 交给 CInkTownScreen 的营建页布局（"mode": "hall"）
+class CInkHallWindow : public CWindowObject
+{
+	std::shared_ptr<CButton> back;
+	std::vector<std::shared_ptr<CIntObject>> parts;
+	std::shared_ptr<CInkTownScreen> screen;
+public:
+	CInkHallWindow(CCastleInterface * owner, const CGTownInstance * town, const JsonNode & layout);
 };
