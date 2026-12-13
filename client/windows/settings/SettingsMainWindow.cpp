@@ -31,6 +31,7 @@
 #include "widgets/Images.h"
 #include "widgets/ObjectLists.h"
 #include "windows/CMessage.h"
+#include "windows/InfoWindows.h"
 
 SettingsMainWindow::SettingsMainWindow(BattleInterface * parentBattleUi) : InterfaceObjectConfigurable()
 {
@@ -63,9 +64,13 @@ SettingsMainWindow::SettingsMainWindow(BattleInterface * parentBattleUi) : Inter
 	std::shared_ptr<CButton> restartButton = widget<CButton>("restartButton");
 	assert(restartButton);
 
-	loadButton->block(GAME->server().isGuest());
-	saveButton->block(GAME->server().isGuest() || parentBattleUi);
-	restartButton->block(GAME->server().isGuest());
+	// 主菜单里打开（2026-12-14 水墨武侠主菜单的“设置”圆章）时没有对局：存读档、重开、回主菜单都用不上
+	const bool inGame = GAME->interface() != nullptr;
+	loadButton->block(GAME->server().isGuest() || !inGame);
+	saveButton->block(GAME->server().isGuest() || parentBattleUi || !inGame);
+	restartButton->block(GAME->server().isGuest() || !inGame);
+	if(auto mainMenuButton = widget<CButton>("mainMenuButton"))
+		mainMenuButton->block(!inGame);
 
 	int defaultTabIndex = 0;
 	if(parentBattleUi != nullptr)
@@ -80,7 +85,8 @@ SettingsMainWindow::SettingsMainWindow(BattleInterface * parentBattleUi) : Inter
 	std::shared_ptr<CToggleGroup> mainTabs = widget<CToggleGroup>("settingsTabs");
 	mainTabs->setSelected(defaultTabIndex);
 	
-	GAME->interface()->gamePause(true);
+	if(GAME->interface())
+		GAME->interface()->gamePause(true);
 }
 
 std::shared_ptr<CIntObject> SettingsMainWindow::createTab(size_t index)
@@ -115,21 +121,22 @@ void SettingsMainWindow::close()
 	if(!ENGINE->windows().isTopWindow(this))
 		logGlobal->error("Only top interface must be closed");
 	
-	GAME->interface()->gamePause(false);
+	if(GAME->interface())
+		GAME->interface()->gamePause(false);
 	ENGINE->windows().popWindows(1);
 }
 
 void SettingsMainWindow::quitGameButtonCallback()
 {
-	GAME->interface()->showYesNoDialog(
-		LIBRARY->generaltexth->allTexts[578],
-		[this]()
-		{
-			close();
-			ENGINE->user().onShutdownRequested(false);
-		},
-		nullptr
-	);
+	auto onYes = [this]()
+	{
+		close();
+		ENGINE->user().onShutdownRequested(false);
+	};
+	if(GAME->interface())
+		GAME->interface()->showYesNoDialog(LIBRARY->generaltexth->allTexts[578], onYes, nullptr);
+	else
+		CInfoWindow::showYesNoDialog(LIBRARY->generaltexth->allTexts[578], {}, onYes, nullptr);
 }
 
 void SettingsMainWindow::backButtonCallback()

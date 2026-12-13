@@ -961,7 +961,7 @@ ELoadMode CServerHandler::getLoadMode()
 	return loadMode;
 }
 
-void CServerHandler::debugStartTest(std::string filename, bool save)
+void CServerHandler::debugStartTest(std::string filename, bool save, bool keepPlayer)
 {
 	logGlobal->info("Starting debug test with file: %s", filename);
 	auto mapInfo = std::make_shared<CMapInfo>();
@@ -989,7 +989,14 @@ void CServerHandler::debugStartTest(std::string filename, bool save)
 
 	std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
-	while(!settings["session"]["headless"].Bool() && !ENGINE->windows().topWindow<CLobbyScreen>())
+	auto lobbyShown = [keepPlayer]()
+	{
+		if(!keepPlayer)
+			return ENGINE->windows().topWindow<CLobbyScreen>() != nullptr;
+		std::scoped_lock interfaceLock(ENGINE->interfaceMutex);
+		return ENGINE->windows().topWindow<CLobbyScreen>() != nullptr;
+	};
+	while(!settings["session"]["headless"].Bool() && !lobbyShown())
 		std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
 	while(!mi || mapInfo->fileURI != mi->fileURI)
@@ -998,7 +1005,7 @@ void CServerHandler::debugStartTest(std::string filename, bool save)
 		std::this_thread::sleep_for(std::chrono::milliseconds(50));
 	}
 	// "Click" on color to remove us from it
-	if(!settings["session"]["manualBattle"].Bool())
+	if(!settings["session"]["manualBattle"].Bool() && !keepPlayer)
 	{
 		setPlayer(myFirstColor());
 		while(myFirstColor() != PlayerColor::CANNOT_DETERMINE)

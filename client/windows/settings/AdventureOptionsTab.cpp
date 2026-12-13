@@ -165,7 +165,7 @@ AdventureOptionsTab::AdventureOptionsTab()
 	addCallback("showMovePathChanged", [](bool value)
 	{
 		setBoolSetting("adventure", "showMovePath", value);
-		if (GAME->interface()->makingTurn && GAME->interface()->localState->getCurrentHero())
+		if (GAME->interface() && GAME->interface()->makingTurn && GAME->interface()->localState->getCurrentHero())
 			GAME->interface()->localState->erasePath(GAME->interface()->localState->getCurrentHero());
 		ENGINE->windows().totalRedraw();
 	});

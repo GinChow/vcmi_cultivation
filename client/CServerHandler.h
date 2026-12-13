@@ -220,7 +220,9 @@ public:
 
 	void startMapAfterConnection(std::shared_ptr<CMapInfo> to);
 	bool validateGameStart(bool allowOnlyAI = false) const;
-	void debugStartTest(std::string filename, bool save = false);
+	/// keepPlayer：本机玩家留在自己的座次上（主菜单“继续征程”）；命令行 --testmap/--testsave 不留，整局交给电脑。
+	/// keepPlayer 时由后台线程调用，查大厅窗口时要拿界面锁
+	void debugStartTest(std::string filename, bool save = false, bool keepPlayer = false);
 
 	void startGameplay(std::shared_ptr<CGameState> gameState);
 	std::optional<std::string> canQuickLoadGame(const std::string & path) const; // returns reason why not compatible, or nullopt if can

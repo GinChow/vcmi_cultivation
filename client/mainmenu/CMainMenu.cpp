@@ -43,6 +43,11 @@
 #include "../widgets/VideoWidget.h"
 #include "../windows/InfoWindows.h"
 #include "../windows/wiki/WikiWindow.h"
+#include "../windows/settings/SettingsMainWindow.h"
+#include "../windows/settings/KeyBindingsWindow.h"
+#include "render/CanvasImage.h"
+#include "render/IRenderHandler.h"
+#include "render/IFont.h"
 #include "../CServerHandler.h"
 
 #include "../CPlayerInterface.h"
@@ -63,6 +68,21 @@
 #include "../../lib/CRandomGenerator.h"
 #include "../../lib/GameLibrary.h"
 #include "../../lib/json/JsonUtils.h"
+#include "../../lib/StartInfo.h"
+#include "../../lib/TerrainHandler.h"
+#include "../../lib/callback/EditorCallback.h"
+#include "../../lib/filesystem/Filesystem.h"
+#include "../../lib/mapping/CMap.h"
+#include "../../lib/mapping/CMapHeader.h"
+#include "../../lib/mapping/CMapService.h"
+#include "../../lib/rmg/CMapGenOptions.h"
+#include "../../lib/serializer/CLoadFile.h"
+#include "../../lib/texts/TextOperations.h"
+
+#include <vcmi/Faction.h>
+#include <vcmi/FactionService.h>
+#include <vcmi/HeroType.h>
+#include <vcmi/HeroTypeService.h>
 
 
 ISelectionScreenInfo * SEL = nullptr;
@@ -103,6 +123,12 @@ void CMenuScreen::buildMenu()
 		images.push_back(image);
 	}
 
+	if(config["lastSave"].isStruct())
+	{
+		const auto & cardConfig = config["lastSave"];
+		lastSaveCard = std::make_shared<CLastSaveCard>(cardConfig, adjustNegativeCoordinate(cardConfig["x"].Integer(), cardConfig["y"].Integer()));
+	}
+
 	if(!config["video"].isNull())
 	{
 		Point videoPosition = adjustNegativeCoordinate(config["video"]["x"].Integer(), config["video"]["y"].Integer());
@@ -139,6 +165,7 @@ void CMenuScreen::onScreenResize()
 	tabs.reset();
 	videoPlayer.reset();
 	images.clear();
+	lastSaveCard.reset();
 	background.reset();
 
 	buildMenu();
@@ -177,6 +204,9 @@ void CMenuScreen::showAll(Canvas & to)
 
 void CMenuScreen::activate()
 {
+	// 从对局回到主菜单时存档卡换成刚存下的那份
+	if(lastSaveCard)
+		lastSaveCard->refresh();
 	CIntObject::activate();
 }
 
@@ -202,7 +232,8 @@ void CMenuScreen::keyPressed(EShortcut key)
 //function for std::string -> std::function conversion for main menu
 static std::function<void()> genCommand(CMenuScreen * menu, std::vector<std::string> menuType, const std::string & string)
 {
-	static const std::vector<std::string> commandType = {"to", "campaigns", "start", "load", "exit", "highscores", "wiki"};
+	static const std::vector<std::string> commandType = {"to", "campaigns", "start", "load", "exit", "highscores", "wiki",
+		"settings", "keybindings", "continue"};
 
 	static const std::vector<std::string> gameType = {"single", "multi", "campaign", "tutorial", "battle"};
 
@@ -275,6 +306,18 @@ static std::function<void()> genCommand(CMenuScreen * menu, std::vector<std::str
 			{
 				return []() { ENGINE->windows().createAndPushWindow<WikiWindow>(WikiWindow::Style::BLUE); };
 			}
+			case 7: //settings：主菜单左下“设置”圆章（2026-12-14）
+			{
+				return []() { CMainMenu::openSettings(); };
+			}
+			case 8: //keybindings：主菜单左下“快捷键”圆章
+			{
+				return []() { CMainMenu::openKeyBindings(); };
+			}
+			case 9: //continue：“继续征程”，读最新的存档直接开局
+			{
+				return []() { CMainMenu::continueLatestSave(); };
+			}
 			}
 		}
 	}
@@ -292,7 +335,11 @@ std::shared_ptr<CButton> CMenuEntry::createButton(CMenuScreen * parent, const Js
 		if(button["help"].isNumber() && button["help"].Float() > 0)
 			help = LIBRARY->generaltexth->zelp[(size_t)button["help"].Float()];
 		if(button["help"].isString() && !button["help"].String().empty())
-			help = {"", LIBRARY->generaltexth->translate(button["help"].String())};
+		{
+			// 文本 ID 就翻译；模组直接写的说明文字（水墨武侠主菜单的圆章，2026-12-14）原样用
+			const std::string & text = button["help"].String();
+			help = {"", LIBRARY->generaltexth->identifierExists(TextIdentifier(text)) ? LIBRARY->generaltexth->translate(text) : text};
+		}
 	}	
 
 	Point point = adjustNegativeCoordinate(button["x"].Integer(), button["y"].Integer());
@@ -517,6 +564,260 @@ void CMainMenu::openHighScoreScreen()
 {
 	ENGINE->windows().createAndPushWindow<CHighScoreScreen>(CHighScoreScreen::HighScorePage::SCENARIO);
 	return;
+}
+
+void CMainMenu::continueLatestSave()
+{
+	const std::string save = CLastSaveCard::findLatestSave();
+	if(save.empty())
+		return;
+
+	// 和命令行 --testsave 同一条路（CServerHandler::debugStartTest），只是保留本机玩家的座次，不交给电脑代打。
+	// 它要等大厅窗口出现再发开局，期间会睡眠轮询，所以放到后台线程，界面线程照常跑
+	logGlobal->info("Continue from latest save: %s", save);
+	std::thread([save]()
+	{
+		setThreadName("continueSave");
+		GAME->server().debugStartTest(save, true, true);
+	}).detach();
+}
+
+void CMainMenu::openSettings()
+{
+	ENGINE->windows().createAndPushWindow<SettingsMainWindow>();
+}
+
+void CMainMenu::openKeyBindings()
+{
+	ENGINE->windows().createAndPushWindow<KeyBindingsWindow>();
+}
+
+std::string CLastSaveCard::findLatestSave(std::time_t * time)
+{
+	// 存档目录可能在启动之后才有新文件（刚玩完一局回来），先刷新这一段的文件索引
+	CResourceHandler::get()->updateFilteredFiles([](const std::string & mount)
+	{
+		return boost::algorithm::starts_with(mount, "SAVES/");
+	});
+	const auto files = CResourceHandler::get()->getFilteredFiles([](const ResourcePath & ident)
+	{
+		return ident.getType() == EResType::SAVEGAME;
+	});
+
+	std::string best;
+	std::time_t bestTime = 0;
+	for(const auto & file : files)
+	{
+		const std::time_t t = CResourceHandler::get()->getLastWriteTime(file);
+		if(best.empty() || t > bestTime)
+		{
+			best = file.getName();
+			bestTime = t;
+		}
+	}
+	if(time)
+		*time = bestTime;
+	return best;
+}
+
+namespace
+{
+/// 存档的舆图缩略：存档里记的原舆图文件还在（不是随机图、不是征途）就按地形色画一张，读不出来返回空
+std::shared_ptr<CanvasImage> createSaveMinimap(const StartInfo & startInfo)
+{
+	if(startInfo.createRandomMap() || startInfo.campState || startInfo.fileURI.empty())
+		return nullptr;
+	const ResourcePath res(startInfo.fileURI, EResType::MAP);
+	if(!CResourceHandler::get()->existsResource(res))
+		return nullptr;
+	try
+	{
+		CMapService mapService;
+		std::unique_ptr<CMap> map;
+		auto cb = std::make_unique<EditorCallback>(map.get());
+		map = mapService.loadMap(res, cb.get());
+		auto image = ENGINE->renderHandler().createImage(Point(map->width, map->height), CanvasScalingPolicy::IGNORE);
+		auto canvas = image->getCanvas();
+		for(int y = 0; y < map->height; ++y)
+			for(int x = 0; x < map->width; ++x)
+			{
+				const TerrainTile & tile = map->getTile(int3(x, y, 0));
+				const bool blocked = tile.blocked() && !tile.visitable();
+				const ColorRGBA c = blocked ? tile.getTerrain()->minimapBlocked : tile.getTerrain()->minimapUnblocked;
+				// 原版小地图色很深（草地 0,66,0），水墨卡上像一块黑绿：和宣纸色对半调，成旧舆图的淡彩
+				const ColorRGBA paper(233, 223, 198);
+				auto mix = [](uint8_t a, uint8_t b) { return static_cast<uint8_t>((a * 11 + b * 9) / 20); };
+				canvas.drawPoint(Point(x, y), ColorRGBA(mix(c.r, paper.r), mix(c.g, paper.g), mix(c.b, paper.b)));
+			}
+		return image;
+	}
+	catch(const std::exception & e)
+	{
+		logGlobal->warn("Failed to build preview for save map %s: %s", startInfo.fileURI, e.what());
+		return nullptr;
+	}
+}
+
+std::string relativeTime(const JsonNode & texts, std::time_t when)
+{
+	const auto age = std::max<long long>(0, static_cast<long long>(std::time(nullptr) - when));
+	auto fill = [](const std::string & pattern, long long value)
+	{
+		return boost::str(boost::format(pattern) % value);
+	};
+	if(age < 60)
+		return texts["justNow"].String();
+	if(age < 3600)
+		return fill(texts["minutes"].String(), age / 60);
+	if(age < 86400)
+		return fill(texts["hours"].String(), age / 3600);
+	if(age < 86400 * 30)
+		return fill(texts["days"].String(), age / 86400);
+	return TextOperations::getFormattedDateTimeLocal(when);
+}
+}
+
+CLastSaveCard::CLastSaveCard(const JsonNode & config, const Point & position)
+	: CIntObject(0, position), config(config)
+{
+	OBJECT_CONSTRUCTION;
+	if(config["background"].isString())
+	{
+		background = std::make_shared<CPicture>(ImagePath::fromJson(config["background"]), Point(0, 0));
+		pos.w = background->pos.w;
+		pos.h = background->pos.h;
+	}
+
+	const int textWidth = config["textWidth"].isNumber() ? config["textWidth"].Integer() : 0;
+	auto makeLabel = [textWidth](const JsonNode & node, EFonts fallback)
+	{
+		return std::make_shared<CLabel>(node["x"].Integer(), node["y"].Integer(), WidgetLayout::font(node["font"], fallback),
+			ETextAlignment::TOPLEFT, WidgetLayout::color(node["color"], Colors::WHITE), "", textWidth);
+	};
+	title = makeLabel(config["title"], FONT_SMALL);
+	line1 = makeLabel(config["line1"], FONT_TINY);
+	line2 = makeLabel(config["line2"], FONT_TINY);
+
+	const auto & b = config["button"];
+	if(b.isStruct())
+	{
+		std::pair<std::string, std::string> help = {"", b["help"].String()};
+		button = std::make_shared<CButton>(Point(b["x"].Integer(), b["y"].Integer()), AnimationPath::fromJson(b["name"]), help,
+			[](){ CMainMenu::continueLatestSave(); }, ENGINE->shortcuts().findShortcut(b["shortcut"].String()));
+		button->setHoverable(true);
+		button->setRedrawParent(true);
+	}
+	refresh();
+}
+
+void CLastSaveCard::refresh()
+{
+	std::time_t time = 0;
+	const std::string save = findLatestSave(&time);
+	if(initialized && save == shownSave && time == shownTime)
+		return;
+	initialized = true;
+	shownSave = save;
+	shownTime = time;
+
+	OBJECT_CONSTRUCTION;
+	const auto & texts = config["texts"];
+	const auto & pv = config["preview"];
+	const Rect previewRect(pv["x"].Integer(), pv["y"].Integer(), pv["w"].Integer(), pv["h"].Integer());
+	preview.reset();
+
+	if(save.empty())
+	{
+		title->setText(texts["noSave"].String());
+		line1->setText("");
+		line2->setText("");
+		if(button)
+			button->block(true);
+		redraw();
+		return;
+	}
+	if(button)
+		button->block(false);
+
+	std::string mapName;
+	std::string who;
+	std::shared_ptr<CanvasImage> minimap;
+	try
+	{
+		CLoadFile lf(*CResourceHandler::get()->getResourceName(ResourcePath(save, EResType::SAVEGAME)), nullptr);
+		CMapHeader mapHeader;
+		StartInfo startInfo;
+		lf.load(mapHeader);
+		lf.load(startInfo);
+		mapName = mapHeader.name.toString(&GAME->translator());
+		for(const auto & [color, player] : startInfo.playerInfos)
+		{
+			if(!player.isControlledByHuman())
+				continue;
+			std::vector<std::string> parts;
+			if(player.hero.hasValue())
+				parts.push_back(LIBRARY->heroTypes()->getById(player.hero)->getNameTranslated());
+			if(player.castle.hasValue())
+				parts.push_back(LIBRARY->factions()->getById(player.castle)->getNameTranslated());
+			who = boost::algorithm::join(parts, " · ");
+			break;
+		}
+		minimap = createSaveMinimap(startInfo);
+	}
+	catch(const std::exception & e)
+	{
+		logGlobal->warn("Failed to read save header %s: %s", save, e.what());
+	}
+
+	// 存档名：取文件名（不含目录），自动存档换成 texts.autosave
+	std::string saveName = save.substr(save.find_last_of('/') + 1);
+	if(boost::algorithm::istarts_with(saveName, "Autosave"))
+		saveName = texts["autosave"].String();
+
+	// 放不下的尾巴换成省略号（CLabel 的 maxWidth 只会硬截）
+	const int width = config["textWidth"].isNumber() ? static_cast<int>(config["textWidth"].Integer()) : 0;
+	auto fit = [width](const std::shared_ptr<CLabel> & label, std::string text)
+	{
+		const auto & font = ENGINE->renderHandler().loadFont(label->font);
+		if(width > 0 && font->getStringWidth(text) > width)
+		{
+			while(!text.empty() && font->getStringWidth(text + "…") > width)
+				TextOperations::trimRightUnicode(text);
+			boost::algorithm::trim_right(text);
+			text += "…";
+		}
+		label->setText(text);
+	};
+	fit(title, mapName.empty() ? saveName : mapName);
+	fit(line1, who.empty() ? saveName : who);
+	fit(line2, relativeTime(texts, time) + (who.empty() ? "" : " · " + saveName));
+
+	if(minimap)
+	{
+		auto picture = std::make_shared<CPicture>(minimap, previewRect.topLeft());
+		// 等比放大到盖满缩略框，居中裁掉多出的一边
+		const Point size = minimap->dimensions();
+		const double scale = std::max(double(previewRect.w) / size.x, double(previewRect.h) / size.y);
+		const Point scaled(std::ceil(size.x * scale), std::ceil(size.y * scale));
+		picture->scaleTo(scaled);
+		picture->srcRect = Rect((scaled.x - previewRect.w) / 2, (scaled.y - previewRect.h) / 2, previewRect.w, previewRect.h);
+		picture->pos.w = previewRect.w;
+		picture->pos.h = previewRect.h;
+		preview = picture;
+	}
+	else if(pv["fallback"].isString())
+		preview = std::make_shared<CPicture>(ImagePath::fromJson(pv["fallback"]), previewRect.topLeft());
+
+	// 缩略图建在子控件末尾（最上层），把文字和按钮再挪回它上面
+	if(preview)
+	{
+		moveChildForeground(title.get());
+		moveChildForeground(line1.get());
+		moveChildForeground(line2.get());
+		if(button)
+			moveChildForeground(button.get());
+	}
+	redraw();
 }
 
 std::shared_ptr<CPicture> CMainMenu::createPicture(const JsonNode & config)
@@ -974,9 +1275,14 @@ void CLoadingScreen::buildInkProgress(const JsonNode & config)
 	progressCenterY = adjustNegativeCoordinate(0, config["y"].Integer()).y;
 	const int offsetX = config["x"].Integer();
 
-	auto centered = [this, offsetX](const std::shared_ptr<CPicture> & picture)
+	// "left"：槽左边贴屏幕左边这么远（水墨武侠载入画面的通栏细进度条，2026-12-14）；不给时槽与墨笔各自水平居中
+	const bool leftAligned = config["left"].isNumber();
+	const int left = static_cast<int>(config["left"].Integer());
+	progressFillInset = static_cast<int>(config["fillInset"].Integer());
+	auto centered = [this, offsetX, leftAligned, left](const std::shared_ptr<CPicture> & picture)
 	{
-		picture->moveTo(Point(pos.x + (pos.w - picture->pos.w) / 2 + offsetX, pos.y + progressCenterY - picture->pos.h / 2));
+		const int x = leftAligned ? left : (pos.w - picture->pos.w) / 2 + offsetX;
+		picture->moveTo(Point(pos.x + x, pos.y + progressCenterY - picture->pos.h / 2));
 	};
 
 	if(config["track"].isString())
@@ -987,6 +1293,8 @@ void CLoadingScreen::buildInkProgress(const JsonNode & config)
 
 	progressFill = std::make_shared<CPicture>(ImagePath::fromJson(config["fill"]), Point(0, 0));
 	centered(progressFill);
+	if(leftAligned)
+		progressFill->moveBy(Point(progressFillInset, 0));
 
 	if(config["tip"].isString())
 		progressTip = std::make_shared<CPicture>(ImagePath::fromJson(config["tip"]), Point(0, 0));
@@ -1005,11 +1313,22 @@ void CLoadingScreen::buildTexts(const JsonNode & config)
 	OBJECT_CONSTRUCTION;
 
 	// 状态字与提示都水平居中，"y" 是文字中线（负数从底边算）
-	auto makeLabel = [this](const JsonNode & node, EFonts defaultFont, const std::string & text)
+	// "align": "left" 时 (x, y) 是文字左上角（负数从右 / 下边算），给了 "width" 就按这么宽折行；
+	// 不给 align 时照旧水平居中、"x" 是相对屏幕中线的偏移、"y" 是文字中线
+	auto makeLabel = [this](const JsonNode & node, EFonts defaultFont, const std::string & text) -> std::shared_ptr<CLabel>
 	{
+		const EFonts font = WidgetLayout::font(node["font"], defaultFont);
+		const ColorRGBA color = WidgetLayout::color(node["color"], Colors::WHITE);
+		if(node["align"].String() == "left")
+		{
+			const Point at = adjustNegativeCoordinate(node["x"].Integer(), node["y"].Integer());
+			if(node["width"].isNumber())
+				return std::make_shared<CMultiLineLabel>(Rect(at.x, at.y, node["width"].Integer(), node["height"].isNumber() ? node["height"].Integer() : 40),
+					font, ETextAlignment::TOPLEFT, color, text);
+			return std::make_shared<CLabel>(at.x, at.y, font, ETextAlignment::TOPLEFT, color, text);
+		}
 		const Point center(pos.w / 2 + static_cast<int>(node["x"].Integer()), adjustNegativeCoordinate(0, node["y"].Integer()).y);
-		return std::make_shared<CLabel>(center.x, center.y, WidgetLayout::font(node["font"], defaultFont), ETextAlignment::CENTER,
-			WidgetLayout::color(node["color"], Colors::WHITE), text);
+		return std::make_shared<CLabel>(center.x, center.y, font, ETextAlignment::CENTER, color, text);
 	};
 
 	const auto & status = config["status"];
@@ -1022,6 +1341,15 @@ void CLoadingScreen::buildTexts(const JsonNode & config)
 		statusLabel = makeLabel(status, FONT_BIG, statusText);
 	}
 
+	// "percent"：百分比单独一个标签，状态字就只写 "status".text
+	const auto & percent = config["percent"];
+	if(percent.isStruct())
+	{
+		statusPercent = false;
+		percentSuffix = percent["suffix"].String();
+		percentLabel = makeLabel(percent, FONT_BIG, "0" + percentSuffix);
+	}
+
 	const auto & hint = config["hint"];
 	if(hint.isStruct() && !hint["texts"].Vector().empty())
 	{
@@ -1029,7 +1357,33 @@ void CLoadingScreen::buildTexts(const JsonNode & config)
 		hintLabel = makeLabel(hint, FONT_SMALL, hint["prefix"].String() + text);
 	}
 
+	buildMapName(config["mapName"]);
 	updateInkProgress();
+}
+
+void CLoadingScreen::buildMapName(const JsonNode & config)
+{
+	if(!config.isStruct() || !GAME->server().mi)
+		return;
+
+	OBJECT_CONSTRUCTION;
+	// 舆图名竖排：一字一个标签，(x, y) 是第一个字的上沿中点，往下每字 "step"；空格和半角符号跳过，最多 "maxChars" 个字
+	const std::string name = GAME->server().mi->getNameTranslated(&GAME->translator());
+	const Point start = adjustNegativeCoordinate(config["x"].Integer(), config["y"].Integer());
+	const int step = config["step"].isNumber() ? config["step"].Integer() : 30;
+	const size_t maxChars = config["maxChars"].isNumber() ? config["maxChars"].Integer() : 8;
+	const EFonts font = WidgetLayout::font(config["font"], FONT_BIG);
+	const ColorRGBA color = WidgetLayout::color(config["color"], Colors::WHITE);
+	for(size_t i = 0; i < name.size() && mapNameLabels.size() < maxChars;)
+	{
+		const size_t size = std::max<size_t>(1, TextOperations::getUnicodeCharacterSize(name[i]));
+		const std::string ch = name.substr(i, size);
+		i += size;
+		if(size == 1 && !std::isalnum(static_cast<unsigned char>(ch[0])))
+			continue;
+		const int y = start.y + static_cast<int>(mapNameLabels.size()) * step;
+		mapNameLabels.push_back(std::make_shared<CLabel>(start.x, y, font, ETextAlignment::TOPCENTER, color, ch));
+	}
 }
 
 bool CLoadingScreen::updateInkProgress()
@@ -1041,6 +1395,12 @@ bool CLoadingScreen::updateInkProgress()
 	{
 		shownPercent = percent;
 		statusLabel->setText(statusText + statusSeparator + std::to_string(percent) + "%");
+		changed = true;
+	}
+	if(percentLabel && percent != shownPercent)
+	{
+		shownPercent = percent;
+		percentLabel->setText(std::to_string(percent) + percentSuffix);
 		changed = true;
 	}
 
@@ -1078,7 +1438,7 @@ void CLoadingScreen::tick(uint32_t msPassed)
 		}
 	}
 
-	if(progressFill || statusPercent)
+	if(progressFill || statusPercent || percentLabel)
 	{
 		const float target = float(get()) / 255.f;
 		if(finished())
@@ -1111,7 +1471,7 @@ void CLoadingScreen::showAll(Canvas & to)
 	CWindowObject::showAll(to);
 
 	// 原版一格格的进度块没有平滑，完成时画一次就算满格
-	if(finished() && (shownProgress >= 1.f || !(progressFill || statusPercent)))
+	if(finished() && (shownProgress >= 1.f || !(progressFill || statusPercent || percentLabel)))
 		completeShown = true;
 }
 

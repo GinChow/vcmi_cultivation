@@ -36,6 +36,29 @@ enum class ELoadMode : ui8
 	NONE = 0, SINGLE, MULTI, CAMPAIGN, TUTORIAL
 };
 
+/// 主菜单右下的最近存档卡（配置 "lastSave"，2026-12-14 水墨武侠主菜单）：舆图缩略、舆图名、修士与宗门、存档时间，
+/// 以及“继续征程”按钮（读最新的存档直接开局）。没有存档时文字换成 texts.noSave、按钮变灰。
+class CLastSaveCard : public CIntObject
+{
+	const JsonNode & config;
+	std::shared_ptr<CPicture> background;
+	std::shared_ptr<CPicture> preview;
+	std::shared_ptr<CLabel> title;
+	std::shared_ptr<CLabel> line1;
+	std::shared_ptr<CLabel> line2;
+	std::shared_ptr<CButton> button;
+	std::string shownSave;
+	std::time_t shownTime = 0;
+	bool initialized = false;
+
+public:
+	CLastSaveCard(const JsonNode & config, const Point & position);
+	/// 重新找最新的存档并刷新卡面（回到主菜单时调用；存档没变就什么也不做）
+	void refresh();
+	/// 最新的存档（按文件修改时间，含自动存档）的资源名；没有存档时返回空
+	static std::string findLatestSave(std::time_t * time = nullptr);
+};
+
 /// The main menu screens listed in the EState enum
 class CMenuScreen : public CWindowObject
 {
@@ -47,6 +70,8 @@ class CMenuScreen : public CWindowObject
 	std::vector<std::shared_ptr<CPicture>> images;
 	/// 配置 "covered"：被大厅、征途等窗口盖住时只画背景再叠这张压暗图，不画菜单项和装饰图（为空时保持原版）
 	std::shared_ptr<CPicture> coveredOverlay;
+	/// 配置 "lastSave"：右下的最近存档卡与“继续征程”（为空时不建）
+	std::shared_ptr<CLastSaveCard> lastSaveCard;
 
 	std::shared_ptr<CIntObject> createTab(size_t index);
 	void buildMenu();
@@ -187,6 +212,11 @@ public:
 	static void openCampaignLobby(std::shared_ptr<CampaignState> campaign);
 	static void startTutorial();
 	static void openHighScoreScreen();
+	/// 读最新的存档（含自动存档）直接开局，不经过载入列表（主菜单“继续征程”，2026-12-14）
+	static void continueLatestSave();
+	/// 在主菜单里打开设置窗口 / 快捷键窗口（不在对局里：存读档、重开、回主菜单键变灰）
+	static void openSettings();
+	static void openKeyBindings();
 	void openCampaignScreen(std::string name);
 
 	static std::shared_ptr<CPicture> createPicture(const JsonNode & config);
@@ -253,11 +283,19 @@ class CLoadingScreen : virtual public CWindowObject, virtual public Load::Progre
 	std::string statusSeparator;
 	bool statusPercent = false;
 	std::shared_ptr<CLabel> hintLabel;
+	/// 配置 "percent"：百分比单独一个标签（大号数字），状态字只写 "status".text；"suffix" 接在数字后面
+	std::shared_ptr<CLabel> percentLabel;
+	std::string percentSuffix;
+	/// 配置 "mapName"：舆图名竖排，一字一个标签（水墨武侠载入画面，2026-12-14）
+	std::vector<std::shared_ptr<CLabel>> mapNameLabels;
+	/// 配置 "progress"."fillInset"：亮条相对槽左边的缩进（"left" 左对齐时用）
+	int progressFillInset = 0;
 
 	ImagePath getBackground();
 	void buildScalableBackground(const ImagePath & background);
 	void buildInkProgress(const JsonNode & config);
 	void buildTexts(const JsonNode & config);
+	void buildMapName(const JsonNode & config);
 	/// 按 shownProgress 摆墨笔露出的长度、笔尖光与百分比；有变化时返回 true
 	bool updateInkProgress();
 

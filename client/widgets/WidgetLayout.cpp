@@ -86,7 +86,9 @@ EFonts font(const JsonNode & node, EFonts fallback)
 	if(!node.isString())
 		return fallback;
 	static const std::map<std::string, EFonts> names = {
-		{"big", FONT_BIG}, {"medium", FONT_MEDIUM}, {"small", FONT_SMALL}, {"tiny", FONT_TINY}, {"calisto", FONT_CALLI}};
+		{"big", FONT_BIG}, {"medium", FONT_MEDIUM}, {"small", FONT_SMALL}, {"tiny", FONT_TINY}, {"calisto", FONT_CALLI},
+		// 原版只给制作群、英名录用的两个字槽；水墨武侠界面把 CREDITS 换成毛笔字（模组 fonts.json），当大号题字用（2026-12-14）
+		{"credits", FONT_CREDITS}, {"highScore", FONT_HIGH_SCORE}};
 	auto it = names.find(node.String());
 	return it == names.end() ? fallback : it->second;
 }

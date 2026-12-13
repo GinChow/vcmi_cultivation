@@ -13,6 +13,7 @@
 #include "../CWindowObject.h"
 #include "../../../lib/json/JsonNode.h"
 #include "../../../lib/texts/MetaString.h"
+#include "../../../lib/FunctionList.h"
 
 class CFilledTexture;
 class CButton;
@@ -59,6 +60,8 @@ private:
 
 public:
 	KeyBindingsWindow();
+	/// 确认框：对局里用玩家界面的（带玩家色），主菜单里打开时（没有对局）用通用的（2026-12-14）
+	static void askYesNo(const std::string & text, const CFunctionList<void()> & onYes, const CFunctionList<void()> & onNo);
 };
 
 class KeyBindingsEditWindow : public CWindowObject

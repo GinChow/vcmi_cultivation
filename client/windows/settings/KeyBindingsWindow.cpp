@@ -64,12 +64,20 @@ KeyBindingsWindow::KeyBindingsWindow()
 	buttonReset = std::make_shared<CButton>(Point(411, 403), AnimationPath::builtin("settingsWindow/button80"), std::make_pair("", MetaString::createFromTextID("vcmi.keyBindings.reset.help").toString(&GAME->translator())));
 	buttonReset->setOverlay(std::make_shared<CLabel>(0, 0, FONT_MEDIUM, ETextAlignment::CENTER, Colors::YELLOW, MetaString::createFromTextID("vcmi.keyBindings.reset").toString(&GAME->translator())));
 	buttonReset->addCallback([this](){
-		GAME->interface()->showYesNoDialog(MetaString::createFromTextID("vcmi.keyBindings.resetConfirm").toString(&GAME->translator()), [this](){
+		KeyBindingsWindow::askYesNo(MetaString::createFromTextID("vcmi.keyBindings.resetConfirm").toString(&GAME->translator()), [this](){
 			resetKeyBinding();
 		}, nullptr);
 	});
 
 	fillList(0);
+}
+
+void KeyBindingsWindow::askYesNo(const std::string & text, const CFunctionList<void()> & onYes, const CFunctionList<void()> & onNo)
+{
+	if(GAME->interface())
+		GAME->interface()->showYesNoDialog(text, onYes, onNo);
+	else
+		CInfoWindow::showYesNoDialog(text, {}, onYes, onNo);
 }
 
 void KeyBindingsWindow::fillList(int start)
@@ -94,7 +102,7 @@ void KeyBindingsWindow::fillList(int start)
 						str.replaceTextID("vcmi.keyBindings.keyBinding." + id);
 						str.replaceRawString(keyName);
 
-						GAME->interface()->showYesNoDialog(str.toString(&GAME->translator()), [this, group, id, keyName](){
+						KeyBindingsWindow::askYesNo(str.toString(&GAME->translator()), [this, group, id, keyName](){
 							setKeyBinding(id, group->first, keyName, true);
 						}, [this, group, id, keyName](){
 							setKeyBinding(id, group->first, keyName, false);
