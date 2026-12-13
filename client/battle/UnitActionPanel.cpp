@@ -66,7 +66,10 @@ UnitActionPanel::UnitActionPanel(BattleInterface & owner, const JsonNode & right
 
 	const int key = right["key"].Integer();
 	const int pitch = right["keyPitch"].Integer();
-	pos = Rect(pos.topLeft(), Point(deskSlots * pitch - (pitch - key), key));
+	// 水墨书案不放移动、攻击、射击等动作键（点战场与单位旁的行动菜单就够），actionSlots 写 0
+	if(right["actionSlots"].isNumber())
+		deskSlots = std::max<int>(0, right["actionSlots"].Integer());
+	pos = Rect(pos.topLeft(), Point(std::max(0, deskSlots * pitch - (pitch - key)), key));
 }
 
 Point UnitActionPanel::slotPosition(int index) const
@@ -217,7 +220,7 @@ void UnitActionPanel::setPossibleActions(const std::vector<PossiblePlayerBattleA
 	// 整案上排只有 deskSlots 枚键：放不下时先去掉“察看”（右键兵种同样能看），再从后往前去掉
 	if(desk && static_cast<int>(buttons.size()) > deskSlots)
 	{
-		if(buttons.size() > beforeInfo)
+		if(buttons.size() > beforeInfo && !buttons.empty())
 			buttons.pop_back();
 		if(static_cast<int>(buttons.size()) > deskSlots)
 			buttons.resize(deskSlots);

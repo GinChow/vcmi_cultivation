@@ -14,6 +14,7 @@
 #include "BattleActionsController.h"
 #include "BattleConsole.h"
 #include "BattleDesk.h"
+#include "../gui/ShortcutHandler.h"
 #include "BattleFieldController.h"
 #include "BattleInterface.h"
 #include "BattleLogScroll.h"
@@ -214,6 +215,9 @@ void BattleWindow::createDesk()
 		field->replaceBackground(ImagePath::fromJson(wide["field"]));
 
 	desk = std::make_shared<BattleDesk>(owner, deskConfig);
+	enemyBanner.reset();
+	if(deskConfig["enemy"].isStruct())
+		enemyBanner = std::make_shared<BattleEnemyBanner>(owner, deskConfig["enemy"]);
 
 	// 悬停说明一行要画在书案之后；换分辨率重排时留着原来的控件（战报都在里面），挪到最上层
 	if(!console)
@@ -358,6 +362,19 @@ void BattleWindow::createDeskButtons()
 
 	// 右段下排：设置、议和、遁走、托管；中段左端功法谱。
 	// 防御 / 待机、布阵的下一队 / 结束布阵都在单位旁的行动菜单里（BattleActionMenu），书案上不再放长键；快捷键照旧
+	// 水墨书案（right.buttons，概念图 06）：右段的键按列表摆（圆章四枚 + 防御、等待两张纸条键），位置相对右段左上角
+	const auto & list = deskConfig["right"]["buttons"];
+	if(list.isVector())
+	{
+		const Point origin = desk->rightPanelPosition();
+		for(const auto & entry : list.Vector())
+			addDeskButton(entry["name"].String(), origin + Point(entry["x"].Integer(), entry["y"].Integer()), entry["image"], entry["help"].String(),
+				ENGINE->shortcuts().findShortcut(entry["shortcut"].String()));
+		// 功法谱键：书案中段“功法”两字
+		addDeskButton("deskCast", desk->bookPosition(), deskConfig["center"]["bookImage"], "core.help.385", EShortcut::BATTLE_CAST_SPELL);
+		return;
+	}
+
 	const auto & keys = deskConfig["right"]["keys"];
 	const int pitch = deskConfig["right"]["keyPitch"].Integer();
 	const Point system = desk->systemKeysPosition();

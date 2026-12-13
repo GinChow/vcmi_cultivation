@@ -25,6 +25,8 @@
 #include "render/IRenderHandler.h"
 #include "../widgets/GraphicalPrimitiveCanvas.h"
 #include "../widgets/Images.h"
+#include "../widgets/WidgetLayout.h"
+#include "../adventureMap/InkHud.h"
 #include "../widgets/TextControls.h"
 #include "../windows/CCreatureWindow.h"
 
@@ -95,7 +97,8 @@ StackQueue::StackQueue(BattleInterface & owner, const JsonNode & queue, int left
 	if(column)
 	{
 		const int width = std::max({card.x, active.x, plaque.x});
-		deskArea = Rect(screenWidth - 8 - width, top, width, std::max(active.y, deskTop - 6 - top));
+		const int right = queue["right"].isNumber() ? static_cast<int>(queue["right"].Integer()) : 8;
+		deskArea = Rect(screenWidth - right - width, top, width, std::max(active.y, deskTop - 6 - top));
 		deskCapacity = std::clamp(1 + (deskArea.h - active.y) / (card.y + gap), 1, 19);
 	}
 	else
@@ -452,8 +455,56 @@ StackQueue::StackBox::StackBox(StackQueue * owner, bool large)
 	roundRect->disable();
 }
 
+void StackQueue::StackBox::buildInk()
+{
+	OBJECT_CONSTRUCTION;
+	// 水墨出手顺序（概念图 06）：卡片就是一枚圆头像，外压阵营色环；当前出手的大一号，再套一圈朱砂旋环
+	amount.reset();
+	icon.reset();
+	background.reset();
+	inkFace.reset();
+	inkRing.reset();
+	inkActive.reset();
+
+	const auto & style = owner->deskStyle;
+	const auto & ink = style["ink"];
+	const Point size = BattleDeskJson::point(largeCard ? style["cardActive"] : style["card"]);
+	pos.w = size.x;
+	pos.h = size.y;
+	if(!boundUnitID)
+		return;
+
+	const int inset = ink["faceInset"].Integer();
+	std::shared_ptr<IImage> face;
+	if(iconGroup == 0)
+		face = ENGINE->renderHandler().loadImage(AnimationPath::builtin("TWCRPORT"), iconFrame, 0, EImageBlitMode::COLORKEY);
+	if(!face)
+		face = ENGINE->renderHandler().loadImage(AnimationPath::builtin("CPRSMALL"), iconFrame, iconGroup, EImageBlitMode::COLORKEY);
+	background = InkHud::Sprite::read(ink["under"]).create();
+	inkFace = std::make_shared<CCoverImage>(face, Rect(inset, inset, size.x - 2 * inset, size.y - 2 * inset), true);
+
+	// 环色分敌我（不分攻守）：己方青绿、对方朱红
+	const bool ally = unitSide == owner->owner.getBattle()->battleGetMySide();
+	const auto & ringNode = ink[largeCard ? (ally ? "allyRingActive" : "enemyRingActive") : (ally ? "allyRing" : "enemyRing")];
+	if(ringNode.isString())
+		inkRing = std::make_shared<CPicture>(ImagePath::fromJson(ringNode), Point(0, 0));
+	if(largeCard && ink["activeRing"].isStruct())
+	{
+		inkActive = std::make_shared<CPicture>(ImagePath::fromJson(ink["activeRing"]["image"]), WidgetLayout::point(ink["activeRing"], Point()));
+	}
+
+	const auto & amountNode = ink["amount"];
+	amount = std::make_shared<CLabel>(size.x + amountNode["x"].Integer(), size.y + amountNode["y"].Integer(), WidgetLayout::font(amountNode["font"], FONT_SMALL),
+		ETextAlignment::BOTTOMRIGHT, WidgetLayout::color(amountNode["color"], Colors::WHITE), amountText);
+}
+
 void StackQueue::StackBox::buildDesk()
 {
+	if(owner->deskStyle["ink"].isStruct())
+	{
+		buildInk();
+		return;
+	}
 	OBJECT_CONSTRUCTION;
 	// 卡片图里已画好米色头像底、泥金框（当前出手朱砂框）和石青数量牌，头像、数量由这里叠上去；换大小卡时旧的整套拆掉重建
 	amount.reset();
@@ -493,8 +544,11 @@ StackQueue::RoundPlaque::RoundPlaque(const JsonNode & style, uint32_t round)
 	picture = std::make_shared<CPicture>(ImagePath::fromJson(style["roundImage"]), Point(0, 0));
 	pos.w = picture->pos.w;
 	pos.h = picture->pos.h;
-	const std::string text = boost::str(boost::format(LIBRARY->generaltexth->translate("cultivation.battleDesk.queueRound")) % round);
-	label = std::make_shared<CLabel>(pos.w / 2, pos.h / 2, FONT_SMALL, ETextAlignment::CENTER, BattleDeskJson::color(style["colors"]["round"], ColorRGBA(240, 224, 178)), text);
+	// 水墨样式写“第二轮”（中文数字），原样式写阿拉伯数字
+	const std::string number = style["ink"].isStruct() ? WidgetLayout::chineseNumber(static_cast<int>(round)) : std::to_string(round);
+	const std::string text = boost::str(boost::format(LIBRARY->generaltexth->translate("cultivation.battleDesk.queueRound")) % number);
+	label = std::make_shared<CLabel>(pos.w / 2, pos.h / 2, WidgetLayout::font(style["roundFont"], FONT_SMALL), ETextAlignment::CENTER,
+		BattleDeskJson::color(style["colors"]["round"], ColorRGBA(240, 224, 178)), text);
 }
 
 void StackQueue::StackBox::setUnit(const battle::Unit * unit, size_t turn, std::optional<ui32> currentTurn)
@@ -502,22 +556,33 @@ void StackQueue::StackBox::setUnit(const battle::Unit * unit, size_t turn, std::
 	if(owner->desk)
 	{
 		boundUnitID = unit ? std::optional<uint32_t>(unit->unitId()) : std::nullopt;
-		icon->visible = unit != nullptr;
+		if(icon)
+			icon->visible = unit != nullptr;
 		if(unit)
 		{
 			iconFrame = unit->creatureIconIndex();
 			iconGroup = 0;
-			icon->setFrame(iconFrame, iconGroup);
 			if(unit->isTurret())
 			{
 				iconFrame = owner->getSiegeShooterIconID();
 				iconGroup = 1;
-				icon->setFrame(iconFrame, iconGroup);
 			}
+			if(icon)
+				icon->setFrame(iconFrame, iconGroup);
 			amountText = TextOperations::formatMetric(unit->getCount(), 4);
+			unitSide = unit->unitSide();
 		}
 		else
+		{
 			amountText.clear();
+			unitSide.reset();
+		}
+		if(owner->deskStyle["ink"].isStruct())
+		{
+			buildInk();
+			redraw();
+			return;
+		}
 		amount->setText(amountText);
 		return;
 	}
@@ -594,6 +659,18 @@ void StackQueue::StackBox::showAll(Canvas & to)
 {
 	CIntObject::showAll(to);
 
+	if(owner->desk && owner->deskStyle["ink"].isStruct())
+	{
+		// 水墨样式：阵营已由色环标出；悬停（或战场上悬停到这一队）时压一圈泥金环
+		const auto & hover = owner->deskStyle["ink"]["hoverRing"];
+		if(boundUnitID && hover.isString() && vstd::contains(owner->owner.stacksController->getHoveredStacksUnitIds(), *boundUnitID))
+		{
+			auto ring = ENGINE->renderHandler().loadImage(ImagePath::fromJson(hover), EImageBlitMode::COLORKEY);
+			ring->scaleTo(pos.dimensions(), EScalingAlgorithm::BILINEAR);
+			to.draw(ring, pos.topLeft());
+		}
+		return;
+	}
 	if(owner->desk)
 	{
 		// 数量牌上沿一道细线标阵营；悬停（或战场上悬停到这一队）时描一圈泥金
@@ -627,7 +704,9 @@ void StackQueue::StackBox::show(Canvas & to)
 {
 	CIntObject::show(to);
 
-	if(isBoundUnitHighlighted())
+	if(owner->desk && owner->deskStyle["ink"].isStruct())
+		return;
+	if(background && isBoundUnitHighlighted())
 		to.drawBorder(background->pos, BattleTheme::color("queueActive", owner->jadeTheme ? ColorRGBA(164, 67, 54) : Colors::CYAN), 2);
 }
 

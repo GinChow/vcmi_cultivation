@@ -55,8 +55,14 @@ class StackQueue : public CIntObject
 		size_t iconFrame = 0;
 		size_t iconGroup = 0;
 		std::string amountText;
+		/// 水墨样式（deskStyle 有 "ink" 段）：圆头像 + 阵营色环（当前出手再套朱砂旋环）+ 右下角人数，卡底透明
+		std::shared_ptr<CIntObject> inkFace;
+		std::shared_ptr<CPicture> inkRing;
+		std::shared_ptr<CPicture> inkActive;
+		std::optional<BattleSide> unitSide;
 		/// 整案样式：建背景、头像、数量（换大小卡时整套重建）
 		void buildDesk();
+		void buildInk();
 
 	public:
 		/// large：整案样式下第一格是当前出手，换大一号、朱砂框的卡图

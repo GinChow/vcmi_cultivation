@@ -60,6 +60,9 @@ class BattleStacksController
 	/// unitBars.onTop：true 压在所有单位之上画（总看得见，但同一列下两行那个兵的头会顶在条上）；false 按所在行画，前排的人挡住后排的条
 	bool unitBarsOnTop = true;
 	std::shared_ptr<IImage> heroEmblem;
+	/// 2026-12-14 水墨（unitBars.layout = "stacked"，概念图 06）：人数写在墨刷小牌 capImage 正中，细条压在牌下居中
+	bool unitBarsStacked = false;
+	std::shared_ptr<IImage> unitCap;
 	std::shared_ptr<CAnimation> activeUnitMarker;
 	float activeUnitMarkerFrame = 0.f;
 	const CStack * actingStack = nullptr;
@@ -106,6 +109,7 @@ class BattleStacksController
 	bool stackNeedsAmountBox(const CStack * stack) const;
 	void showStackAmountBox(Canvas & canvas, const CStack * stack);
 	void showUnitBars(Canvas & canvas, const CStack * stack);
+	void showUnitBarsStacked(Canvas & canvas, const CStack * stack, const Point & center);
 	BattleHex getStackCurrentPosition(const CStack * stack) const;
 
 	void lockStackAmountBox(const CStack * stack);

@@ -23,6 +23,9 @@
 #include "render/IScreenHandler.h"
 #include "../widgets/Images.h"
 #include "../widgets/MiscWidgets.h"
+#include "../widgets/TextControls.h"
+#include "../widgets/WidgetLayout.h"
+#include "../adventureMap/InkHud.h"
 
 #include "../../lib/CStack.h"
 #include "../../lib/GameLibrary.h"
@@ -52,10 +55,8 @@ Rect rect(const JsonNode & node)
 
 ColorRGBA color(const JsonNode & node, const ColorRGBA & fallback)
 {
-	const auto & v = node.Vector();
-	if(v.size() < 3)
-		return fallback;
-	return ColorRGBA(v[0].Integer(), v[1].Integer(), v[2].Integer(), v.size() > 3 ? v[3].Integer() : 255);
+	// 数组 [r, g, b(, a)] 或 "#RRGGBB(AA)" 都认（水墨布局写十六进制）
+	return WidgetLayout::color(node, fallback);
 }
 }
 
@@ -298,6 +299,9 @@ BattleDesk::BattleDesk(BattleInterface & owner, const JsonNode & config)
 	barHp = load(heroConfig["barHp"]);
 	barMana = load(heroConfig["barMana"]);
 	artifactSlot = ENGINE->renderHandler().loadImage(AnimationPath::fromJson(center["slotImage"]), 2, 0, EImageBlitMode::COLORKEY);
+	// 水墨书案：法宝空格各一张（格框 + 左上角 Q / W / E）
+	for(const auto & path : center["artifactImages"].Vector())
+		artifactImages.push_back(load(path));
 
 	leftWidth = heroConfig["width"].Integer();
 	rightWidth = rightConfig["width"].Integer();
@@ -323,7 +327,18 @@ BattleDesk::BattleDesk(BattleInterface & owner, const JsonNode & config)
 	const Rect frameRect = BattleDeskJson::rect(heroConfig["portraitFrame"]);
 	portrait = std::make_shared<CAnimImage>(AnimationPath::builtin("PortraitsLarge"), hero ? hero->getIconIndex() : 0, portraitRect);
 	portrait->visible = hero != nullptr;
-	portraitFrame = std::make_shared<CPicture>(ImagePath::fromJson(heroConfig["frameImage"]), frameRect.topLeft());
+	if(heroConfig["faceDir"].isString())
+	{
+		portrait->visible = false;
+		buildInkPortrait();
+	}
+	else
+		portraitFrame = std::make_shared<CPicture>(ImagePath::fromJson(heroConfig["frameImage"]), frameRect.topLeft());
+	heroDecor = InkHud::Sprite::read(heroConfig["decor"]).create();
+	if(heroConfig["tag"]["image"].isString())
+		tagImage = load(heroConfig["tag"]["image"]);
+	if(center["captions"]["line"].isString())
+		captionLine = load(center["captions"]["line"]);
 
 	// 道心、气运小印：位置在 layoutStats 里按攻防法识一行的宽度定
 	sealMorale = std::make_shared<CAnimImage>(AnimationPath::fromJson(heroConfig["sealMorale"]), 0);
@@ -333,10 +348,11 @@ BattleDesk::BattleDesk(BattleInterface & owner, const JsonNode & config)
 
 	const int textX = heroConfig["textX"].Integer();
 	const Point bar = BattleDeskJson::point(heroConfig["bar"]);
+	const int barX = textX + heroConfig["barX"].Integer();
 	hpArea = std::make_shared<CHoverableArea>();
-	hpArea->pos = Rect(pos.x + textX, pos.y + heroConfig["hpY"].Integer(), bar.x, bar.y);
+	hpArea->pos = Rect(pos.x + barX, pos.y + heroConfig["hpY"].Integer(), bar.x, bar.y);
 	manaArea = std::make_shared<CHoverableArea>();
-	manaArea->pos = Rect(pos.x + textX, pos.y + heroConfig["manaY"].Integer(), bar.x, bar.y);
+	manaArea->pos = Rect(pos.x + barX, pos.y + heroConfig["manaY"].Integer(), bar.x, bar.y);
 
 	for(int i = 0; i < artifactSlots; i++)
 	{
@@ -348,6 +364,44 @@ BattleDesk::BattleDesk(BattleInterface & owner, const JsonNode & config)
 
 	state = readHeroState();
 	applyHeroState();
+}
+
+void BattleDesk::buildInkPortrait()
+{
+	OBJECT_CONSTRUCTION;
+	// 按画的先后重建：垫底墨圆 → 圆头像 → 外环（frameImage）→ 等级章与等级
+	const auto & heroConfig = config["hero"];
+	inkUnder.reset();
+	inkFace.reset();
+	portraitFrame.reset();
+	inkLevelDisk.reset();
+	inkLevel.reset();
+	if(!hero)
+		return;
+
+	inkUnder = InkHud::Sprite::read(heroConfig["under"]).create();
+	const Rect portraitRect = BattleDeskJson::rect(heroConfig["portrait"]);
+	auto face = InkHud::loadRoundFace(heroConfig["faceDir"].String(), hero);
+	const bool roundImage = face != nullptr;
+	if(!face)
+		face = ENGINE->renderHandler().loadImage(AnimationPath::builtin("PortraitsLarge"), hero->getIconIndex(), 0, EImageBlitMode::COLORKEY);
+	inkFace = std::make_shared<CCoverImage>(face, portraitRect, !roundImage);
+	portraitFrame = std::make_shared<CPicture>(ImagePath::fromJson(heroConfig["frameImage"]), BattleDeskJson::rect(heroConfig["portraitFrame"]).topLeft());
+
+	const auto & level = heroConfig["level"];
+	if(level.isStruct())
+	{
+		inkLevelDisk = InkHud::Sprite::read(level).create();
+		const Point disk = inkLevelDisk ? inkLevelDisk->pos.dimensions() : Point();
+		const Point at = WidgetLayout::point(level, Point()) + disk / 2;
+		inkLevel = std::make_shared<CLabel>(at.x, at.y, WidgetLayout::font(level["font"], FONT_TINY), ETextAlignment::CENTER,
+			WidgetLayout::color(level["color"], Colors::WHITE), std::to_string(hero->level));
+	}
+}
+
+Point BattleDesk::rightPanelPosition() const
+{
+	return Point(pos.right() - rightWidth, pos.y);
 }
 
 Point BattleDesk::bookPosition() const
@@ -436,8 +490,10 @@ void BattleDesk::applyHeroState()
 	layoutStats();
 	sealMorale->setFrame(sealFrame(state.morale));
 	sealLuck->setFrame(sealFrame(state.luck));
-	sealMorale->visible = hero != nullptr;
-	sealLuck->visible = hero != nullptr;
+	// 水墨书案不放道心、气运小印（hero.seal 为 0）
+	const bool seals = hero != nullptr && config["hero"]["seal"].Integer() > 0;
+	sealMorale->visible = seals;
+	sealLuck->visible = seals;
 	moraleArea->hoverText = boost::str(boost::format(deskText("morale")) % state.morale);
 	luckArea->hoverText = boost::str(boost::format(deskText("luck")) % state.luck);
 	hpArea->hoverText = state.hasBody ? boost::str(boost::format(deskText("hp")) % state.hp % state.hpMax) : "";
@@ -447,7 +503,7 @@ void BattleDesk::applyHeroState()
 void BattleDesk::layoutStats()
 {
 	const auto & heroConfig = config["hero"];
-	const auto & font = ENGINE->renderHandler().loadFont(FONT_SMALL);
+	const auto & font = ENGINE->renderHandler().loadFont(WidgetLayout::font(heroConfig["statsFont"], FONT_SMALL));
 	const Point statGaps = BattleDeskJson::point(heroConfig["statGaps"]);   // 名与数、两组之间
 	const Point sealGaps = BattleDeskJson::point(heroConfig["sealGaps"]);   // 字与小印、两印之间
 	static const std::array<std::string, 4> names = {"attack", "defence", "power", "knowledge"};
@@ -513,7 +569,9 @@ void BattleDesk::refresh()
 		hero = current;
 		if(hero)
 			portrait->setFrame(hero->getIconIndex());
-		portrait->visible = hero != nullptr;
+		portrait->visible = hero != nullptr && !config["hero"]["faceDir"].isString();
+		if(config["hero"]["faceDir"].isString())
+			buildInkPortrait();
 	}
 
 	auto fresh = readHeroState();
@@ -534,6 +592,38 @@ void BattleDesk::drawBar(Canvas & to, const Point & at, const std::shared_ptr<II
 	}
 	const auto color = BattleDeskJson::color(config["hero"]["colors"]["barText"], ColorRGBA(250, 240, 220));
 	to.drawText(at + Point(size.x / 2, size.y / 2), FONT_TINY, color, ETextAlignment::CENTER, text);
+}
+
+void BattleDesk::drawBarValue(Canvas & to, const Point & at, int64_t value, int64_t maximum) const
+{
+	const auto & node = config["hero"]["value"];
+	const EFonts font = WidgetLayout::font(node["font"], FONT_SMALL);
+	const auto group = [](int64_t number)
+	{
+		std::string digits = std::to_string(number);
+		for(int i = static_cast<int>(digits.size()) - 3; i > 0 && digits[i - 1] != '-'; i -= 3)
+			digits.insert(i, ",");
+		return digits;
+	};
+	const std::string current = group(value);
+	BattleDeskDraw::textLeftCentered(to, at, font, WidgetLayout::color(node["color"], ColorRGBA(236, 227, 207)), current);
+	const int width = ENGINE->renderHandler().loadFont(font)->getStringWidth(current);
+	BattleDeskDraw::textLeftCentered(to, at + Point(width, 0), font, WidgetLayout::color(node["maxColor"], ColorRGBA(155, 145, 127)), "/" + group(maximum));
+}
+
+void BattleDesk::drawCaption(Canvas & to, const Point & at, const std::string & text, int lineRight) const
+{
+	const auto & node = config["center"]["captions"];
+	const EFonts font = WidgetLayout::font(node["font"], FONT_MEDIUM);
+	BattleDeskDraw::textLeftCentered(to, at, font, WidgetLayout::color(node["color"], ColorRGBA(214, 168, 106)), text);
+	if(captionLine)
+	{
+		// 线画到 lineRight 为止（法宝段后面就是右段）
+		const int width = ENGINE->renderHandler().loadFont(font)->getStringWidth(text);
+		const Point lineAt = at + Point(width + node["lineGap"].Integer(), -captionLine->dimensions().y / 2);
+		const Point lineSize = captionLine->dimensions();
+		to.draw(captionLine, lineAt, Rect(0, 0, std::clamp(lineRight - lineAt.x, 0, lineSize.x), lineSize.y));
+	}
 }
 
 void BattleDesk::showAll(Canvas & to)
@@ -566,20 +656,52 @@ void BattleDesk::showAll(Canvas & to)
 	if(hero)
 	{
 		const int nameY = pos.y + heroConfig["nameY"].Integer();
-		BattleDeskDraw::textLeftCentered(to, Point(textX, nameY), FONT_MEDIUM, BattleDeskJson::color(colors["name"], ColorRGBA(42, 38, 32)), state.name);
-		const int nameWidth = ENGINE->renderHandler().loadFont(FONT_MEDIUM)->getStringWidth(state.name);
-		BattleDeskDraw::textLeftCentered(to, Point(textX + nameWidth + 8, nameY + 1), FONT_SMALL, BattleDeskJson::color(colors["class"], ColorRGBA(112, 104, 90)), state.className);
-
-		if(state.hasBody)
-			drawBar(to, Point(textX, pos.y + heroConfig["hpY"].Integer()), barHp, state.hp, state.hpMax, boost::str(boost::format(deskText("hp")) % state.hp % state.hpMax));
+		const EFonts nameFont = WidgetLayout::font(heroConfig["nameFont"], FONT_MEDIUM);
+		BattleDeskDraw::textLeftCentered(to, Point(textX, nameY), nameFont, BattleDeskJson::color(colors["name"], ColorRGBA(42, 38, 32)), state.name);
+		const int nameWidth = ENGINE->renderHandler().loadFont(nameFont)->getStringWidth(state.name);
+		const auto & tag = heroConfig["tag"];
+		if(tagImage)
+		{
+			// 水墨书案：名字后一枚流派签（毛笔色块 + 居中流派名）
+			const Point tagAt(textX + nameWidth + tag["gap"].Integer(), pos.y + tag["y"].Integer());
+			to.draw(tagImage, tagAt);
+			to.drawText(tagAt + tagImage->dimensions() / 2, WidgetLayout::font(tag["font"], FONT_TINY), WidgetLayout::color(tag["color"], Colors::WHITE),
+				ETextAlignment::CENTER, InkHud::heroSchoolText(hero));
+		}
 		else
-			to.draw(barTrack, Point(textX, pos.y + heroConfig["hpY"].Integer()));
-		drawBar(to, Point(textX, pos.y + heroConfig["manaY"].Integer()), barMana, state.mana, state.manaMax, boost::str(boost::format(deskText("mana")) % state.mana % state.manaMax));
+			BattleDeskDraw::textLeftCentered(to, Point(textX + nameWidth + 8, nameY + 1), FONT_SMALL, BattleDeskJson::color(colors["class"], ColorRGBA(112, 104, 90)), state.className);
 
+		// 水墨书案：条往右挪（左边是底图上的“气血”“灵力”），数值写在条右边；原样式数值写在条中间
+		const int barX = textX + heroConfig["barX"].Integer();
+		const bool valueRight = heroConfig["value"].isStruct();
+		const int valueX = barX + barTrack->dimensions().x + heroConfig["value"]["gap"].Integer();
+		const int valueDy = barTrack->dimensions().y / 2;
+		const int hpY = pos.y + heroConfig["hpY"].Integer();
+		const int manaY = pos.y + heroConfig["manaY"].Integer();
+		if(state.hasBody)
+		{
+			drawBar(to, Point(barX, hpY), barHp, state.hp, state.hpMax, valueRight ? "" : boost::str(boost::format(deskText("hp")) % state.hp % state.hpMax));
+			if(valueRight)
+				drawBarValue(to, Point(valueX, hpY + valueDy), state.hp, state.hpMax);
+		}
+		else
+			to.draw(barTrack, Point(barX, hpY));
+		drawBar(to, Point(barX, manaY), barMana, state.mana, state.manaMax, valueRight ? "" : boost::str(boost::format(deskText("mana")) % state.mana % state.manaMax));
+		if(valueRight)
+			drawBarValue(to, Point(valueX, manaY + valueDy), state.mana, state.manaMax);
+
+		// 攻防法识一行：名、数交替；水墨书案按 statColors 给四个名各上一色
 		const auto statsColor = BattleDeskJson::color(colors["stats"], ColorRGBA(60, 50, 40));
+		const auto & statColors = heroConfig["statColors"].Vector();
 		const int statsY = pos.y + heroConfig["statsY"].Integer();
-		for(const auto & [x, text] : statTexts)
-			BattleDeskDraw::textLeftCentered(to, Point(pos.x + x, statsY), FONT_SMALL, statsColor, text);
+		for(size_t i = 0; i < statTexts.size(); ++i)
+		{
+			const auto & [x, text] = statTexts[i];
+			const size_t stat = i / 2;
+			const bool label = i % 2 == 0;
+			const auto color = label && stat < statColors.size() ? BattleDeskJson::color(statColors[stat], statsColor) : statsColor;
+			BattleDeskDraw::textLeftCentered(to, Point(pos.x + x, statsY), WidgetLayout::font(heroConfig["statsFont"], FONT_SMALL), color, text);
+		}
 	}
 
 	// 中段：法宝占位格（禁用帧），段名（悬停说明占这一行时不画）
@@ -588,9 +710,32 @@ void BattleDesk::showAll(Canvas & to)
 	const int pitch = center["pitch"].Integer();
 	const int artifactX = pos.x + centerX + slots.x + spellSlots * pitch + center["artifactGap"].Integer();
 	for(int i = 0; i < artifactSlots; i++)
-		to.draw(artifactSlot, Point(artifactX + i * pitch, pos.y + slots.y));
+		to.draw(i < static_cast<int>(artifactImages.size()) ? artifactImages[i] : artifactSlot, Point(artifactX + i * pitch, pos.y + slots.y));
 
-	if(!statusShown || !statusShown())
+	const auto & captions = center["captions"];
+	if(captions.isStruct())
+	{
+		// 水墨书案：段名在格子上方左对齐，悬停说明写在格子下方，互不相让
+		const int captionY = pos.y + captions["y"].Integer();
+		const int lineRight = pos.right() - rightWidth - captions["lineGap"].Integer();
+		// “功法”两字就是功法谱键（bookCaption）：这里只画字后那道线
+		if(spellSlots > 0 && captions["bookCaption"].Bool())
+		{
+			const Rect book = BattleDeskJson::rect(center["book"]);
+			if(captionLine)
+				to.draw(captionLine, Point(pos.x + centerX + book.right() + captions["lineGap"].Integer(), captionY - captionLine->dimensions().y / 2));
+		}
+		else if(spellSlots > 0)
+			drawCaption(to, Point(pos.x + centerX + slots.x, captionY), deskText("spells"), lineRight);
+		if(artifactSlots > 0)
+			drawCaption(to, Point(artifactX, captionY), deskText("artifacts"), lineRight);
+	}
+	const auto & hint = config["right"]["hint"];
+	if(hint.isStruct())
+		to.drawText(rightPanelPosition() + WidgetLayout::point(hint, Point()), WidgetLayout::font(hint["font"], FONT_TINY), WidgetLayout::color(hint["color"], ColorRGBA(169, 157, 134)),
+			ETextAlignment::CENTER, LIBRARY->generaltexth->translate(hint["text"].String()));
+
+	if(!captions.isStruct() && (!statusShown || !statusShown()))
 	{
 		const auto labelColor = BattleDeskJson::color(center["colors"]["label"], ColorRGBA(112, 92, 64));
 		const int labelY = pos.y + center["labelY"].Integer();
@@ -609,4 +754,89 @@ void BattleDesk::showAll(Canvas & to)
 	}
 
 	CIntObject::showAll(to);
+}
+
+// ---------------- 对手题签 ----------------
+
+BattleEnemyBanner::BattleEnemyBanner(BattleInterface & owner, const JsonNode & layout)
+	: CIntObject(0)
+	, owner(owner)
+	, config(layout)
+{
+	OBJECT_CONSTRUCTION;
+
+	const auto mySide = owner.getBattle()->battleGetMySide();
+	hero = mySide == BattleSide::ATTACKER ? owner.defendingHeroInstance : owner.attackingHeroInstance;
+
+	background = std::make_shared<CPicture>(ImagePath::fromJson(config["background"]), Point(0, 0));
+	const Point size = background->pos.dimensions();
+	const Point screen = ENGINE->screenDimensions();
+	pos = Rect(screen.x - config["right"].Integer() - size.x, config["y"].Integer(), size.x, size.y);
+	background->moveTo(pos.topLeft());
+	if(!hero)
+	{
+		background.reset();
+		return;
+	}
+
+	under = InkHud::Sprite::read(config["under"]).create();
+	const Rect portrait = BattleDeskJson::rect(config["portrait"]);
+	auto picture = InkHud::loadRoundFace(config["faceDir"].String(), hero);
+	const bool roundImage = picture != nullptr;
+	if(!picture)
+		picture = ENGINE->renderHandler().loadImage(AnimationPath::builtin("PortraitsLarge"), hero->getIconIndex(), 0, EImageBlitMode::COLORKEY);
+	face = std::make_shared<CCoverImage>(picture, portrait, !roundImage);
+	ring = InkHud::Sprite::read(config["ring"]).create();
+
+	const auto & levelNode = config["level"];
+	if(levelNode.isStruct())
+	{
+		levelDisk = InkHud::Sprite::read(levelNode).create();
+		const Point disk = levelDisk ? levelDisk->pos.dimensions() : Point();
+		const Point at = WidgetLayout::point(levelNode, Point()) + disk / 2;
+		level = std::make_shared<CLabel>(at.x, at.y, WidgetLayout::font(levelNode["font"], FONT_TINY), ETextAlignment::CENTER,
+			WidgetLayout::color(levelNode["color"], Colors::WHITE), std::to_string(hero->level));
+	}
+
+	const auto & nameNode = config["name"];
+	name = std::make_shared<CLabel>(nameNode["x"].Integer(), nameNode["y"].Integer(), WidgetLayout::font(nameNode["font"], FONT_MEDIUM), ETextAlignment::CENTERRIGHT,
+		WidgetLayout::color(nameNode["color"], Colors::WHITE), GAME->translator().translate(hero->getNameTextID()));
+	const auto & subNode = config["subtitle"];
+	const std::string sub = boost::str(boost::format(LIBRARY->generaltexth->translate(subNode["text"].String())) % InkHud::heroSchoolText(hero));
+	subtitle = std::make_shared<CLabel>(subNode["x"].Integer(), subNode["y"].Integer(), WidgetLayout::font(subNode["font"], FONT_TINY), ETextAlignment::CENTERRIGHT,
+		WidgetLayout::color(subNode["color"], Colors::WHITE), sub);
+
+	const auto & bar = config["bar"];
+	barTrack = ENGINE->renderHandler().loadImage(ImagePath::fromJson(bar["track"]), EImageBlitMode::COLORKEY);
+	barFill = ENGINE->renderHandler().loadImage(ImagePath::fromJson(bar["fill"]), EImageBlitMode::COLORKEY);
+}
+
+void BattleEnemyBanner::showAll(Canvas & to)
+{
+	CIntObject::showAll(to);
+	if(!hero || !barTrack || !barFill)
+		return;
+
+	// 气血取对手肉身（主将在场上的那个兵）；没有肉身只画空槽
+	const auto side = hero == owner.attackingHeroInstance ? BattleSide::ATTACKER : BattleSide::DEFENDER;
+	int64_t hp = 0;
+	int64_t hpMax = 0;
+	for(const auto * unit : owner.getBattle()->battleGetAllStacks())
+	{
+		if(unit->unitSide() == side && unit->unitSlot() == SlotID::COMMANDER_SLOT_PLACEHOLDER && !unit->isClone())
+		{
+			hp = unit->alive() ? unit->getAvailableHealth() : 0;
+			hpMax = unit->getTotalHealth();
+			break;
+		}
+	}
+	const Point at = pos.topLeft() + WidgetLayout::point(config["bar"], Point());
+	to.draw(barTrack, at);
+	if(hpMax > 0)
+	{
+		const Point size = barFill->dimensions();
+		const int width = static_cast<int>(size.x * std::clamp<int64_t>(hp, 0, hpMax) / hpMax);
+		if(width > 0)
+			to.draw(barFill, at, Rect(0, 0, width, size.y));
+	}
 }

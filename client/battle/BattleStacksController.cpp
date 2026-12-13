@@ -135,6 +135,10 @@ BattleStacksController::BattleStacksController(BattleInterface & owner):
 	unitBarsOnTop = bars["onTop"].isNull() || bars["onTop"].Bool();
 	if(!bars["heroEmblem"].isNull())
 		heroEmblem = ENGINE->renderHandler().loadImage(ImagePath::fromJson(bars["heroEmblem"]), EImageBlitMode::SIMPLE);
+	// 水墨（概念图 06）：人数写在墨刷小牌正中，条压在牌下（unitBars.layout = "stacked"）
+	unitBarsStacked = bars["layout"].isString() && bars["layout"].String() == "stacked";
+	if(!bars["capImage"].isNull())
+		unitCap = ENGINE->renderHandler().loadImage(ImagePath::fromJson(bars["capImage"]), EImageBlitMode::COLORKEY);
 
 	const auto markerPath = AnimationPath::builtin("cultivation/active-unit");
 	if(CResourceHandler::get()->existsResource(markerPath.addPrefix("SPRITES/").toType<EResType::JSON>()))
@@ -390,6 +394,12 @@ void BattleStacksController::showUnitBars(Canvas & canvas, const CStack * stack)
 	const bool body = stack->unitSlot() == SlotID::COMMANDER_SLOT_PLACEHOLDER && !stack->isClone();
 	const auto * hero = body ? stack->getMyHero() : nullptr;
 
+	if(unitBarsStacked)
+	{
+		showUnitBarsStacked(canvas, stack, center);
+		return;
+	}
+
 	// 左端小牌：英雄肉身画英雄标记；普通兵写人数，边色按身上法术的好坏（同原版数量框的四种底）
 	int badgeWidth = 0;
 	if(body && heroEmblem)
@@ -457,6 +467,68 @@ void BattleStacksController::showUnitBars(Canvas & canvas, const CStack * stack)
 		BattleTheme::color(ally ? "barAlly" : "barEnemy", ally ? ColorRGBA(86, 196, 120) : ColorRGBA(214, 72, 56)));
 	if(showMana)
 		drawBar(Rect(barX, barY + hpHeight + barGap, barW, mpHeight), hero->mana, hero->manaLimit(), BattleTheme::color("barMana", ColorRGBA(92, 194, 214)));
+}
+
+void BattleStacksController::showUnitBarsStacked(Canvas & canvas, const CStack * stack, const Point & center)
+{
+	const auto & cfg = BattleTheme::config()["theme"]["unitBars"];
+	const auto number = [&cfg](const std::string & key, int fallback)
+	{
+		return cfg[key].isNull() ? fallback : static_cast<int>(cfg[key].Integer());
+	};
+
+	const Point capSize = unitCap ? unitCap->dimensions() : Point(number("width", 38), number("badgeHeight", 13));
+	const Point capAt(center.x - capSize.x / 2, center.y + number("offsetY", -6));
+	const bool body = stack->unitSlot() == SlotID::COMMANDER_SLOT_PLACEHOLDER && !stack->isClone();
+	const auto * hero = body ? stack->getMyHero() : nullptr;
+
+	// 墨刷小牌：英雄肉身画英雄标记；普通兵写人数，字色按身上法术的好坏（好青绿、坏朱红、两样都有泥金）
+	if(body && heroEmblem)
+		canvas.draw(heroEmblem, Point(center.x - heroEmblem->width() / 2, capAt.y + (capSize.y - heroEmblem->height()) / 2));
+	else
+	{
+		const auto box = getDisplayedStackAmountBox(stack);
+		std::string textKey = "badgeText";
+		if(box == amountPositive)
+			textKey = "badgeTextPositive";
+		else if(box == amountNegative)
+			textKey = "badgeTextNegative";
+		else if(box == amountEffNeutral)
+			textKey = "badgeTextNeutral";
+		if(unitCap)
+			canvas.draw(unitCap, capAt);
+		const std::string text = TextOperations::formatMetric(getDisplayedStackAmount(stack), 4);
+		canvas.drawText(capAt + capSize / 2 + Point(0, number("badgeTextY", 0)), EFonts::FONT_TINY,
+			BattleTheme::color(textKey, BattleTheme::color("badgeText", Colors::WHITE)), ETextAlignment::CENTER, text);
+	}
+
+	// 牌下细条：气血（敌我两色），英雄肉身再加一条灵力
+	auto mySide = owner.getBattle()->battleGetMySide();
+	if(mySide != BattleSide::ATTACKER && mySide != BattleSide::DEFENDER)
+		mySide = BattleSide::ATTACKER;
+	const bool ally = stack->unitSide() == mySide;
+	const int32_t count = getDisplayedStackAmount(stack);
+	const int64_t health = std::max<int64_t>(0, getDisplayedStackHealth(stack));
+	const int64_t healthMax = std::max<int64_t>(1, static_cast<int64_t>(stack->getMaxHealth()) * std::max(count, stack->unitBaseAmount()));
+	const bool showMana = hero && hero->manaLimit() > 0;
+
+	const int barW = stack->doubleWide() ? number("doubleBarWidth", 44) : number("barWidth", 33);
+	const int barH = number("hpHeightSolo", 3);
+	const int barX = center.x - barW / 2;
+	int barY = capAt.y + capSize.y + number("gap", 1);
+	const auto drawBar = [&canvas, barX, barW, barH](int y, int64_t value, int64_t maximum, const ColorRGBA & fill)
+	{
+		canvas.drawColorBlended(Rect(barX, y, barW, barH), BattleTheme::color("barBack", ColorRGBA(0, 0, 0, 140)));
+		const int filled = static_cast<int>(barW * std::clamp<int64_t>(value, 0, maximum) / std::max<int64_t>(1, maximum));
+		if(filled > 0)
+			canvas.drawColorBlended(Rect(barX, y, filled, barH), fill);
+	};
+	drawBar(barY, health, healthMax, BattleTheme::color(ally ? "barAlly" : "barEnemy", ally ? ColorRGBA(111, 194, 166) : ColorRGBA(224, 122, 106)));
+	if(showMana)
+	{
+		barY += barH + number("barGap", 1);
+		drawBar(barY, hero->mana, hero->manaLimit(), BattleTheme::color("barMana", ColorRGBA(156, 198, 227)));
+	}
 }
 
 void BattleStacksController::showStackAmountBox(Canvas & canvas, const CStack * stack)

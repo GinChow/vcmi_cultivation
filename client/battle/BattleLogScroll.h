@@ -19,6 +19,7 @@ class Canvas;
 class IImage;
 class JsonNode;
 class MetaString;
+#include "../../lib/json/JsonNode.h"
 
 /// 整案模式左上角的卷轴战报（2026-12-04，Claude Code；动画与几何同 battle-hud-jade 的 scroll_log.py）。
 /// 天杆 + 天头（包角牌“战报”、收展箭头、未读朱砂小印）+ 半透明宣纸画心（战报正文、滚动条）+ 地轴。
@@ -82,6 +83,14 @@ class BattleLogScroll : public CIntObject
 	std::shared_ptr<IImage> curl;
 	std::shared_ptr<IImage> seal;
 	std::shared_ptr<CAnimation> roller;
+	/// 水墨战报（概念图 06，2026-12-14）：sepia 为 false 时画心底下不换去色暖褐（墨底直接压在战场上）；
+	/// headText 段让天头收起时写最新一句、展开时写“第N轮”；lastColor 给最新一句换底色；sealAt 挪未读小印
+	bool sepia = true;
+	JsonNode headText;
+	std::optional<ColorRGBA> lastColor;
+	std::optional<Point> sealAt;
+	std::optional<int> textW;   ///< 换行宽度（墨底右边有晕开的边，x1 要放宽，字不跟着放宽）
+	std::optional<int> scrollX; ///< 滚动条的 x
 
 	// 状态
 	bool open = true;

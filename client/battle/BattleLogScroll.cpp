@@ -18,6 +18,7 @@
 #include "../GameEngine.h"
 #include "../GameInstance.h"
 #include "../gui/WindowHandler.h"
+#include "../widgets/WidgetLayout.h"
 #include "render/CAnimation.h"
 #include "render/Colors.h"
 #include "render/Canvas.h"
@@ -84,8 +85,16 @@ BattleLogScroll::BattleLogScroll(BattleInterface & owner, const JsonNode & confi
 	unrollMs = readInt(config["unrollMs"], unrollMs);
 	hoverMs = readInt(config["hoverMs"], hoverMs);
 	hoverAlpha = readFloat(config["hoverAlpha"], hoverAlpha);
-	// 没有去色暖褐底时纸芯直接盖在彩色战场上，画得更实才压得住
-	baseAlpha = backdrop && backdrop->hasSepia() ? readFloat(config["alpha"], baseAlpha) : readFloat(config["fallbackAlpha"], 0.8);
+	sepia = config["sepia"].isNull() || config["sepia"].Bool();
+	headText = config["headText"];
+	if(config["sealAt"].isVector())
+		sealAt = BattleDeskJson::point(config["sealAt"]);
+	if(config["textW"].isNumber())
+		textW = static_cast<int>(config["textW"].Integer());
+	if(config["scrollX"].isNumber())
+		scrollX = static_cast<int>(config["scrollX"].Integer());
+	// 没有去色暖褐底时纸芯直接盖在彩色战场上，画得更实才压得住（水墨墨底不换底，按 alpha 画）
+	baseAlpha = !sepia || (backdrop && backdrop->hasSepia()) ? readFloat(config["alpha"], baseAlpha) : readFloat(config["fallbackAlpha"], 0.8);
 	hoverAlpha = std::max(hoverAlpha, baseAlpha);
 	alpha = baseAlpha;
 
@@ -106,6 +115,7 @@ BattleLogScroll::BattleLogScroll(BattleInterface & owner, const JsonNode & confi
 	spellColor = optionalColor("spell");
 	damageColor = optionalColor("damage");
 	healColor = optionalColor("heal");
+	lastColor = optionalColor("last");
 	for(const auto & textID : config["damageTemplates"].Vector())
 		damageTemplates.insert(textID.String());
 	for(const auto & textID : config["healTemplates"].Vector())
@@ -151,6 +161,8 @@ int BattleLogScroll::shownLines() const
 
 int BattleLogScroll::textWidth() const
 {
+	if(textW)
+		return *textW;
 	return x1 - x0 - textX - edge - 8;
 }
 
@@ -239,7 +251,8 @@ void BattleLogScroll::paint(Canvas & to) const
 			const int shown = shownLines();
 			const int last = total - scrollOffset;
 			const int first = std::max(0, last - shown);
-			const int middle = (x0 + x1) / 2;
+			// 回合分隔居中在正文那一栏（墨底右边晕开的边不算）
+			const int middle = x0 + textX + textWidth() / 2;
 			for(int i = first; i < last; i++)
 			{
 				const auto & line = entries[i];
@@ -248,13 +261,13 @@ void BattleLogScroll::paint(Canvas & to) const
 				if(boost::algorithm::starts_with(line, "—"))
 					to.drawText(Point(middle, y), FONT_SMALL, gray, ETextAlignment::CENTER, line);
 				else
-					BattleDeskDraw::richTextLeftCentered(to, Point(x0 + textX, y), FONT_SMALL, ink, line);
+					BattleDeskDraw::richTextLeftCentered(to, Point(x0 + textX, y), FONT_SMALL, i == total - 1 && lastColor ? *lastColor : ink, line);
 			}
 
 			// 滚动条：泥金细轨 + 石青滑块
 			if(total > shown)
 			{
-				const int x = x1 - edge - 4;
+				const int x = scrollX ? *scrollX : x1 - edge - 4;
 				const int top = paperY + 8;
 				const int bottom = paperY + length - 8;
 				const int rail = bottom - top;
@@ -272,12 +285,31 @@ void BattleLogScroll::paint(Canvas & to) const
 	}
 
 	// 天杆 + 天头（收起后箭头朝下）
-	to.draw(progress >= 0.999 ? headShut : head, Point(0, 0));
+	const bool shut = progress >= 0.999;
+	to.draw(shut ? headShut : head, Point(0, 0));
+	if(headText.isStruct())
+	{
+		// 水墨天头：收起时写最新一句（裁到给定宽度），展开时写当前轮次
+		const auto & entries = console->getLogEntries();
+		const auto & latest = headText["latest"];
+		const auto & round = headText["round"];
+		if(shut && !entries.empty())
+		{
+			const Point at = BattleDeskJson::point(latest["at"]);
+			CanvasClipRectGuard guard(to, Rect(at.x, 0, latest["width"].Integer(), paperY));
+			BattleDeskDraw::richTextLeftCentered(to, at, WidgetLayout::font(latest["font"], FONT_SMALL), BattleDeskJson::color(latest["color"], ink), entries.back());
+		}
+		else if(!shut && owner.round > 0 && round.isStruct())
+		{
+			const std::string text = boost::str(boost::format(LIBRARY->generaltexth->translate("cultivation.battleDesk.queueRound")) % WidgetLayout::chineseNumber(static_cast<int>(owner.round)));
+			BattleDeskDraw::textLeftCentered(to, BattleDeskJson::point(round["at"]), WidgetLayout::font(round["font"], FONT_SMALL), BattleDeskJson::color(round["color"], gray), text);
+		}
+	}
 	if(unread > 0)
 	{
 		const Point sealSize = seal->dimensions();
 		const Rect h = headRect();
-		const Point at(x1 - 36, h.y + (paperY - h.y) / 2 + 1 - sealSize.y / 2);
+		const Point at = sealAt ? *sealAt : Point(x1 - 36, h.y + (paperY - h.y) / 2 + 1 - sealSize.y / 2);
 		to.draw(seal, at);
 		to.drawText(at + Point(sealSize.x / 2, sealSize.y / 2), FONT_TINY, sealText, ETextAlignment::CENTER, std::to_string(std::min(unread, 99)));
 	}
@@ -290,7 +322,7 @@ void BattleLogScroll::paint(Canvas & to) const
 
 void BattleLogScroll::paintSepiaInField(Canvas & fieldCanvas) const
 {
-	if(!backdrop)
+	if(!backdrop || !sepia)
 		return;
 	const Rect area = coreRect().intersect(field);
 	if(area.w <= 0 || area.h <= 0)
@@ -303,7 +335,7 @@ void BattleLogScroll::paintSepiaInField(Canvas & fieldCanvas) const
 void BattleLogScroll::paintSepiaUnder(Canvas & layer) const
 {
 	const Rect core = coreRect();
-	if(backdrop && core.w > 0 && core.h > 0)
+	if(backdrop && sepia && core.w > 0 && core.h > 0)
 		backdrop->paintSepia(layer, core, Point(0, 0));
 }
 
@@ -322,7 +354,7 @@ void BattleLogScroll::showAll(Canvas & to)
 	for(const auto & area : outsideField())
 	{
 		CanvasClipRectGuard guard(to, area);
-		if(backdrop && core.h > 0)
+		if(backdrop && sepia && core.h > 0)
 			backdrop->paintSepia(to, core.intersect(area), Point(0, 0));
 		paint(to);
 	}

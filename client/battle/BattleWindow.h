@@ -31,6 +31,7 @@ class QuickSpellPanel;
 class UnitActionPanel;
 class BattleDesk;
 class BattleDeskBackdrop;
+class BattleEnemyBanner;
 class BattleLogScroll;
 class BattleActionMenu;
 
@@ -48,6 +49,7 @@ class BattleWindow : public InterfaceObjectConfigurable
 	/// 战场底图整张的尺寸（战场控件的高度在整案模式下截到书案上沿，这里记原图大小）
 	Point fieldImageSize;
 	std::shared_ptr<BattleDesk> desk;
+	std::shared_ptr<BattleEnemyBanner> enemyBanner; ///< 水墨书案的右上角对手题签（desk.enemy）
 	std::shared_ptr<BattleLogScroll> logScroll;
 	std::unique_ptr<BattleDeskBackdrop> backdrop;
 	/// 书案上代码建的按钮（系统方键、防御 / 待机、布阵的两枚长键、功法谱），重建时按名字摘掉

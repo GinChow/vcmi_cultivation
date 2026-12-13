@@ -165,8 +165,9 @@ int InkHud::stackTier(const CStackInstance * stack)
 	return std::clamp(stack->getCreature()->getLevel() - 1, 1, 5);
 }
 
-CCoverImage::CCoverImage(std::shared_ptr<IImage> picture, const Rect & target)
+CCoverImage::CCoverImage(std::shared_ptr<IImage> picture, const Rect & target, bool roundShape)
 	: image(std::move(picture))
+	, round(roundShape)
 {
 	pos = target + pos.topLeft();
 	if(!image)
@@ -184,8 +185,26 @@ CCoverImage::CCoverImage(std::shared_ptr<IImage> picture, const Rect & target)
 
 void CCoverImage::showAll(Canvas & to)
 {
-	if(image)
+	if(!image)
+		return;
+	if(!round)
+	{
 		to.draw(image, pos.topLeft(), source);
+		return;
+	}
+	const double rx = source.w / 2.0;
+	const double ry = source.h / 2.0;
+	for(int y = 0; y < source.h; ++y)
+	{
+		const double dy = (y + 0.5 - ry) / ry;
+		if(std::abs(dy) >= 1.0)
+			continue;
+		const double half = rx * std::sqrt(1.0 - dy * dy);
+		const int x0 = static_cast<int>(std::lround(rx - half));
+		const int x1 = static_cast<int>(std::lround(rx + half));
+		if(x1 > x0)
+			to.draw(image, pos.topLeft() + Point(x0, y), Rect(source.x + x0, source.y + y, x1 - x0, 1));
+	}
 }
 
 // ---------------- 修士卡 ----------------

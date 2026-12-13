@@ -31,6 +31,7 @@ class BattleInterface;
 class CAnimImage;
 class CAnimation;
 class CPicture;
+class CLabel;
 class CHoverableArea;
 class Canvas;
 class IImage;
@@ -98,6 +99,29 @@ public:
 	void paintSepia(Canvas & to, const Rect & clip, const Point & shift) const;
 };
 
+/// 水墨书案（概念图 06）的右上角对手题签：墨刷底、圆头像与等级章、毛笔名、“对手 · 流派”、肉身气血细条。
+/// 布局 JSON 的 desk.enemy 段；对面没有修士（野怪、守军）时不显示。整案模式每帧整窗重画，气血条每次画时现读
+class BattleEnemyBanner : public CIntObject
+{
+	BattleInterface & owner;
+	JsonNode config;
+	const CGHeroInstance * hero = nullptr;
+	std::shared_ptr<CPicture> background;
+	std::shared_ptr<CPicture> under;
+	std::shared_ptr<CIntObject> face;
+	std::shared_ptr<CPicture> ring;
+	std::shared_ptr<CPicture> levelDisk;
+	std::shared_ptr<CLabel> level;
+	std::shared_ptr<CLabel> name;
+	std::shared_ptr<CLabel> subtitle;
+	std::shared_ptr<IImage> barTrack;
+	std::shared_ptr<IImage> barFill;
+
+public:
+	BattleEnemyBanner(BattleInterface & owner, const JsonNode & config);
+	void showAll(Canvas & to) override;
+};
+
 /// 书案底栏：纸、上下织锦带、段间竖线、修士卡（头像框、名字流派、气血灵力条、攻防法识、道心气运小印）、
 /// 中段段名（功法谱、功法、法宝；悬停说明占这一行时不画）和法宝占位格。按钮与功法格由 BattleWindow 放在书案上。
 class BattleDesk : public CIntObject
@@ -143,6 +167,15 @@ class BattleDesk : public CIntObject
 
 	std::shared_ptr<CAnimImage> portrait;
 	std::shared_ptr<CPicture> portraitFrame;
+	/// 水墨书案（hero 段有 faceDir，概念图 06）：圆头像、垫底墨圆、等级章；没有圆头像图的英雄退回 PortraitsLarge 裁圆
+	std::shared_ptr<CPicture> inkUnder;
+	std::shared_ptr<CIntObject> inkFace;
+	std::shared_ptr<CPicture> inkLevelDisk;
+	std::shared_ptr<CLabel> inkLevel;
+	std::shared_ptr<CPicture> heroDecor;
+	std::shared_ptr<IImage> tagImage;    ///< 流派签底（hero.tag.image）
+	std::shared_ptr<IImage> captionLine; ///< 段名后的渐隐线（center.captions.line）
+	void buildInkPortrait();
 	std::shared_ptr<CAnimImage> sealMorale;
 	std::shared_ptr<CAnimImage> sealLuck;
 	std::shared_ptr<CHoverableArea> moraleArea;
@@ -158,6 +191,11 @@ class BattleDesk : public CIntObject
 	/// 排攻防法识一行，小印挪到字后面（屏幕坐标）
 	void layoutStats();
 	void drawBar(Canvas & to, const Point & at, const std::shared_ptr<IImage> & fill, int64_t value, int64_t maximum, const std::string & text) const;
+	/// 水墨书案：条右边写“当前/上限”（上限灰）
+	void drawBarValue(Canvas & to, const Point & at, int64_t value, int64_t maximum) const;
+	/// 水墨书案：段名写在格子上方，后接一道渐隐线
+	void drawCaption(Canvas & to, const Point & at, const std::string & text, int lineRight) const;
+	std::vector<std::shared_ptr<IImage>> artifactImages;
 
 public:
 	BattleDesk(BattleInterface & owner, const JsonNode & config);
@@ -167,6 +205,8 @@ public:
 	Point spellSlotsPosition() const;
 	Point actionKeysPosition() const;
 	Point systemKeysPosition() const;
+	/// 右段左上角（屏幕坐标），水墨书案的键按它摆
+	Point rightPanelPosition() const;
 	int visibleSpellSlots() const { return spellSlots; }
 	/// 悬停说明一行（中段段名那一行）
 	Rect statusArea() const;

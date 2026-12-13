@@ -62,12 +62,15 @@ int stackTier(const CStackInstance * stack);
 }
 
 /// 一张按目标框“铺满后裁掉多余”画的图（头像取上半身）：先按宽高比放大到盖住目标框，再水平居中、从顶上裁
+/// 把图放大到盖满目标框再裁（水平居中、竖直从顶上，头像露脸）。round 时只画框内切的圆（椭圆）：
+/// 引擎画不了遮罩，按逻辑像素一行一段地画，圆边有 1 像素的台阶，用时外面要压一圈环盖住
 class CCoverImage : public CIntObject
 {
 	std::shared_ptr<IImage> image;
 	Rect source;
+	bool round = false;
 public:
-	CCoverImage(std::shared_ptr<IImage> image, const Rect & target);
+	CCoverImage(std::shared_ptr<IImage> image, const Rect & target, bool round = false);
 	void showAll(Canvas & to) override;
 };
 
