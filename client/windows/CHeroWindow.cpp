@@ -13,6 +13,7 @@
 
 #include "CCreatureWindow.h"
 #include "CHeroBackpackWindow.h"
+#include "CInkBackpackWindow.h"
 #include "CKingdomInterface.h"
 #include "CExchangeWindow.h"
 
@@ -757,6 +758,9 @@ void CHeroWindow::dismissCurrent()
 
 void CHeroWindow::createBackpackWindow()
 {
+	// 有水墨储物袋布局（gameWindows.json "backpack"."ink"）时开整屏水墨页，否则原版
+	if(CInkBackpackWindow::open(curHero))
+		return;
 	ENGINE->windows().createAndPushWindow<CHeroBackpackWindow>(curHero, artSets);
 }
 

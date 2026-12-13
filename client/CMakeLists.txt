@@ -148,6 +148,7 @@ set(vcmiclientcommon_SRCS
 
 	windows/CCastleInterface.cpp
 	windows/InkTownWidgets.cpp
+	windows/CInkBackpackWindow.cpp
 	windows/CInkMarketWindow.cpp
 	windows/CCreatureWindow.cpp
 	windows/CStackExperienceDetailsWindow.cpp
@@ -382,6 +383,7 @@ set(vcmiclientcommon_HEADERS
 
 	windows/CCastleInterface.h
 	windows/InkTownWidgets.h
+	windows/CInkBackpackWindow.h
 	windows/CInkMarketWindow.h
 	windows/CCreatureWindow.h
 	windows/CStackExperienceDetailsWindow.h
