@@ -899,8 +899,15 @@ static const JsonNode & levelUpLayout()
 	return WidgetLayout::cached("config/widgets/gameWindows.json")["levelUp"];
 }
 
+/// 水墨版底图（整屏墨带）在 "levelUp"."ink"."background"，没有就用原版
+static ImagePath levelUpBackground()
+{
+	const JsonNode & ink = levelUpLayout()["ink"];
+	return ink.isStruct() ? ImagePath::fromJson(ink["background"]) : ImagePath::builtin("LVLUPBKG");
+}
+
 CLevelWindow::CLevelWindow(CPlayerInterface * askedInterface, const CGHeroInstance * hero, PrimarySkill pskill, const std::vector<SecondarySkill> & skills, bool moreLevels, QuestionID question)
-	: CWindowObject(WidgetLayout::windowOptions(levelUpLayout()["window"], PLAYER_COLORED), ImagePath::builtin("LVLUPBKG")),
+	: CWindowObject(WidgetLayout::windowOptions(levelUpLayout()["window"], PLAYER_COLORED), levelUpBackground()),
 	skillViewOffset(0)
 {
 	OBJECT_CONSTRUCTION;
@@ -929,6 +936,11 @@ void CLevelWindow::initLevelUpData(CPlayerInterface * askedInterface, const CGHe
 	});
 }
 
+CLevelWindow::~CLevelWindow()
+{
+	*inkAlive = false;
+}
+
 void CLevelWindow::createLevelUpControls(PrimarySkill pskill)
 {
 	buttonLeft.reset();
@@ -939,6 +951,15 @@ void CLevelWindow::createLevelUpControls(PrimarySkill pskill)
 	levelTitle.reset();
 	skillIcon.reset();
 	skillValue.reset();
+
+	if(levelUpLayout()["ink"].isStruct())
+	{
+		ink = true;
+		inkSkill = pskill;
+		inkSelected = skills.size() == 1 ? 0 : -1;
+		buildInk();
+		return;
+	}
 
 	createSkillBox();
 
@@ -992,6 +1013,186 @@ void CLevelWindow::createLevelUpControls(PrimarySkill pskill)
 	const Point iconPos = WidgetLayout::point(layout["skillIcon"], Point(174, 190));
 	skillIcon = std::make_shared<CAnimImage>(AnimationPath::builtin("PSKIL42"), pskill.getNum(), 0, iconPos.x, iconPos.y);
 	skillValue = WidgetLayout::label(layout["skillValue"], Point(192, 253), FONT_MEDIUM, ETextAlignment::CENTER, Colors::WHITE, skillValueText.toString(&GAME->translator()));
+}
+
+std::vector<SecondarySkill> getSkillsToShow(const std::vector<SecondarySkill>& skills, int offset, int count);
+
+/// 水墨修为精进布局 "levelUp"."ink"（逻辑像素，相对整屏窗口左上角）：
+/// "background"；"figure"{"x","y","default","classes"{职业: 图}}；"line"（名字　几级 → 几级）；
+/// "primary"{"x"[4](中心),"y","font","color","raised"{"dx","dy","font","color","valueColor"},"glows"[4]{"image","x","y"}(加的那项换上的亮图标)}；
+/// "hint"（只能选一门…）；"cards"{"x","y","w","h","gap","images"[[一张时 未选,选中],[两张…],[三张…]],
+///   "icon"{"dx","dy","w","h"},"name"{"dx","dy","font","color"},"level"{"dx","dy","font","color","newColor"},
+///   "bullets"{"dx","dy","right"(距卡右边),"gap","max","font","color","dot"{"image","dx","dy"}}}；
+/// "pagePrev"/"pageNext"{x,y,image}（多于三门时）；"ok"{x,y,image}（领悟）；"more"（后面还有一级）
+void CLevelWindow::buildInk()
+{
+	OBJECT_CONSTRUCTION;
+	inkParts.clear();
+	const JsonNode & layout = levelUpLayout()["ink"];
+	const auto text = [](const std::string & key) { return LIBRARY->generaltexth->translate("vcmi.inkLevel." + key); };
+	const auto num = [](const JsonNode & node, int fallback = 0) { return node.isNumber() ? static_cast<int>(node.Integer()) : fallback; };
+	const auto place = [&](const JsonNode & node, const std::string & value, ETextAlignment align = ETextAlignment::TOPLEFT, EFonts fallback = FONT_SMALL)
+	{
+		const Point at = WidgetLayout::point(node, Point());
+		inkParts.push_back(std::make_shared<CLabel>(at.x, at.y, WidgetLayout::font(node["font"], fallback), WidgetLayout::alignment(node["alignment"], align),
+			WidgetLayout::color(node["color"], Colors::WHITE), value));
+	};
+
+	// 立绘（按职业）
+	const JsonNode & figure = layout["figure"];
+	const std::string classKey = hero->getHeroClass()->getJsonKey();
+	const std::string shortKey = classKey.substr(classKey.find(':') + 1);
+	const JsonNode & classes = figure["classes"];
+	const JsonNode & chosen = !classes[classKey].isNull() ? classes[classKey] : (!classes[shortKey].isNull() ? classes[shortKey] : figure["default"]);
+	if(chosen.isString())
+		inkParts.push_back(std::make_shared<CPicture>(ImagePath::fromJson(chosen), WidgetLayout::point(figure, Point())));
+
+	// 名字　几级 → 几级
+	MetaString line = MetaString::createFromTextID("vcmi.inkLevel.line");
+	line.replaceRawString(GAME->translator().translate(hero->getNameTextID()));
+	line.replaceRawString(WidgetLayout::chineseNumber(std::max(1, static_cast<int>(hero->level) - 1)));
+	line.replaceRawString(WidgetLayout::chineseNumber(hero->level));
+	place(layout["line"], line.toString(&GAME->translator()), ETextAlignment::TOPLEFT, FONT_BIG);
+
+	// 四维：值已含这一级加的那点，加的那项图标后亮一圈、值后标 +1
+	const JsonNode & primary = layout["primary"];
+	const auto & columns = primary["x"].Vector();
+	for(int i = 0; i < 4 && i < static_cast<int>(columns.size()); ++i)
+	{
+		const int cx = static_cast<int>(columns[i].Integer());
+		const int y = num(primary["y"]);
+		const bool raised = i == inkSkill.getNum();
+		// 加的那项换成亮图标（每项一张，绝对坐标）
+		if(raised && i < static_cast<int>(primary["glows"].Vector().size()))
+			if(auto glow = InkHud::Sprite::read(primary["glows"].Vector()[i]).create())
+				inkParts.push_back(glow);
+		const std::string value = std::to_string(hero->getPrimSkillLevel(PrimarySkill(i)));
+		const EFonts font = WidgetLayout::font(primary["font"], FONT_MEDIUM);
+		const auto & fontPtr = ENGINE->renderHandler().loadFont(font);
+		const JsonNode & plus = primary["raised"];
+		const int plusWidth = raised ? static_cast<int>(ENGINE->renderHandler().loadFont(WidgetLayout::font(plus["font"], FONT_TINY))->getStringWidth("+1")) + num(plus["dx"]) : 0;
+		const int x = cx - (static_cast<int>(fontPtr->getStringWidth(value)) + plusWidth) / 2;
+		inkParts.push_back(std::make_shared<CLabel>(x, y, font, ETextAlignment::TOPLEFT, WidgetLayout::color(raised ? plus["valueColor"] : primary["color"], Colors::WHITE), value));
+		if(raised)
+			inkParts.push_back(std::make_shared<CLabel>(x + static_cast<int>(fontPtr->getStringWidth(value)) + num(plus["dx"]), y + num(plus["dy"]),
+				WidgetLayout::font(plus["font"], FONT_TINY), ETextAlignment::TOPLEFT, WidgetLayout::color(plus["color"], Colors::WHITE), "+1"));
+	}
+
+	// 一句提示
+	place(layout["hint"], text(skills.empty() ? "hint.none" : (skills.size() == 1 ? "hint.one" : "hint.many")));
+	if(moreLevelsFollow)
+		place(layout["more"], text("more"));
+
+	// 功法卡片：一页至多三张，宽度均分
+	const std::vector<SecondarySkill> shown = skills.size() > 3 ? getSkillsToShow(sortedSkills, skillViewOffset, 3) : sortedSkills;
+	const JsonNode & cards = layout["cards"];
+	const int count = static_cast<int>(shown.size());
+	const int gap = num(cards["gap"], 20);
+	const int cardW = count > 0 ? (num(cards["w"], 620) - gap * (count - 1)) / count : 0;
+	const int cardH = num(cards["h"], 90);
+	std::weak_ptr<bool> token = inkAlive;
+	for(int i = 0; i < count; ++i)
+	{
+		const SecondarySkill skill = shown[i];
+		const auto * type = LIBRARY->skillh->getById(skill);
+		const int current = hero->getSecSkillLevel(skill);
+		const int next = std::min(current + 1, 3);
+		const bool on = i == inkSelected;
+		const Point at(num(cards["x"]) + (cardW + gap) * i, num(cards["y"]));
+		const auto & images = cards["images"].Vector();
+		if(count - 1 < static_cast<int>(images.size()))
+		{
+			const auto & pair = images[count - 1].Vector();
+			if(pair.size() > (on ? 1u : 0u))
+				inkParts.push_back(std::make_shared<CPicture>(ImagePath::fromJson(pair[on ? 1 : 0]), at));
+		}
+		// 大号功法图（82×93 的比例，自带框与等级菱）
+		const JsonNode & icon = cards["icon"];
+		inkParts.push_back(std::make_shared<CCoverImage>(ENGINE->renderHandler().loadImage(AnimationPath::builtin("SECSK82"), skill.toSkill()->getIconIndex(next - 1), 0, EImageBlitMode::COLORKEY),
+			Rect(at + Point(num(icon["dx"]), num(icon["dy"])), Point(num(icon["w"], 54), num(icon["h"], 61)))));
+		const JsonNode & name = cards["name"];
+		inkParts.push_back(std::make_shared<CLabel>(at.x + num(name["dx"]), at.y + num(name["dy"]), WidgetLayout::font(name["font"], FONT_BIG), ETextAlignment::TOPLEFT,
+			WidgetLayout::color(name["color"], Colors::WHITE), type->getNameTranslated()));
+		const JsonNode & level = cards["level"];
+		const std::string levelName = GAME->translator().translate("core.skilllev", next - 1);
+		const std::string levelText = current == 0 ? text("newSkill") + "　·　" + levelName : GAME->translator().translate("core.skilllev", current - 1) + "　→　" + levelName;
+		inkParts.push_back(std::make_shared<CLabel>(at.x + num(level["dx"]), at.y + num(level["dy"]), WidgetLayout::font(level["font"], FONT_TINY), ETextAlignment::TOPLEFT,
+			WidgetLayout::color(current == 0 ? level["newColor"] : level["color"], Colors::WHITE), levelText));
+
+		// 效果：新一级的说明，去掉首行“{名字}”，按行与分号拆成几条
+		std::string description = type->getDescriptionTranslated(next);
+		if(boost::starts_with(description, "{"))
+		{
+			const size_t end = description.find('}');
+			if(end != std::string::npos)
+				description.erase(0, end + 1);
+		}
+		// 先把全角分号换成换行再按行拆（is_any_of 按字节拆会把多字节字切坏）
+		boost::replace_all(description, "；", "\n");
+		std::vector<std::string> items;
+		boost::split(items, description, boost::is_any_of("\n"));
+		const JsonNode & bullets = cards["bullets"];
+		const EFonts bulletFont = WidgetLayout::font(bullets["font"], FONT_TINY);
+		const int lineH = static_cast<int>(ENGINE->renderHandler().loadFont(bulletFont)->getLineHeight());
+		int y = at.y + num(bullets["dy"]);
+		int shownItems = 0;
+		for(auto item : items)
+		{
+			boost::trim(item);
+			if(item.empty() || shownItems >= num(bullets["max"], 4) || y + lineH > at.y + cardH - 4)
+				continue;
+			const JsonNode & dot = bullets["dot"];
+			if(auto mark = InkHud::Sprite::read(dot).create(Point(at.x + num(bullets["dx"]), y)))
+				inkParts.push_back(mark);
+			auto label = std::make_shared<CMultiLineLabel>(Rect(at.x + num(bullets["dx"]) + num(bullets["textDx"], 12), y, cardW - num(bullets["dx"]) - num(bullets["textDx"], 12) - num(bullets["right"], 14),
+				at.y + cardH - 4 - y), bulletFont, ETextAlignment::TOPLEFT, WidgetLayout::color(bullets["color"], Colors::WHITE), item);
+			y += std::max(lineH, label->textSize.y) + num(bullets["gap"], 4);
+			inkParts.push_back(label);
+			shownItems++;
+		}
+
+		// 点卡选中；右键看原版说明
+		inkParts.push_back(std::make_shared<CInkHotspot>(Rect(at, Point(cardW, cardH)), [this, token, i]()
+		{
+			if(auto live = token.lock(); live && *live && !selectionSubmitted)
+			{
+				inkSelected = i;
+				buildInk();
+			}
+		}, [skill, next]()
+		{
+			const auto * popupType = LIBRARY->skillh->getById(skill);
+			CRClickPopup::createAndPush(popupType->getDescriptionTranslated(next), std::make_shared<CComponent>(ComponentType::SEC_SKILL, skill, next));
+		}, type->getNameTranslated()));
+	}
+
+	// 多于三门：翻页
+	if(skills.size() > 3)
+	{
+		for(const char * key : {"pagePrev", "pageNext"})
+		{
+			const JsonNode & node = layout[key];
+			const int delta = std::string(key) == "pagePrev" ? -1 : 1;
+			inkParts.push_back(std::make_shared<CButton>(WidgetLayout::point(node, Point()), AnimationPath::fromJson(node["image"]), CButton::tooltip(text(key)), [this, token, delta]()
+			{
+				if(auto live = token.lock(); !live || !*live)
+					return;
+				const int size = static_cast<int>(skills.size());
+				skillViewOffset = (skillViewOffset + delta + size) % size;
+				inkSelected = -1;
+				buildInk();
+			}, delta < 0 ? EShortcut::MOVE_LEFT : EShortcut::MOVE_RIGHT));
+		}
+	}
+
+	// 领悟（多于一门时要先点选）
+	const JsonNode & okNode = layout["ok"];
+	ok = std::make_shared<CButton>(WidgetLayout::point(okNode, Point()), AnimationPath::fromJson(okNode["image"]), CButton::tooltip(text("ok")),
+		std::bind(&CLevelWindow::submitSelection, this), EShortcut::GLOBAL_ACCEPT);
+	ok->block(skills.size() > 1 && inkSelected < 0);
+
+	setRedrawParent(true);
+	redraw();
 }
 
 void CLevelWindow::updateLevelUpData(CPlayerInterface * askedInterface, const CGHeroInstance * heroInstance, PrimarySkill pskill, const std::vector<SecondarySkill> & availableSkills, bool moreLevels, QuestionID question)
@@ -1058,6 +1259,8 @@ void CLevelWindow::submitSelection()
 
 		if(box)
 			idx = box->selectedIndex();
+		else if(ink)
+			idx = inkSelected;
 
 		// If there are skills available, we must not close without producing a valid choice
 		// For a single available option, auto-pick it

@@ -187,8 +187,18 @@ class CLevelWindow : public CWindowObject
 	void submitSelection();
 	void answer(ui32 selection);
 
+	/// 水墨修为精进（概念图 18）：gameWindows.json "levelUp"."ink" 是对象时整屏一条墨带，立绘、四维（加的那项标 +1）、
+	/// 功法卡片（点选、右键看说明，多于三门翻页）、“领悟”键；原版的技能框、头像、确定键都不建
+	bool ink = false;
+	int inkSelected = -1;          ///< 当前页里选中的第几张卡；-1 未选
+	PrimarySkill inkSkill;         ///< 这一级加的主属性
+	std::vector<std::shared_ptr<CIntObject>> inkParts;
+	std::shared_ptr<bool> inkAlive = std::make_shared<bool>(true);  ///< 延后执行的点击回调凭它判断窗口还在不在
+	void buildInk();
+
 public:
 	CLevelWindow(CPlayerInterface * askedInterface, const CGHeroInstance *hero, PrimarySkill pskill, const std::vector<SecondarySkill> &skills, bool moreLevels, QuestionID question);
+	~CLevelWindow() override;
 	void updateLevelUpData(CPlayerInterface * askedInterface, const CGHeroInstance * heroInstance, PrimarySkill pskill, const std::vector<SecondarySkill> & availableSkills, bool moreLevels, QuestionID question);
 
 	void close() override;
