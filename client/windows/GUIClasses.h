@@ -283,6 +283,8 @@ public:
 		void showPopupWindow(const Point & cursorPosition) override;
 		void hover (bool on) override;
 		HeroPortrait(int & sel, int id, int x, int y, const CGHeroInstance * H, std::function<void()> OnChoose = nullptr);
+		/// 水墨版：点击区扩到整张修士卡（窗口内坐标），不画小头像（卡上另画）
+		void setInkArea(const Rect & area);
 
 	private:
 		int *_sel;
@@ -318,6 +320,17 @@ public:
 	std::map<HeroTypeID, CGHeroInstance*> inviteableHeroes;
 	CGHeroInstance* heroToInvite;
 	void addInvite();
+
+	/// 水墨武侠版（概念图 33）：布局 townWindows.json "tavern"."ink" 为节点时启用，各键见 GUIClasses.cpp 的 inkTavernLayout
+	bool ink = false;
+	std::array<std::shared_ptr<CPicture>, 2> inkCardOn;
+	std::array<std::shared_ptr<CPicture>, 2> inkCardOff;
+	std::vector<std::shared_ptr<CIntObject>> inkParts;
+	std::shared_ptr<CButton> inkClose;
+	void buildInk(const std::string & blockReason);
+	void buildInkCard(int index, const CGHeroInstance * hero);
+	void updateInkSelection();
+
 	void chooseHeroToInvite(CGHeroInstance* selectedHero, const std::map<HeroTypeID, CGHeroInstance*> & inviteableHeroes, const std::function<void(CGHeroInstance*)> & onChoose);
 
 	CTavernWindow(const CGObjectInstance * TavernObj, const std::function<void()> & onWindowClosed);

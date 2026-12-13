@@ -42,6 +42,7 @@
 #include "../widgets/GraphicalPrimitiveCanvas.h"
 #include "../widgets/Images.h"
 #include "../adventureMap/InkHud.h"
+#include "InkTownWidgets.h"
 
 #include "render/Canvas.h"
 #include "render/IRenderHandler.h"
@@ -1104,8 +1105,25 @@ void CLevelWindow::close()
 	CWindowObject::close();
 }
 
+/// 客栈水墨布局：townWindows.json "tavern"."ink"（概念图 33，坐标相对窗口左上角，逻辑像素）。
+/// "background"、"close"、"title"、"subtitle"；"picture"{"x","y","w","h","frame"} 客栈画；"rumorSeal"/"rumorTitle"/"rumor" 闲谈；
+/// "note" 招不了时的原因；"cards"{"x"[2],"y","w","h","on","off","empty", 卡内各项（相对卡左上角）："portrait","name","seal","class",
+/// "specialty"{"icon","name","desc"},"primary"{"x","y","step","icon","dx","font","color"},"skillsLabel","skills"{"x","y","size","step"},
+/// "armyLabel","army"{"x","y","size","step","inset","frames","count"},"cost"{"x","y","icon","font","color"},"hint"}；
+/// "thievesGuild"/"cancel"/"recruit" 按钮，"recruitText" 招揽键字；"statusbar"{"x","y","w","h"}；"invite"{"label","image"}
+static const JsonNode & inkTavernLayout()
+{
+	return townLayout("tavern")["ink"];
+}
+
+static std::string inkTavernText(const std::string & key)
+{
+	return LIBRARY->generaltexth->translate("vcmi.inkTavern." + key);
+}
+
 CTavernWindow::CTavernWindow(const CGObjectInstance * TavernObj, const std::function<void()> & onWindowClosed)
-	: CWindowObject(WidgetLayout::windowOptions(townLayout("tavern"), PLAYER_COLORED), ImagePath::builtin("TPTAVERN")),
+	: CWindowObject(WidgetLayout::windowOptions(townLayout("tavern"), PLAYER_COLORED),
+		inkTavernLayout().isStruct() ? ImagePath::fromJson(inkTavernLayout()["background"]) : ImagePath::builtin("TPTAVERN")),
 	onWindowClosed(onWindowClosed),
 	tavernObj(TavernObj),
 	heroToInvite(nullptr)
@@ -1144,13 +1162,16 @@ CTavernWindow::CTavernWindow(const CGObjectInstance * TavernObj, const std::func
 	WidgetLayout::applyButton(recruit, tavernLayout["recruit"]);
 	WidgetLayout::applyButton(thiefGuild, tavernLayout["thievesGuild"]);
 
+	// 招不了时的原因（水墨版写在闲谈栏下面）
+	std::string blockReason;
 	if(!GAME->interface()->makingTurn)
 	{
 		recruit->block(true);
 	}
 	else if(GAME->interface()->cb->getResourceAmount(EGameResID::GOLD) < GameConstants::HERO_GOLD_COST) //not enough gold
 	{
-		recruit->addHoverText(EButtonState::NORMAL, LIBRARY->generaltexth->translate("core.tvrninfo.0")); //Cannot afford a Hero
+		blockReason = LIBRARY->generaltexth->translate("core.tvrninfo.0");
+		recruit->addHoverText(EButtonState::NORMAL, blockReason); //Cannot afford a Hero
 		recruit->block(true);
 	}
 	else if(GAME->interface()->cb->howManyHeroes(true) >= GAME->interface()->cb->getSettings().getInteger(EGameSettings::HEROES_PER_PLAYER_TOTAL_CAP))
@@ -1160,7 +1181,8 @@ CTavernWindow::CTavernWindow(const CGObjectInstance * TavernObj, const std::func
 		message.replaceNumber(GAME->interface()->cb->howManyHeroes(true));
 
 		//Cannot recruit. You already have %d Heroes.
-		recruit->addHoverText(EButtonState::NORMAL, message.toString(&GAME->translator()));
+		blockReason = message.toString(&GAME->translator());
+		recruit->addHoverText(EButtonState::NORMAL, blockReason);
 		recruit->block(true);
 	}
 	else if(GAME->interface()->cb->howManyHeroes(false) >= GAME->interface()->cb->getSettings().getInteger(EGameSettings::HEROES_PER_PLAYER_ON_MAP_CAP))
@@ -1169,12 +1191,14 @@ CTavernWindow::CTavernWindow(const CGObjectInstance * TavernObj, const std::func
 		message.appendTextID("core.tvrninfo.1");
 		message.replaceNumber(GAME->interface()->cb->howManyHeroes(false));
 
-		recruit->addHoverText(EButtonState::NORMAL, message.toString(&GAME->translator()));
+		blockReason = message.toString(&GAME->translator());
+		recruit->addHoverText(EButtonState::NORMAL, blockReason);
 		recruit->block(true);
 	}
 	else if(dynamic_cast<const CGTownInstance *>(TavernObj) && dynamic_cast<const CGTownInstance *>(TavernObj)->getVisitingHero())
 	{
-		recruit->addHoverText(EButtonState::NORMAL, LIBRARY->generaltexth->translate("core.tvrninfo.2")); //Cannot recruit. You already have a Hero in this town.
+		blockReason = LIBRARY->generaltexth->translate("core.tvrninfo.2");
+		recruit->addHoverText(EButtonState::NORMAL, blockReason); //Cannot recruit. You already have a Hero in this town.
 		recruit->block(true);
 	}
 	else
@@ -1182,8 +1206,8 @@ CTavernWindow::CTavernWindow(const CGObjectInstance * TavernObj, const std::func
 		if(selected == -1)
 			recruit->block(true);
 	}
-	// 布局 "video": false 时不放酒馆视频（底图自带客栈画）
-	if(!tavernLayout["video"].isNull() && !tavernLayout["video"].Bool())
+	// 布局 "video": false 时不放酒馆视频（底图自带客栈画）；水墨版画客栈建筑图，也不放
+	if(inkTavernLayout().isStruct() || (!tavernLayout["video"].isNull() && !tavernLayout["video"].Bool()))
 		;
 	else if(GAME->interface()->castleInt)
 		videoPlayer = std::make_shared<VideoWidget>(Point(70, 56), GAME->interface()->castleInt->town->getTown()->clientInfo.tavernVideo, false);
@@ -1192,7 +1216,222 @@ CTavernWindow::CTavernWindow(const CGObjectInstance * TavernObj, const std::func
 	else
 		videoPlayer = std::make_shared<VideoWidget>(Point(70, 56), VideoPath::builtin("TAVERN.BIK"), false);
 
+	if(inkTavernLayout().isStruct())
+		buildInk(blockReason);
 	addInvite();
+}
+
+void CTavernWindow::buildInk(const std::string & blockReason)
+{
+	OBJECT_CONSTRUCTION;
+	ink = true;
+	const JsonNode & layout = inkTavernLayout();
+	const auto label = [](const JsonNode & node, const std::string & text, ETextAlignment alignment = ETextAlignment::TOPLEFT)
+	{
+		const Point at = WidgetLayout::point(node, Point());
+		return std::make_shared<CLabel>(at.x, at.y, WidgetLayout::font(node["font"], FONT_SMALL), WidgetLayout::alignment(node["alignment"], alignment),
+			WidgetLayout::color(node["color"], Colors::WHITE), text);
+	};
+
+	// 原版的标题、价钱、修士说明、“可招修士”字、闲谈框都换掉
+	for(const auto & widget : std::initializer_list<std::shared_ptr<CIntObject>>{title, cost, heroDescription, heroesForHire, rumor})
+		widget->disable();
+
+	const auto * town = dynamic_cast<const CGTownInstance *>(tavernObj);
+	inkParts.push_back(label(layout["title"], inkTavernText("title")));
+	MetaString subtitle = MetaString::createFromRawString(inkTavernText(town ? "subtitle" : "subtitlePlain"));
+	if(town)
+		subtitle.replaceRawString(GAME->translator().translate(town->getNameTextID()));
+	inkParts.push_back(label(layout["subtitle"], subtitle.toString(&GAME->translator())));
+	if(layout["close"].isStruct())
+	{
+		inkClose = std::make_shared<CButton>(Point(0, 0), AnimationPath::fromJson(layout["close"]["image"]), CButton::tooltip(LIBRARY->generaltexth->translate("core.tvrninfo.7")),
+			std::bind(&CTavernWindow::close, this));
+		WidgetLayout::applyButton(inkClose, layout["close"]);
+	}
+
+	// 客栈画：宗门里取已建的客栈（含升级）的建筑图
+	const JsonNode & picture = layout["picture"];
+	if(auto frame = InkHud::Sprite::read(picture["frame"]).create())
+		inkParts.push_back(frame);
+	if(town)
+	{
+		std::shared_ptr<IImage> image;
+		for(const auto & structure : town->getTown()->clientInfo.structures)
+		{
+			if(!structure->building || structure->defName.empty() || !town->hasBuilt(structure->building->bid))
+				continue;
+			if(structure->building->bid == BuildingID::TAVERN || structure->building->getBase() == BuildingID::TAVERN)
+				image = ENGINE->renderHandler().loadImage(structure->defName, 0, 0, EImageBlitMode::COLORKEY);
+		}
+		if(image)
+			inkParts.push_back(std::make_shared<CInkFitImage>(image, WidgetLayout::rect(picture, Rect(0, 0, 200, 100)), true));
+	}
+
+	// 闲谈
+	if(auto seal = InkHud::Sprite::read(layout["rumorSeal"]).create())
+		inkParts.push_back(seal);
+	inkParts.push_back(label(layout["rumorTitle"], inkTavernText("rumor")));
+	const JsonNode & rumorLayout = layout["rumor"];
+	inkParts.push_back(std::make_shared<CTextBox>(GAME->interface()->cb->getTavernRumor(tavernObj, &GAME->translator()), WidgetLayout::rect(rumorLayout, Rect(0, 0, 240, 100)), 0,
+		WidgetLayout::font(rumorLayout["font"], FONT_SMALL), ETextAlignment::TOPLEFT, WidgetLayout::color(rumorLayout["color"], Colors::WHITE)));
+	if(!blockReason.empty())
+		inkParts.push_back(std::make_shared<CMultiLineLabel>(WidgetLayout::rect(layout["note"], Rect(0, 0, 240, 30)), WidgetLayout::font(layout["note"]["font"], FONT_TINY),
+			ETextAlignment::TOPLEFT, WidgetLayout::color(layout["note"]["color"], Colors::WHITE), blockReason));
+
+	// 两张修士卡
+	const JsonNode & cards = layout["cards"];
+	const Point cardSize(static_cast<int>(cards["w"].Integer()), static_cast<int>(cards["h"].Integer()));
+	for(int i = 0; i < 2; ++i)
+	{
+		const Point origin(static_cast<int>(cards["x"].Vector()[i].Integer()), static_cast<int>(cards["y"].Integer()));
+		inkCardOff[i] = std::make_shared<CPicture>(ImagePath::fromJson(cards["off"]), origin);
+		inkCardOn[i] = std::make_shared<CPicture>(ImagePath::fromJson(cards["on"]), origin);
+		inkCardOn[i]->disable();
+		auto portrait = i == 0 ? h1 : h2;
+		portrait->setInkArea(Rect(pos.topLeft() + origin, cardSize));
+		// 卡要画在头像点击区下面：点击区本身不画东西，挪到最后
+		moveChildForeground(portrait.get());
+		buildInkCard(i, portrait->h);
+	}
+
+	WidgetLayout::applyButton(thiefGuild, layout["thievesGuild"]);
+	WidgetLayout::applyButton(cancel, layout["cancel"]);
+	WidgetLayout::applyButton(recruit, layout["recruit"]);
+	const JsonNode & bar = layout["statusbar"];
+	statusbar = CGStatusBar::create(std::make_shared<CPicture>(background->getSurface(), WidgetLayout::rect(bar, Rect(0, 0, 300, 16)), bar["x"].Integer(), bar["y"].Integer()));
+	statusbar->setTextColor(WidgetLayout::color(bar["color"], Colors::WHITE));
+	updateInkSelection();
+}
+
+void CTavernWindow::buildInkCard(int index, const CGHeroInstance * hero)
+{
+	OBJECT_CONSTRUCTION;
+	const JsonNode & cards = inkTavernLayout()["cards"];
+	const Point origin(static_cast<int>(cards["x"].Vector()[index].Integer()), static_cast<int>(cards["y"].Integer()));
+	const auto at = [&origin](const JsonNode & node){ return origin + WidgetLayout::point(node, Point()); };
+	const auto label = [&at](const JsonNode & node, const std::string & text, ETextAlignment alignment = ETextAlignment::TOPLEFT, EFonts fallback = FONT_SMALL)
+	{
+		const Point p = at(node);
+		return std::make_shared<CLabel>(p.x, p.y, WidgetLayout::font(node["font"], fallback), WidgetLayout::alignment(node["alignment"], alignment),
+			WidgetLayout::color(node["color"], Colors::WHITE), text);
+	};
+	if(!hero)
+	{
+		inkParts.push_back(label(cards["empty"], inkTavernText("empty"), ETextAlignment::CENTER));
+		return;
+	}
+
+	// 头像、名字、流派印 + 职业与等级
+	const JsonNode & portrait = cards["portrait"];
+	auto face = ENGINE->renderHandler().loadImage(AnimationPath::builtin("portraitsLarge"), hero->getIconIndex(), 0, EImageBlitMode::COLORKEY);
+	inkParts.push_back(std::make_shared<CCoverImage>(face, Rect(at(portrait), Point(static_cast<int>(portrait["w"].Integer()), static_cast<int>(portrait["h"].Integer())))));
+	inkParts.push_back(label(cards["name"], GAME->translator().translate(hero->getNameTextID())));
+	const std::string className = GAME->translator().translate(hero->getClassNameTextID());
+	const JsonNode & seal = cards["seal"];
+	if(auto sealImage = InkHud::Sprite::read(seal).create(origin))
+	{
+		inkParts.push_back(sealImage);
+		const size_t first = className.empty() ? 0 : std::max<size_t>(1, TextOperations::getUnicodeCharacterSize(className[0]));
+		const Point center = at(seal) + Point(static_cast<int>(seal["w"].Integer()) / 2, static_cast<int>(seal["h"].Integer()) / 2);
+		inkParts.push_back(std::make_shared<CLabel>(center.x, center.y, WidgetLayout::font(seal["font"], FONT_SMALL), ETextAlignment::CENTER,
+			WidgetLayout::color(seal["color"], Colors::WHITE), className.substr(0, first)));
+	}
+	MetaString classLine = MetaString::createFromRawString(inkTavernText("level"));
+	classLine.replaceRawString(className);
+	classLine.replaceNumber(hero->level);
+	inkParts.push_back(label(cards["class"], classLine.toString(&GAME->translator()), ETextAlignment::TOPLEFT, FONT_TINY));
+
+	// 专精
+	const JsonNode & specialty = cards["specialty"];
+	const JsonNode & icon = specialty["icon"];
+	auto specialtyImage = ENGINE->renderHandler().loadImage(AnimationPath::builtin("UN44"), hero->getHeroType()->imageIndex, 0, EImageBlitMode::COLORKEY);
+	inkParts.push_back(std::make_shared<CCoverImage>(specialtyImage, Rect(at(icon), Point(static_cast<int>(icon["w"].Integer()), static_cast<int>(icon["h"].Integer())))));
+	inkParts.push_back(label(specialty["name"], hero->getHeroType()->getSpecialtyNameTranslated()));
+	const JsonNode & desc = specialty["desc"];
+	inkParts.push_back(std::make_shared<CMultiLineLabel>(Rect(at(desc), Point(static_cast<int>(desc["w"].Integer()), static_cast<int>(desc["h"].Integer()))),
+		WidgetLayout::font(desc["font"], FONT_TINY), ETextAlignment::TOPLEFT, WidgetLayout::color(desc["color"], Colors::WHITE), hero->getHeroType()->getSpecialtyTooltipTranslated()));
+
+	// 四维
+	const JsonNode & primary = cards["primary"];
+	const int step = static_cast<int>(primary["step"].Integer());
+	const int iconSize = static_cast<int>(primary["icon"].Integer());
+	for(int skill = 0; skill < 4; ++skill)
+	{
+		const Point p = at(primary) + Point(skill * step, 0);
+		auto image = ENGINE->renderHandler().loadImage(AnimationPath::builtin("PSKIL32"), skill, 0, EImageBlitMode::COLORKEY);
+		inkParts.push_back(std::make_shared<CCoverImage>(image, Rect(p, Point(iconSize, iconSize))));
+		inkParts.push_back(std::make_shared<CLabel>(p.x + static_cast<int>(primary["dx"].Integer()), p.y + iconSize / 2, WidgetLayout::font(primary["font"], FONT_MEDIUM),
+			ETextAlignment::CENTERLEFT, WidgetLayout::color(primary["color"], Colors::WHITE), std::to_string(hero->getPrimSkillLevel(PrimarySkill(skill)))));
+	}
+
+	// 初始功法
+	inkParts.push_back(label(cards["skillsLabel"], inkTavernText("skills"), ETextAlignment::TOPLEFT, FONT_TINY));
+	const JsonNode & skills = cards["skills"];
+	const int skillSize = static_cast<int>(skills["size"].Integer());
+	int column = 0;
+	for(const auto & [skill, level] : hero->secSkills)
+	{
+		if(!skill.hasValue() || level < 1)
+			continue;
+		const Point p = at(skills) + Point(column++ * static_cast<int>(skills["step"].Integer()), 0);
+		auto image = ENGINE->renderHandler().loadImage(AnimationPath::builtin("SECSK32"), skill.toSkill()->getIconIndex(level - 1), 0, EImageBlitMode::COLORKEY);
+		inkParts.push_back(std::make_shared<CCoverImage>(image, Rect(p, Point(skillSize, skillSize))));
+	}
+
+	// 随行兵马
+	inkParts.push_back(label(cards["armyLabel"], inkTavernText("army"), ETextAlignment::TOPLEFT, FONT_TINY));
+	const JsonNode & army = cards["army"];
+	const int slotSize = static_cast<int>(army["size"].Integer());
+	const int inset = static_cast<int>(army["inset"].Integer());
+	const auto & frames = army["frames"].Vector();
+	column = 0;
+	for(const auto & [slot, stack] : hero->Slots())
+	{
+		if(!stack || !stack->getCreature() || column >= 4)
+			continue;
+		const Point p = at(army) + Point(column++ * static_cast<int>(army["step"].Integer()), 0);
+		const int tier = InkHud::stackTier(stack.get());
+		if(tier < static_cast<int>(frames.size()) && frames[tier].isString())
+			inkParts.push_back(std::make_shared<CPicture>(ImagePath::fromJson(frames[tier]), p));
+		auto creatureFace = ENGINE->renderHandler().loadImage(AnimationPath::builtin("TWCRPORT"), stack->getCreature()->getIconIndex(), 0, EImageBlitMode::COLORKEY);
+		inkParts.push_back(std::make_shared<CCoverImage>(creatureFace, Rect(p + Point(inset, inset), Point(slotSize - inset * 2, slotSize - inset * 2))));
+		const JsonNode & count = army["count"];
+		inkParts.push_back(std::make_shared<CLabel>(p.x + slotSize - 3, p.y + slotSize - 2, WidgetLayout::font(count["font"], FONT_TINY), ETextAlignment::BOTTOMRIGHT,
+			WidgetLayout::color(count["color"], Colors::WHITE), std::to_string(stack->getCount())));
+	}
+
+	// 身价、右键提示
+	const JsonNode & costLayout = cards["cost"];
+	const int costIcon = static_cast<int>(costLayout["icon"].Integer());
+	auto gold = ENGINE->renderHandler().loadImage(AnimationPath::builtin("SMALRES"), EGameResID::GOLD, 0, EImageBlitMode::COLORKEY);
+	inkParts.push_back(std::make_shared<CCoverImage>(gold, Rect(at(costLayout), Point(costIcon, costIcon))));
+	const Point costText = at(costLayout) + Point(costIcon + 4, costIcon / 2);
+	inkParts.push_back(std::make_shared<CLabel>(costText.x, costText.y, WidgetLayout::font(costLayout["font"], FONT_SMALL), ETextAlignment::CENTERLEFT,
+		WidgetLayout::color(costLayout["color"], Colors::WHITE), TextOperations::formatMetric(GameConstants::HERO_GOLD_COST, 7)));
+	inkParts.push_back(label(cards["hint"], inkTavernText("hint"), ETextAlignment::TOPLEFT, FONT_TINY));
+}
+
+void CTavernWindow::updateInkSelection()
+{
+	if(!ink)
+		return;
+	for(int i = 0; i < 2; ++i)
+	{
+		inkCardOn[i]->setEnabled(selected == i);
+		inkCardOff[i]->setEnabled(selected != i);
+	}
+	// 招揽键写上选中修士的名字和身价
+	const JsonNode & text = inkTavernLayout()["recruitText"];
+	std::string line = inkTavernText("recruitPlain");
+	if(selected >= 0)
+	{
+		MetaString message = MetaString::createFromRawString(inkTavernText("recruit"));
+		message.replaceRawString(GAME->translator().translate((selected ? h2 : h1)->h->getNameTextID()));
+		message.replaceRawString(TextOperations::formatMetric(GameConstants::HERO_GOLD_COST, 7));
+		line = message.toString(&GAME->translator());
+	}
+	recruit->setTextOverlay(line, WidgetLayout::font(text["font"], FONT_MEDIUM), WidgetLayout::color(text["color"], Colors::WHITE));
 }
 
 std::function<std::shared_ptr<IImage>(size_t)> CObjectListWindow::makeLazyHeroPortraitLoader(std::vector<int32_t> iconIndices)
@@ -1333,6 +1572,12 @@ void CTavernWindow::show(Canvas & to)
 			oldSelected = selected;
 
 			heroDescription->setText(sel->description);
+			// 水墨版换选中卡：当场整窗重画擦掉旧金框。show() 里请求的 totalRedraw 会在本帧末被清掉，不能靠 redraw()
+			if(ink)
+			{
+				updateInkSelection();
+				showAll(to);
+			}
 
 			if (!recruit->isBlocked())
 			{
@@ -1344,8 +1589,16 @@ void CTavernWindow::show(Canvas & to)
 
 		}
 
-		to.drawBorder(Rect::createAround(sel->pos, 2), townColor("tavern", Colors::BRIGHT_YELLOW), 2);
+		if(!ink)
+			to.drawBorder(Rect::createAround(sel->pos, 2), townColor("tavern", Colors::BRIGHT_YELLOW), 2);
 	}
+}
+
+void CTavernWindow::HeroPortrait::setInkArea(const Rect & area)
+{
+	pos = area;
+	if(portrait)
+		portrait->disable();
 }
 
 void CTavernWindow::HeroPortrait::clickPressed(const Point & cursorPosition)
