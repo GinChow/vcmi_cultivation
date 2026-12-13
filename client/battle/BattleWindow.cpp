@@ -22,6 +22,7 @@
 #include "BattleSiegeController.h"
 #include "BattleStacksController.h"
 #include "HeroInfoWindow.h"
+#include "InkRetreatWindow.h"
 #include "QuickSpellPanel.h"
 #include "StackInfoBasicPanel.h"
 #include "StackQueue.h"
@@ -952,7 +953,11 @@ void BattleWindow::bSurrenderf()
 			surrenderMessage.replaceRawString(enemyHero.name.toString(&GAME->translator()));
 
 		surrenderMessage.replaceNumber(cost);
-		owner.curInt->showYesNoDialog(surrenderMessage.toString(&GAME->translator()), [this](){ reallySurrender(); }, nullptr);
+		// 水墨版：浅纸议和框（布局 battleWindow2.json "inkRetreat"."surrender"）
+		if(InkRetreatWindow::available(InkRetreatWindow::Mode::SURRENDER))
+			ENGINE->windows().createAndPushWindow<InkRetreatWindow>(owner, InkRetreatWindow::Mode::SURRENDER, cost, [this](){ reallySurrender(); });
+		else
+			owner.curInt->showYesNoDialog(surrenderMessage.toString(&GAME->translator()), [this](){ reallySurrender(); }, nullptr);
 	}
 }
 
@@ -984,7 +989,11 @@ void BattleWindow::bFleef()
 	if ( owner.getBattle()->battleCanFlee() )
 	{
 		auto ony = std::bind(&BattleWindow::reallyFlee,this);
-		owner.curInt->showYesNoDialog(LIBRARY->generaltexth->allTexts[28], ony, nullptr); //Are you sure you want to retreat?
+		// 水墨版：深墨遁走框（布局 battleWindow2.json "inkRetreat"."flee"）
+		if(InkRetreatWindow::available(InkRetreatWindow::Mode::FLEE))
+			ENGINE->windows().createAndPushWindow<InkRetreatWindow>(owner, InkRetreatWindow::Mode::FLEE, 0, ony);
+		else
+			owner.curInt->showYesNoDialog(LIBRARY->generaltexth->allTexts[28], ony, nullptr); //Are you sure you want to retreat?
 	}
 	else
 	{
