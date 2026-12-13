@@ -166,6 +166,7 @@ void CPicture::showPopupWindow(const Point & cursorPosition)
 CFilledTexture::CFilledTexture(const ImagePath & imageName, Rect position)
 	: CIntObject(0, position.topLeft())
 	, texture(ENGINE->renderHandler().loadImage(imageName, EImageBlitMode::COLORKEY))
+	, name(imageName)
 {
 	pos.w = position.w;
 	pos.h = position.h;
@@ -181,9 +182,27 @@ CFilledTexture::CFilledTexture(const ImagePath & imageName, Rect position, Rect 
 	pos.h = position.h;
 }
 
+void CFilledTexture::setStretch(bool value)
+{
+	stretch = value;
+	scaled.reset();
+}
+
 void CFilledTexture::showAll(Canvas & to)
 {
 	CanvasClipRectGuard guard(to, pos);
+
+	if(stretch && pos.w > 0 && pos.h > 0)
+	{
+		// 窗口大小变了才重新缩放一份（缩放结果按这一个实例缓存）
+		if(!scaled || scaled->dimensions() != pos.dimensions())
+		{
+			scaled = ENGINE->renderHandler().loadImage(name, EImageBlitMode::COLORKEY);
+			scaled->scaleTo(pos.dimensions(), EScalingAlgorithm::BILINEAR);
+		}
+		to.draw(scaled, pos.topLeft());
+		return;
+	}
 
 	for (int y=pos.top(); y < pos.bottom(); y+= imageArea.h)
 	{

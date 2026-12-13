@@ -43,6 +43,14 @@ struct InfoWindowStyle
 	ColorRGBA highlightColor = Colors::YELLOW;
 	/// 纸芯从内容区往外多铺的像素（布局 "backgroundBleed"）：边框块里侧只画半透明的暗边、泥金线时，底下要有纸
 	int backgroundBleed = 0;
+	/// 底纹拉伸铺满（布局 "backgroundStretch"）：整张带晕染、毛边的纸，不平铺（水墨武侠弹窗，2026-12-14）
+	bool backgroundStretch = false;
+	/// 题字写在纸内左上角（布局 "header": {"inline": true, "font", "x", "y", "height", "color"}），不用题签牌：
+	/// 正文开头独占一行的 {标题} 提出来用 font 写在内容区 (x, y)，正文整体下移 height
+	bool headerInline = false;
+	EFonts headerFont = FONT_MEDIUM;
+	Point headerOffset;
+	int headerHeight = 0;
 	/// 骑缝题签（布局 "header"：{"image", "y", "padding", "color", "spaced"}）：正文开头独占一行的 {标题} 提到窗口上沿正中的牌上。
 	/// image 是同一块牌由窄到宽的几帧，取装得下标题的最窄一帧；y 是牌顶离内容区上沿的像素（负数在窗外），
 	/// padding 是字两侧至少留的空，spaced 为真时汉字之间加一个空格宽的字距
@@ -91,6 +99,9 @@ public:
 	/// 新开弹窗该用的外观：有城镇界面开着且模组给了城镇外观时用城镇外观，否则用默认外观。
 	/// 弹窗在构造时取一次并一直用它（关城镇界面前弹窗总是先关）
 	static const InfoWindowStyle & dialogStyle();
+	/// 右键浮窗（没有按钮的说明框、野怪右键框）的外观：模组给了 config/widgets/popupWindow.json 就用它（水墨武侠深墨浮窗，
+	/// 2026-12-14），否则同 dialogStyle
+	static const InfoWindowStyle & popupStyle();
 	/// 画信息弹窗边框：x、y、w、h 是内容区（窗口 pos），边框按外观里的边距画在外面
 	static void drawInfoWindowBorder(PlayerColor playerColor, Canvas & to, int x, int y, int w, int h);
 	static void drawInfoWindowBorder(const InfoWindowStyle & style, PlayerColor playerColor, Canvas & to, int x, int y, int w, int h);

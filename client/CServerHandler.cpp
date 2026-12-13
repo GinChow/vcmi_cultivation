@@ -964,44 +964,62 @@ ELoadMode CServerHandler::getLoadMode()
 void CServerHandler::debugStartTest(std::string filename, bool save, bool keepPlayer)
 {
 	logGlobal->info("Starting debug test with file: %s", filename);
+	// keepPlayer（主菜单“继续征程”）时本函数跑在后台线程：凡是动界面的步骤（重置大厅状态、连本地服务器、
+	// 选图、发开局——开局会推载入画面窗口）都要拿界面锁，和在界面线程里点按钮时一样；不拿会和界面线程同时改窗口栈而崩溃
+	auto withGui = [keepPlayer](const std::function<void()> & action)
+	{
+		if(!keepPlayer)
+			return action();
+		std::scoped_lock interfaceLock(ENGINE->interfaceMutex);
+		action();
+	};
+
 	auto mapInfo = std::make_shared<CMapInfo>();
-	if(save)
+	withGui([&]()
 	{
-		resetStateForLobby(EStartMode::LOAD_GAME, ESelectionScreen::loadGame, EServerMode::LOCAL, {});
-		mapInfo->saveInit(ResourcePath(filename, EResType::SAVEGAME));
-	}
-	else
-	{
-		std::vector<std::string> names;
-		if(settings["session"]["manualBattle"].Bool())
+		if(save)
 		{
-			const auto name = settings["general"]["playerName"].String();
-			names = {name + " 1", name + " 2"};
+			resetStateForLobby(EStartMode::LOAD_GAME, ESelectionScreen::loadGame, EServerMode::LOCAL, {});
+			mapInfo->saveInit(ResourcePath(filename, EResType::SAVEGAME));
 		}
-		resetStateForLobby(EStartMode::NEW_GAME, ESelectionScreen::newGame, EServerMode::LOCAL, names);
-		hotseatMode = names.size() > 1;
-		mapInfo->mapInit(filename);
-	}
-	if(settings["session"]["donotstartserver"].Bool())
-		connectToServer(getLocalHostname(), getLocalPort());
-	else
-		startLocalServerAndConnect(false);
+		else
+		{
+			std::vector<std::string> names;
+			if(settings["session"]["manualBattle"].Bool())
+			{
+				const auto name = settings["general"]["playerName"].String();
+				names = {name + " 1", name + " 2"};
+			}
+			resetStateForLobby(EStartMode::NEW_GAME, ESelectionScreen::newGame, EServerMode::LOCAL, names);
+			hotseatMode = names.size() > 1;
+			mapInfo->mapInit(filename);
+		}
+		if(settings["session"]["donotstartserver"].Bool())
+			connectToServer(getLocalHostname(), getLocalPort());
+		else
+			startLocalServerAndConnect(false);
+	});
 
 	std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
-	auto lobbyShown = [keepPlayer]()
+	auto lobbyShown = [&withGui]()
 	{
-		if(!keepPlayer)
-			return ENGINE->windows().topWindow<CLobbyScreen>() != nullptr;
-		std::scoped_lock interfaceLock(ENGINE->interfaceMutex);
-		return ENGINE->windows().topWindow<CLobbyScreen>() != nullptr;
+		bool shown = false;
+		withGui([&shown](){ shown = ENGINE->windows().topWindow<CLobbyScreen>() != nullptr; });
+		return shown;
 	};
 	while(!settings["session"]["headless"].Bool() && !lobbyShown())
 		std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
-	while(!mi || mapInfo->fileURI != mi->fileURI)
+	auto mapSet = [&]()
 	{
-		setMapInfo(mapInfo);
+		bool done = false;
+		withGui([&](){ done = mi && mapInfo->fileURI == mi->fileURI; });
+		return done;
+	};
+	while(!mapSet())
+	{
+		withGui([&](){ setMapInfo(mapInfo); });
 		std::this_thread::sleep_for(std::chrono::milliseconds(50));
 	}
 	// "Click" on color to remove us from it
@@ -1014,15 +1032,20 @@ void CServerHandler::debugStartTest(std::string filename, bool save, bool keepPl
 
 	while(true)
 	{
-		try
+		bool started = false;
+		withGui([&]()
 		{
-			sendStartGame();
+			try
+			{
+				sendStartGame();
+				started = true;
+			}
+			catch(...)
+			{
+			}
+		});
+		if(started)
 			break;
-		}
-		catch(...)
-		{
-
-		}
 		std::this_thread::sleep_for(std::chrono::milliseconds(50));
 	}
 }

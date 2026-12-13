@@ -79,7 +79,15 @@ public:
 	CFilledTexture(const ImagePath & imageName, Rect position, Rect imageArea);
 	CFilledTexture(const ImagePath & imageName, Rect position);
 
+	/// 拉伸铺满而不是平铺（水墨武侠弹窗：整张带晕染、毛边的纸，2026-12-14）
+	void setStretch(bool value);
+
 	void showAll(Canvas & to) override;
+
+private:
+	ImagePath name;
+	bool stretch = false;
+	std::shared_ptr<IImage> scaled;
 };
 
 /// area filled with specific texture, colorized to player color if image is indexed

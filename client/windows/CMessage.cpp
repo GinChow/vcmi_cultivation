@@ -30,6 +30,7 @@
 #include "../../lib/texts/TextOperations.h"
 #include "../../lib/filesystem/Filesystem.h"
 #include "../../lib/json/JsonNode.h"
+#include "../widgets/WidgetLayout.h"
 
 constexpr int RIGHT_CLICK_POPUP_MIN_SIZE = 100;
 constexpr int RIGHT_CLICK_POPUP_MAX_HEIGHT_TEXTONLY = 450;
@@ -49,6 +50,7 @@ static std::array<std::vector<std::shared_ptr<IImage>>, PlayerColor::PLAYER_LIMI
 /// 信息弹窗外观：默认（大地图）与城镇各一份，第一次用到时读；dispose 时释放（边框图要在渲染器关掉前放掉）
 static std::optional<InfoWindowStyle> defaultStyleCache;
 static std::optional<InfoWindowStyle> townStyleCache;
+static std::optional<InfoWindowStyle> popupStyleCache;
 /// 按文件名读的外观（namedStyle），同样 dispose 时释放
 static std::map<std::string, InfoWindowStyle> namedStyleCache;
 
@@ -89,6 +91,7 @@ InfoWindowStyle loadInfoWindowStyle(const std::string & file)
 	style.textColor = readStyleColor(config["textColor"], style.textColor);
 	style.highlightColor = readStyleColor(config["highlightColor"], style.highlightColor);
 	style.backgroundBleed = config["backgroundBleed"].Integer();
+	style.backgroundStretch = config["backgroundStretch"].Bool();
 	style.sidePopup = config["sidePopup"].Bool();
 	if(!config["selectionColor"].isNull())
 		style.selectionColor = readStyleColor(config["selectionColor"], Colors::BRIGHT_YELLOW);
@@ -102,7 +105,16 @@ InfoWindowStyle loadInfoWindowStyle(const std::string & file)
 	}
 
 	const JsonNode & header = config["header"];
-	if(header.isStruct())
+	if(header.isStruct() && header["inline"].Bool())
+	{
+		style.headerInline = true;
+		style.headerFont = WidgetLayout::font(header["font"], FONT_MEDIUM);
+		style.headerOffset = Point(header["x"].Integer(), header["y"].Integer());
+		style.headerHeight = header["height"].Integer();
+		style.headerColor = readStyleColor(header["color"], style.headerColor);
+		style.headerSpaced = header["spaced"].Bool();
+	}
+	else if(header.isStruct())
 	{
 		auto plates = ENGINE->renderHandler().loadAnimation(AnimationPath::fromJson(header["image"]), EImageBlitMode::COLORKEY);
 		for(int j = 0; j < plates->size(0); j++)
@@ -137,6 +149,8 @@ AnimationPath InfoWindowStyle::replaceButton(const AnimationPath & original) con
 
 int InfoWindowStyle::headerPlateFor(const std::string & title) const
 {
+	if(headerInline)
+		return ENGINE->renderHandler().loadFont(headerFont)->getStringWidth(title) <= 520 ? 0 : -1;
 	const int needed = ENGINE->renderHandler().loadFont(FONT_MEDIUM)->getStringWidth(title) + 2 * headerPadding;
 	for(size_t i = 0; i < headerPlates.size(); ++i)
 		if(headerPlates[i]->width() >= needed)
@@ -176,6 +190,13 @@ const InfoWindowStyle & CMessage::namedStyle(const std::string & file)
 	return it->second;
 }
 
+const InfoWindowStyle & CMessage::popupStyle()
+{
+	if(!popupStyleCache)
+		popupStyleCache = loadInfoWindowStyle("config/widgets/popupWindow.json");
+	return popupStyleCache->custom ? *popupStyleCache : dialogStyle();
+}
+
 const InfoWindowStyle & CMessage::dialogStyle()
 {
 	if(townInfoWindowStyle().custom && !ENGINE->windows().findWindows<CCastleInterface>().empty())
@@ -210,6 +231,7 @@ void CMessage::dispose()
 		item.clear();
 	defaultStyleCache.reset();
 	townStyleCache.reset();
+	popupStyleCache.reset();
 	namedStyleCache.clear();
 }
 
@@ -558,8 +580,16 @@ void CMessage::drawIWindow(CInfoWindow * ret, std::string text, PlayerColor play
 		ret->pos.h = std::max(RIGHT_CLICK_POPUP_MIN_SIZE, contentHeight + 2 * TOP_MARGIN);
 	}
 
-	if(ret->headerPlate >= 0)
-		vstd::amax(ret->pos.w, ret->windowStyle->headerPlates.at(ret->headerPlate)->width() + 2 * HEADER_SIDE_MARGIN);
+	// 纸内题字：窗口加高一行题字，宽度至少放得下题字（右边再留一点空）
+	const InfoWindowStyle & style = *ret->windowStyle;
+	const int headerExtra = (style.headerInline && ret->headerPlate >= 0) ? style.headerHeight : 0;
+	if(headerExtra)
+	{
+		ret->pos.h += headerExtra;
+		vstd::amax(ret->pos.w, ENGINE->renderHandler().loadFont(style.headerFont)->getStringWidth(ret->headerText) + 2 * style.headerOffset.x + 24);
+	}
+	else if(ret->headerPlate >= 0)
+		vstd::amax(ret->pos.w, style.headerPlates.at(ret->headerPlate)->width() + 2 * HEADER_SIDE_MARGIN);
 
 	// STEP 3: MOVE ALL ELEMENTS IN PLACE
 
@@ -572,15 +602,15 @@ void CMessage::drawIWindow(CInfoWindow * ret, std::string text, PlayerColor play
 	else if(ret->buttons.empty() && !ret->components)
 	{
 		ret->text->trimToFit();
-		ret->text->center(ret->pos.center());
+		ret->text->center(ret->pos.center() + Point(0, headerExtra / 2));
 	}
 	else
 	{
 		if(ret->components)
-			ret->components->moveBy(Point((ret->pos.w - ret->components->pos.w) / 2, TOP_MARGIN + ret->text->pos.h + INTERVAL_BETWEEN_TEXT_AND_BUTTONS));
+			ret->components->moveBy(Point((ret->pos.w - ret->components->pos.w) / 2, headerExtra + TOP_MARGIN + ret->text->pos.h + INTERVAL_BETWEEN_TEXT_AND_BUTTONS));
 
 		ret->text->trimToFit();
-		ret->text->moveBy(Point((ret->pos.w - ret->text->pos.w) / 2, TOP_MARGIN + (textHeight - ret->text->pos.h) / 2 ));
+		ret->text->moveBy(Point((ret->pos.w - ret->text->pos.w) / 2, headerExtra + TOP_MARGIN + (textHeight - ret->text->pos.h) / 2 ));
 
 		if(!ret->buttons.empty())
 		{
@@ -624,6 +654,12 @@ void CMessage::drawInfoWindowBorder(const InfoWindowStyle & style, PlayerColor p
 
 void CMessage::drawInfoWindowHeader(const InfoWindowStyle & style, Canvas & to, const Rect & content, int plate, const std::string & title)
 {
+	if(style.headerInline)
+	{
+		if(plate >= 0)
+			to.drawText(content.topLeft() + style.headerOffset, style.headerFont, style.headerColor, ETextAlignment::TOPLEFT, title);
+		return;
+	}
 	if(plate < 0 || plate >= static_cast<int>(style.headerPlates.size()))
 		return;
 	const auto & image = style.headerPlates[plate];

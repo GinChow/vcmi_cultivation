@@ -47,6 +47,7 @@ CSelWindow::CSelWindow( const std::string & Text, PlayerColor player, int charpe
 	windowStyle = &CMessage::dialogStyle();
 	const auto & style = *windowStyle;
 	backgroundTexture = std::make_shared<CFilledTexture>(style.background, pos);
+	backgroundTexture->setStretch(style.backgroundStretch);
 
 	ID = questionID;
 	for(int i = 0; i < Buttons.size(); i++)
@@ -104,9 +105,11 @@ CInfoWindow::CInfoWindow(const std::string & Text, PlayerColor player, const TCo
 {
 	OBJECT_CONSTRUCTION;
 
-	windowStyle = &CMessage::dialogStyle();
+	// 没有按钮的是右键浮窗（右键说明、右键小框），模组给了浮窗外观就用它
+	windowStyle = Buttons.empty() ? &CMessage::popupStyle() : &CMessage::dialogStyle();
 	const auto & style = *windowStyle;
 	backgroundTexture = std::make_shared<CFilledTexture>(style.background, pos);
+	backgroundTexture->setStretch(style.backgroundStretch);
 
 	ID = QuestionID(-1);
 	for(const auto & Button : Buttons)
@@ -181,7 +184,7 @@ void CInfoWindow::applyStyle()
 
 std::string CInfoWindow::liftHeader(const std::string & source)
 {
-	if(windowStyle->headerPlates.empty() || source.empty() || source.front() != '{')
+	if((windowStyle->headerPlates.empty() && !windowStyle->headerInline) || source.empty() || source.front() != '{')
 		return source;
 
 	const size_t close = source.find('}');
@@ -473,7 +476,7 @@ CInfoBoxPopup::CInfoBoxPopup(Point position, const CGGarrison * garr)
 /// 不画原版玩家色金边（BORDERED）和矩形投影（卷轴边框画在窗口外沿）
 static bool creaturePopupScroll()
 {
-	return CMessage::infoWindowStyle().custom;
+	return CMessage::popupStyle().custom;
 }
 
 CInfoBoxPopup::CInfoBoxPopup(Point position, const CGCreature * creature)
@@ -481,12 +484,13 @@ CInfoBoxPopup::CInfoBoxPopup(Point position, const CGCreature * creature)
 		ImagePath::builtin("DIBOXBCK"), position)
 {
 	OBJECT_CONSTRUCTION;
-	const auto & style = CMessage::infoWindowStyle();
+	const auto & style = CMessage::popupStyle();
 	if(creaturePopupScroll())
 	{
 		// 兵种头像、文字的位置按原版底图 DIBOXBCK 的大小排，只把底图藏起来、铺宣纸底纹；高度最后按正文收
 		background->disable();
 		scrollTexture = std::make_shared<CFilledTexture>(style.background, Rect(0, 0, pos.w, pos.h));
+		scrollTexture->setStretch(style.backgroundStretch);
 		scrollTexture->pos = Rect::createAround(pos, style.backgroundBleed);
 	}
 	auto creatureTooltip = std::make_shared<CreatureTooltip>(Point(9, 10), creature);
@@ -520,7 +524,7 @@ void CInfoBoxPopup::showAll(Canvas & to)
 {
 	AdventureMapPopup::showAll(to);
 	if(scrollTexture)
-		CMessage::drawInfoWindowBorder(GAME->interface() ? GAME->interface()->playerID : PlayerColor(1), to, pos.x, pos.y, pos.w, pos.h);
+		CMessage::drawInfoWindowBorder(CMessage::popupStyle(), GAME->interface() ? GAME->interface()->playerID : PlayerColor(1), to, pos.x, pos.y, pos.w, pos.h);
 }
 
 MinimapWithIcons::MinimapWithIcons(const Point & position)
