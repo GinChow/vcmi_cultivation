@@ -87,6 +87,8 @@ public:
 		AnimationPath right;
 	};
 	void setSkin(const Skin & skin);
+	/// 两端箭头键的长度（原版 16，换皮后按新图）
+	int edgeSize() const;
 
 	void block(bool on);
 

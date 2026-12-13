@@ -51,15 +51,15 @@ void CSlider::mouseDragged(const Point & cursorPosition, const Point & lastUpdat
 	double newPosition = 0;
 	if(getOrientation() == Orientation::HORIZONTAL)
 	{
-		newPosition = (cursorPosition.x - dragOffset) - pos.x - 16 - (barLength / 2);
+		newPosition = (cursorPosition.x - dragOffset) - pos.x - edgeSize() - (barLength / 2);
 		newPosition *= positions;
-		newPosition /= (pos.w - 32 - barLength);
+		newPosition /= (pos.w - edgeSize() * 2 - barLength);
 	}
 	else
 	{
-		newPosition = (cursorPosition.y - dragOffset) - pos.y - 16 - (barLength / 2);
+		newPosition = (cursorPosition.y - dragOffset) - pos.y - edgeSize() - (barLength / 2);
 		newPosition *= positions;
-		newPosition /= (pos.h - 32 - barLength);
+		newPosition /= (pos.h - edgeSize() * 2 - barLength);
 	}
 
 	int positionInteger = std::round(newPosition);
@@ -141,6 +141,14 @@ void CSlider::scrollBy(int amount)
 	scrollTo(value + amount);
 }
 
+int CSlider::edgeSize() const
+{
+	// 两端箭头键的长度：原版是 16；换皮时（setSkin 换了 left/right）按新图算，滑块才能走到轨道两头
+	if(!left)
+		return 16;
+	return getOrientation() == Orientation::HORIZONTAL ? left->pos.w : left->pos.h;
+}
+
 void CSlider::updateSliderPos()
 {
 	if(getOrientation() == Orientation::HORIZONTAL)
@@ -148,24 +156,24 @@ void CSlider::updateSliderPos()
 		if(positions)
 		{
 			double part = static_cast<double>(value) / positions;
-			part*=(pos.w-32-barLength);
-			int newPos = static_cast<int>(part + pos.x + 16 - slider->pos.x);
+			part*=(pos.w-edgeSize()*2-barLength);
+			int newPos = static_cast<int>(part + pos.x + edgeSize() - slider->pos.x);
 			slider->moveBy(Point(newPos, 0));
 		}
 		else
-			slider->moveTo(Point(pos.x+16, pos.y));
+			slider->moveTo(Point(pos.x+edgeSize(), pos.y));
 	}
 	else
 	{
 		if(positions)
 		{
 			double part = static_cast<double>(value) / positions;
-			part*=(pos.h-32-barLength);
-			int newPos = static_cast<int>(part + pos.y + 16 - slider->pos.y);
+			part*=(pos.h-edgeSize()*2-barLength);
+			int newPos = static_cast<int>(part + pos.y + edgeSize() - slider->pos.y);
 			slider->moveBy(Point(0, newPos));
 		}
 		else
-			slider->moveTo(Point(pos.x, pos.y+16));
+			slider->moveTo(Point(pos.x, pos.y+edgeSize()));
 	}
 }
 
@@ -192,13 +200,13 @@ double CSlider::getClickPos(const Point & cursorPosition)
 	bool inside = cursorPosition.x >= pos.x && cursorPosition.x <= pos.x + pos.w && cursorPosition.y >= pos.y && cursorPosition.y <= pos.y + pos.h;
 	if(getOrientation() == Orientation::HORIZONTAL)
 	{
-		pw = cursorPosition.x-pos.x-16-(barLength/2);
-		rw = pw / static_cast<double>(pos.w - 32 - barLength);
+		pw = cursorPosition.x-pos.x-edgeSize()-(barLength/2);
+		rw = pw / static_cast<double>(pos.w - edgeSize() * 2 - barLength);
 	}
 	else
 	{
-		pw = cursorPosition.y-pos.y-16-(barLength/2);
-		rw = pw / (pos.h - 32 - barLength);
+		pw = cursorPosition.y-pos.y-edgeSize()-(barLength/2);
+		rw = pw / (pos.h - edgeSize() * 2 - barLength);
 	}
 
 	if (inside)
@@ -372,7 +380,7 @@ void CSlider::setAmount( int to )
 
 	if(settings["general"]["enableUiEnhancements"].Bool())
 	{
-		int track = length - 32;
+		int track = length - edgeSize() * 2;
 		vstd::amax(track, 0);
 		if(to > 0)
 			barLength = (track * capacity) / to;
@@ -415,8 +423,9 @@ void CSlider::setSkin(const Skin & skin)
 		updateSlider();
 		barLength = getOrientation() == Orientation::HORIZONTAL ? slider->pos.w : slider->pos.h;
 		slider->moveTo(oldPos);
-		updateSliderPos();
 	}
+	// 两端键换了图，行程跟着变
+	updateSliderPos();
 }
 
 void CSlider::showAll(Canvas & to)
