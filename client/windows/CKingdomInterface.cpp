@@ -29,6 +29,7 @@
 #include "../widgets/ObjectLists.h"
 #include "CHeroWindow.h"
 #include "CMarketWindow.h"
+#include "CInkMarketWindow.h"
 
 #include "../../lib/CConfigHandler.h"
 #include "../../lib/CCreatureHandler.h"
@@ -1010,7 +1011,8 @@ CTownItem::CTownItem(const CGTownInstance * Town)
 		{
 			if(town->hasBuilt(BuildingID::MARKETPLACE))
 			{
-				ENGINE->windows().createAndPushWindow<CMarketWindow>(town, nullptr, nullptr, EMarketMode::RESOURCE_RESOURCE);
+				if(!CInkMarketWindow::open(town, nullptr, nullptr, EMarketMode::RESOURCE_RESOURCE))
+					ENGINE->windows().createAndPushWindow<CMarketWindow>(town, nullptr, nullptr, EMarketMode::RESOURCE_RESOURCE);
 				return;
 			}
 		}

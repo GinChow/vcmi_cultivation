@@ -63,6 +63,7 @@
 #include "windows/CHeroWindow.h"
 #include "windows/CKingdomInterface.h"
 #include "windows/CMarketWindow.h"
+#include "windows/CInkMarketWindow.h"
 #include "windows/CPuzzleWindow.h"
 #include "windows/CQuestLog.h"
 #include "windows/CScenarioEventJournal.h"
@@ -1757,7 +1758,8 @@ void CPlayerInterface::showMarketWindow(const IMarket * market, const CGHeroInst
 		{
 			if(vstd::contains(market->availableModes(), mode))
 			{
-				ENGINE->windows().createAndPushWindow<CMarketWindow>(market, visitor, onWindowClosed, mode);
+				if(!CInkMarketWindow::open(market, visitor, onWindowClosed, mode))
+					ENGINE->windows().createAndPushWindow<CMarketWindow>(market, visitor, onWindowClosed, mode);
 				break;
 			}
 		}

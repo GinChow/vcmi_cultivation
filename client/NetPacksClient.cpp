@@ -15,6 +15,7 @@
 #include "CPlayerInterface.h"
 #include "windows/GUIClasses.h"
 #include "windows/CCastleInterface.h"
+#include "windows/CInkMarketWindow.h"
 #include "mapView/mapHandler.h"
 #include "mainmenu/CMainMenu.h"
 #include "adventureMap/AdventureMapInterface.h"
@@ -666,6 +667,9 @@ void ApplyClientNetPackVisitor::visitSetSectCultivation(SetSectCultivation & pac
 		win->refresh();
 	for(const auto & win : ENGINE->windows().findWindows<CultivationTrainingWindow>())
 		win->refresh(ObjectInstanceID());
+	// 水墨坊市页的“本期还能换”读宗门状态里的已换数
+	for(const auto & win : ENGINE->windows().findWindows<CInkMarketWindow>())
+		win->updateResources();
 }
 
 void ApplyClientNetPackVisitor::visitChangeSpells(ChangeSpells & pack)

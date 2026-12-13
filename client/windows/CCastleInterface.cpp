@@ -15,6 +15,7 @@
 
 #include "CHeroWindow.h"
 #include "CMarketWindow.h"
+#include "CInkMarketWindow.h"
 #include "InfoWindows.h"
 #include "GUIClasses.h"
 #include "QuickRecruitmentWindow.h"
@@ -1250,7 +1251,8 @@ bool CCastleBuildings::buildingTryActivateCustomUI(BuildingID buildingToTest, Bu
 				// can't use allied marketplace
 				if (town->getOwner() == GAME->interface()->playerID)
 				{
-					ENGINE->windows().createAndPushWindow<CMarketWindow>(town, getHero(), nullptr, *b->marketModes.begin());
+					if(!CInkMarketWindow::open(town, getHero(), nullptr, *b->marketModes.begin()))
+						ENGINE->windows().createAndPushWindow<CMarketWindow>(town, getHero(), nullptr, *b->marketModes.begin());
 					return true;
 				}
 				else
@@ -1622,7 +1624,8 @@ void CCastleBuildings::enterAnyMarket()
 {
 	if(town->hasBuilt(BuildingID::MARKETPLACE))
 	{
-		ENGINE->windows().createAndPushWindow<CMarketWindow>(town, nullptr, nullptr, EMarketMode::RESOURCE_RESOURCE);
+		if(!CInkMarketWindow::open(town, nullptr, nullptr, EMarketMode::RESOURCE_RESOURCE))
+			ENGINE->windows().createAndPushWindow<CMarketWindow>(town, nullptr, nullptr, EMarketMode::RESOURCE_RESOURCE);
 		return;
 	}
 
@@ -1631,7 +1634,8 @@ void CCastleBuildings::enterAnyMarket()
 	{
 		if(town->hasBuilt(BuildingID::MARKETPLACE))
 		{
-			ENGINE->windows().createAndPushWindow<CMarketWindow>(town, nullptr, nullptr, EMarketMode::RESOURCE_RESOURCE);
+			if(!CInkMarketWindow::open(town, nullptr, nullptr, EMarketMode::RESOURCE_RESOURCE))
+				ENGINE->windows().createAndPushWindow<CMarketWindow>(town, nullptr, nullptr, EMarketMode::RESOURCE_RESOURCE);
 			return;
 		}
 	}
