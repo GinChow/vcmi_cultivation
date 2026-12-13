@@ -38,8 +38,21 @@ private:
 	std::weak_ptr<IStatusBar> currentStatusBar;
 	std::string enteredText;
 
+	/// 大地图上正在输入时为真：输入行由控制台自己画在地图区左下角，不借用右栏状态栏（战斗里仍写进战斗日志栏）
+	bool ownInputLine = false;
+
 	/// Returns true if console is active and player is currently entering text
 	bool isEnteringText() const;
+
+	/// 控制台此刻铺在大地图上（大地图激活时把 pos 设成自己的整屏区域，战斗里是战场区域）
+	bool onAdventureMap() const;
+	/// 大地图地图区左下角的输入行位置（逻辑坐标）
+	Rect adventureInputArea() const;
+	/// 开始 / 结束接收文字：大地图上自己开文本输入（输入法候选框跟着输入行），别处交给当前状态栏
+	void beginInputTarget();
+	void endInputTarget();
+	/// 画大地图左下角的输入框：宣纸底、泥金边、左侧石绿签条、墨色字，放不下时只显示末尾
+	void drawInputLine(Canvas & to, const Rect & area) const;
 
 	void showRecentChatHistory();
 	void addMessageSilent(const std::string & timeFormatted, const std::string & senderName, const std::string & messageText);
@@ -49,6 +62,7 @@ public:
 	void tick(uint32_t msPassed) override;
 	void show(Canvas & to) override;
 	void showAll(Canvas & to) override;
+	void deactivate() override;
 	void keyPressed(EShortcut key) override;
 	void textInputted(const std::string & enteredText) override;
 	void textEdited(const std::string & enteredText) override;

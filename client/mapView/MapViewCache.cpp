@@ -13,7 +13,9 @@
 
 #include "IMapRendererContext.h"
 #include "MapRenderer.h"
+#include "MapRendererContextState.h"
 #include "MapViewModel.h"
+#include "mapHandler.h"
 
 #include "render/CAnimation.h"
 #include "render/CanvasImage.h"
@@ -23,10 +25,14 @@
 #include "render/IRenderHandler.h"
 #include "render/Graphics.h"
 
+#include "../CPlayerInterface.h"
 #include "../GameEngine.h"
+#include "../GameInstance.h"
 #include "render/IScreenHandler.h"
 #include "../widgets/TextControls.h"
 
+#include "../../lib/GameLibrary.h"
+#include "../../lib/RiverHandler.h"
 #include "../../lib/TerrainHandler.h"
 #include "../../lib/filesystem/Filesystem.h"
 #include "../../lib/filesystem/PngStripWriter.h"
@@ -34,7 +40,9 @@
 #include "../../lib/mapObjects/CGHeroInstance.h"
 #include "../../lib/mapObjects/CGObjectInstance.h"
 #include "../../lib/mapObjects/MapObjectDrawOrder.h"
+#include "../../lib/mapping/CMap.h"
 #include "../../lib/mapping/TerrainTile.h"
+#include "../../lib/pathfinder/CGPathNode.h"
 
 MapViewCache::~MapViewCache()
 {
@@ -755,7 +763,9 @@ void MapViewCache::sendTerrainField(const std::shared_ptr<IMapRendererContext> &
 	// 着色器只给这几种铺地表材质），8 水面、9 岩石，15 为模组新增的地形，照旧显示图块原画。粒子按它放飘雪、余烬、瘴气、雨丝。
 	// R 高四位（2026-11-19）：盖在这个图块上的特殊地面种类（specialGroundKind，有几块取最上面那块）。
 	// 盖住多少由地形分布层的 A 逐像素给出（MapMaskBlend::SPECIAL_GROUND），这里只说是哪一种：着色器取材质组 7 + 种类，
-	// 并按四周图块的种类插值出阴气、灵气的浓淡；粒子按它放鬼火、灵光
+	// 并按四周图块的种类插值出阴气、灵气的浓淡；粒子按它放鬼火、灵光。种类只用高四位的低三位：
+	// R 最高位（2026-12-06）：小岛标记。这一格是小岛（连成一块的陆地不超过 smallIslandTiles 个图块），或是离它最近的陆地是小岛的水面。
+	// 着色器按它给小岛四周的海换岛边色带、墨笔碎浪，大陆岸用另一套（MapLayerCompositor 的 isleField；2026-12-06 起初是撒墨礁）
 	// G、B、A（2026-11-18，按地形的天气）：热浪（沙地、岩浆）、瘴气（沼泽）、熔岩照到这里的红光，都向四周晕开，
 	// 着色器按地图坐标线性取样，所以地形交界处是渐变，不是按图块一刀切
 	const int3 mapSize = context->getMapSize();
@@ -790,6 +800,74 @@ void MapViewCache::sendTerrainField(const std::shared_ptr<IMapRendererContext> &
 		}
 	}
 
+	// 小岛标记：陆地按上下左右连成块、数面积；水面从全部陆地同时一圈圈往外扩（八个方向），先扩到的那块就是离它最近的陆地。
+	// 面积界线按测试图定（2026-12-06）：群岛图的岛 9～66 格、大块陆地 945 格起；随机图的岛 4～8 格、大陆 432 格起
+	constexpr int smallIslandTiles = 256;
+	std::vector<int> landBlock(count, -1);
+	std::vector<int> blockTiles;
+	std::vector<size_t> frontier;
+	auto isLand = [&](size_t i) { return !context->getMapTile(int3(static_cast<int>(i % width), static_cast<int>(i / width), level)).getTerrain()->isWater(); };
+	for(size_t start = 0; start < count; ++start)
+	{
+		if(landBlock[start] >= 0 || !isLand(start))
+			continue;
+		const int block = static_cast<int>(blockTiles.size());
+		blockTiles.push_back(0);
+		frontier.assign(1, start);
+		landBlock[start] = block;
+		while(!frontier.empty())
+		{
+			const size_t i = frontier.back();
+			frontier.pop_back();
+			++blockTiles[block];
+			const int x = static_cast<int>(i % width);
+			const int y = static_cast<int>(i / width);
+			for(const auto & [dx, dy] : {std::pair{1, 0}, std::pair{-1, 0}, std::pair{0, 1}, std::pair{0, -1}})
+			{
+				if(x + dx < 0 || y + dy < 0 || x + dx >= width || y + dy >= height)
+					continue;
+				const size_t j = static_cast<size_t>((y + dy) * width + x + dx);
+				if(landBlock[j] < 0 && isLand(j))
+				{
+					landBlock[j] = block;
+					frontier.push_back(j);
+				}
+			}
+		}
+	}
+	std::vector<int> nearestBlock = landBlock;
+	std::vector<size_t> ring;
+	for(size_t i = 0; i < count; ++i)
+		if(landBlock[i] >= 0)
+			ring.push_back(i);
+	while(!ring.empty())
+	{
+		std::vector<size_t> next;
+		for(const size_t i : ring)
+		{
+			const int x = static_cast<int>(i % width);
+			const int y = static_cast<int>(i / width);
+			for(int dy = -1; dy <= 1; ++dy)
+			{
+				for(int dx = -1; dx <= 1; ++dx)
+				{
+					if(x + dx < 0 || y + dy < 0 || x + dx >= width || y + dy >= height)
+						continue;
+					const size_t j = static_cast<size_t>((y + dy) * width + x + dx);
+					if(nearestBlock[j] < 0)
+					{
+						nearestBlock[j] = nearestBlock[i];
+						next.push_back(j);
+					}
+				}
+			}
+		}
+		ring.swap(next);
+	}
+	for(size_t i = 0; i < count; ++i)
+		if(nearestBlock[i] >= 0 && blockTiles[nearestBlock[i]] <= smallIslandTiles)
+			rgba[i * 4] |= 0x80;
+
 	// 热浪、瘴气只漫出约一个图块；熔岩的红光照得远一些，约一个半图块。取模糊值与原值的较大者，地形内部保持满值
 	std::vector<float> heatSpread = heat;
 	std::vector<float> miasmaSpread = miasma;
@@ -806,6 +884,779 @@ void MapViewCache::sendTerrainField(const std::shared_ptr<IMapRendererContext> &
 		rgba[i * 4 + 3] = encode(std::max(lavaSpread[i] * 1.5f, lava[i]));
 	}
 	ENGINE->screenHandler().setMapTerrainField(rgba, Point(width, height));
+}
+
+/// ---- 留白勾水纹的河（2026-12-06）：河道坐标场，含义见 IScreenHandler::setMapRiverField ----
+/// 河不再按图块画：合成器把概念图里抽出来的一段河（河带贴图）沿着河的中线铺开。中线按河图块的中心连成折线，
+/// 再平滑成圆顺的弯（原来每格一个 S 弯、拐弯是直角，用户说“弯弯曲曲的不太合理”）
+
+/// 坐标场每图块几个纹素：缩放 32 时一图块 32 点，中线按 8 个纹素一图块插值已足够圆顺。地图太大时减少，纹理不超过 4096
+constexpr int riverFieldTexelsMax = 8;
+constexpr int riverFieldSizeMax = 4096;
+/// 离中线最多描多远（图块）：河带上下边离中线 0.8 图块（tools/strip.py 的 HALF_SPAN），再留一点
+constexpr float riverFieldReach = 1.0f;
+/// 中线重采样的间距（图块）
+constexpr float riverSampleStep = 0.125f;
+/// 拉普拉斯平滑：每次把点往左右邻点的中点拉 λ，相当于沿河 σ = 间距 × √(次数 × λ) ≈ 0.7 图块的高斯。
+/// 拐弯圆成约一图块半径的弧；斜着走的阶梯（相邻图块错开半格）只剩约 0.02 图块的起伏
+constexpr int riverSmoothPasses = 64;
+constexpr float riverSmoothLambda = 0.5f;
+/// 入海口的中线往水里多伸多远（图块）。合成器让河水盖过水边、按离水边的距离往海里淡没（2026-12-09），
+/// 水边在靠岸水面图块里约 0.47 图块（那一窄条画着沙滩），斜岸圆顺后还要再往外；原来 0.75 在斜岸上河没到水边就淡完了，
+/// 河口和海之间隔一条沙（2026-12-09 斜岸验收图）
+constexpr float riverMouthReach = 1.3f;
+/// 进湖的河口（2026-12-11）：中线从末格中心朝湖多伸多远（图块）。湖泊物件四周一圈是山石，湖水离占格边还有半个多图块
+/// （AVLlk1g0 实测：末格中心到湖水约 1.2 图块），原来那头按源头收窄、停在山石外面，像一根灰白管子插在湖边。
+/// 伸进湖水的那截由合成器按离岸多深淡没（湖心方向多伸一点不怕：湖水里的河带只剩水纹，淡得很快）
+constexpr float riverLakeReach = 1.6f;
+/// 进湖那头端点之外多远淡没（图块）。这一段不收窄：宽度系数存成 riverLakeFlare 到 riverWidthScale 之间（淡出的进度），
+/// 合成器照喇叭口最宽铺、按进度淡透明度。原来和源头一样宽度一路降到 0：河带跟着收窄，在湖里收成一条尖舌头，
+/// 降到 1 以下合成器又不当它是河口，沙岸冒出来成一小块白（2026-12-11 实机）
+constexpr float riverLakeEndFade = 0.4f;
+/// 河口（进湖、入海）最后一段放宽成喇叭口：到端点宽度系数涨到这么多倍，从端点往回 riverMouthFlareLength 图块开始涨。
+/// 合成器按“宽度系数超过 1 多少”认出河口段（两岸淡掉、水色染成湖色），与它的 riverMouthFlare 一致
+constexpr float riverLakeFlare = 1.6f;
+constexpr float riverSeaFlare = 1.35f;
+constexpr float riverMouthFlareLength = 1.8f;
+/// 坐标场 A 通道存 宽度系数 ÷ 它（河口放宽后会超过 1）；与合成器着色器的 riverWidthScale 一致
+constexpr float riverWidthScale = 2.0f;
+/// 源头：往下多长一段由窄变宽（图块）、源头的宽度系数。
+/// 与合成器着色器的 riverEndWidth 一致：宽度系数低于它的部分着色器不再收窄、改成淡出
+constexpr float riverSourceTaper = 1.5f;
+constexpr float riverSourceWidth = 0.55f;
+/// 中线端点之外多远淡没（图块）。宽度系数在这一段降到 0，着色器把低于 riverEndWidth 的部分当透明度用，
+/// 河尾就化进烟水里，不收成刀尖（2026-12-06 实机：只收宽度时，河流进湖那头仍像刀尖）
+constexpr float riverEndFade = 0.7f;
+/// 支流停在汇流处的那一端（干流中线上）往回多远淡没（图块）：干流水面半宽约 0.25 图块，支流的水一直伸进干流水面、
+/// 到中线淡尽，交给干流（2026-12-09；端点之外不写，否则第二层里支流穿过干流、着色器把它画成一根针）
+constexpr float riverJunctionFade = 0.3f;
+/// 顺流坐标按 1/128 图块存成 16 位，512 图块一圈（合成器的着色器按同样的一圈取模）
+constexpr float riverAlongScale = 128.0f;
+constexpr float riverAlongWrap = 512.0f;
+
+struct RiverPoint
+{
+	float x;
+	float y;
+};
+
+/// 描好的一条河：中线（地图坐标，图块中心是 x + 0.5）、是否首尾相接成环、两端是不是源头、入海口、汇流处，
+/// 以及水往哪头流（flowReversed：从结尾流向开头）
+struct RiverLine
+{
+	std::vector<RiverPoint> points;
+	bool closed = false;
+	bool sourceAtStart = false;
+	bool sourceAtEnd = false;
+	bool mouthAtStart = false;
+	bool mouthAtEnd = false;
+	bool junctionAtStart = false;
+	bool junctionAtEnd = false;
+	bool lakeAtStart = false; ///< 这一端流进（或流出）湖泊物件：中线已朝湖伸出 riverLakeReach，不按源头收窄
+	bool lakeAtEnd = false;
+	bool flowReversed = false;
+};
+
+/// 河水流动（2026-12-09）：一端有多“像下游”。入海口最像，汇进干流的汇流处其次，流进湖泊物件的那头再次，源头最不像；
+/// 水从分低的一头流向分高的一头（支流汇进干流、湖水经河入海，都按这个顺序），两头一样时不定（按描线方向，即朝东或朝南）。
+static int riverDownstreamRank(bool mouth, bool junction, bool lake)
+{
+	if(mouth)
+		return 3;
+	if(junction)
+		return 2;
+	return lake ? 1 : 0;
+}
+
+static float riverSmoothstep(float edge0, float edge1, float x)
+{
+	const float t = std::clamp((x - edge0) / (edge1 - edge0), 0.0f, 1.0f);
+	return t * t * (3.0f - 2.0f * t);
+}
+
+/// 按图块把一层地图上的河描成一条条中线（只描有水面遮罩的河：清水河、泥水河。合成器靠遮罩挖掉原来的河道，
+/// 冰河、岩浆河照旧显示图块）。河图块按上下左右相连（与画河的 CDrawRoadsOperation 一致）。
+/// 度不为 2 的图块（源头、入海口、汇流处）之间是一段，没有这种图块的环是一圈；汇流处把方向最接近一条直线的两段接起来，
+/// 干流穿过汇流处不拐折，支流在汇流处图块中心收尾。源头渐窄；入海口往水里多伸一点
+static std::vector<RiverLine> traceRiverLines(const IMapRendererContext & context, int width, int height, int level)
+{
+	const size_t count = static_cast<size_t>(width) * height;
+
+	std::vector<uint8_t> maskedRiver(LIBRARY->riverTypeHandler->objects.size(), 0);
+	for(const auto & river : LIBRARY->riverTypeHandler->objects)
+		maskedRiver[river->getIndex()] = !tileCompanionPath(river->tilesFilename, "_MASK").empty();
+
+	std::vector<uint8_t> isRiver(count, 0);
+	std::vector<uint8_t> isWater(count, 0);
+	for(int y = 0; y < height; ++y)
+	{
+		for(int x = 0; x < width; ++x)
+		{
+			const TerrainTile & tile = context.getMapTile(int3(x, y, level));
+			const size_t i = static_cast<size_t>(y) * width + x;
+			isWater[i] = tile.isWater();
+			const int river = tile.hasRiver() ? tile.getRiverID().getNum() : -1;
+			isRiver[i] = river >= 0 && river < static_cast<int>(maskedRiver.size()) && maskedRiver[river];
+		}
+	}
+
+	// 方向 0 右、1 下、2 左、3 上；相反方向是 (d + 2) % 4
+	static constexpr std::array<int, 4> stepX = {1, 0, -1, 0};
+	static constexpr std::array<int, 4> stepY = {0, 1, 0, -1};
+	auto neighbour = [&](int i, int d) -> int
+	{
+		const int x = i % width + stepX[d];
+		const int y = i / width + stepY[d];
+		return x >= 0 && y >= 0 && x < width && y < height ? y * width + x : -1;
+	};
+	std::vector<uint8_t> cutEdges(count, 0); // 断开的相连（按方向的位），见下面 2×2 一段
+	auto riverNeighbour = [&](int i, int d) -> int
+	{
+		const int n = neighbour(i, d);
+		return n >= 0 && isRiver[n] && !(cutEdges[i] & (1 << d)) ? n : -1;
+	};
+	std::vector<uint8_t> degree(count, 0);
+	for(size_t i = 0; i < count; ++i)
+		if(isRiver[i])
+			for(int d = 0; d < 4; ++d)
+				degree[i] += riverNeighbour(static_cast<int>(i), d) >= 0;
+
+	// 2×2 四格都是河（对角台阶走的干流，内角挨着一条支流；宽河口）：四格两两相连围成一个小环，
+	// 环上多出来的那一边会描成一条一格长的河，三条河挤在一处，坐标场只有两层，交界处缺出纹素大小的方块（2026-12-09 斜岸验收图）。
+	// 每个这样的小环断开一边：只断两头都是汇流处（度至少 3）的边，断了谁都不会变成断头；几条可断时取断后两头走得最直的
+	auto straightAfterCut = [&](int i, int cutDirection) -> int
+	{
+		if(degree[i] != 3)
+			return 0;
+		int first = -1;
+		for(int d = 0; d < 4; ++d)
+		{
+			if(d == cutDirection || riverNeighbour(i, d) < 0)
+				continue;
+			if(first < 0)
+				first = d;
+			else
+				return d == (first + 2) % 4 ? 1 : 0;
+		}
+		return 0;
+	};
+	for(int y = 0; y + 1 < height; ++y)
+	{
+		for(int x = 0; x + 1 < width; ++x)
+		{
+			const int a = y * width + x;
+			// 环上四条边：左上往右、左上往下、右上往下、左下往右
+			const std::array<std::pair<int, int>, 4> edges = {{{a, 0}, {a, 1}, {a + 1, 1}, {a + width, 0}}};
+			bool ring = true;
+			for(const auto & [tile, d] : edges)
+				ring = ring && isRiver[tile] && riverNeighbour(tile, d) >= 0;
+			if(!ring)
+				continue;
+			int best = -1;
+			int bestScore = -1;
+			for(int e = 0; e < 4; ++e)
+			{
+				const auto [tile, d] = edges[e];
+				const int other = neighbour(tile, d);
+				if(degree[tile] < 3 || degree[other] < 3)
+					continue;
+				const int score = straightAfterCut(tile, d) + straightAfterCut(other, (d + 2) % 4);
+				if(score > bestScore)
+				{
+					bestScore = score;
+					best = e;
+				}
+			}
+			if(best < 0)
+				continue;
+			const auto [tile, d] = edges[best];
+			const int other = neighbour(tile, d);
+			cutEdges[tile] |= 1 << d;
+			cutEdges[other] |= 1 << ((d + 2) % 4);
+			--degree[tile];
+			--degree[other];
+		}
+	}
+
+	// 一段段走出来：图块之间的每条边只走一次
+	struct Segment
+	{
+		std::vector<int> tiles;
+		bool closed = false;
+	};
+	std::vector<Segment> segments;
+	std::vector<uint8_t> usedEdges(count, 0);
+	auto walk = [&](int start, int d)
+	{
+		Segment segment;
+		segment.tiles.push_back(start);
+		int current = start;
+		for(;;)
+		{
+			const int next = riverNeighbour(current, d);
+			usedEdges[current] |= 1 << d;
+			usedEdges[next] |= 1 << ((d + 2) % 4);
+			segment.tiles.push_back(next);
+			if(next == start)
+			{
+				segment.closed = true;
+				break;
+			}
+			if(degree[next] != 2)
+				break;
+			int nextDirection = -1;
+			for(int k = 0; k < 4 && nextDirection < 0; ++k)
+				if(!(usedEdges[next] & (1 << k)) && riverNeighbour(next, k) >= 0)
+					nextDirection = k;
+			if(nextDirection < 0)
+				break;
+			current = next;
+			d = nextDirection;
+		}
+		segments.push_back(std::move(segment));
+	};
+	for(size_t i = 0; i < count; ++i)
+		if(isRiver[i] && degree[i] != 2)
+			for(int d = 0; d < 4; ++d)
+				if(!(usedEdges[i] & (1 << d)) && riverNeighbour(static_cast<int>(i), d) >= 0)
+					walk(static_cast<int>(i), d);
+	for(size_t i = 0; i < count; ++i)
+		if(isRiver[i] && degree[i] == 2 && usedEdges[i] == 0)
+			for(int d = 0; d < 4; ++d)
+				if(riverNeighbour(static_cast<int>(i), d) >= 0)
+				{
+					walk(static_cast<int>(i), d);
+					break;
+				}
+
+	auto centre = [&](int i) { return RiverPoint{i % width + 0.5f, i / width + 0.5f}; };
+
+	// 汇流处：每段的一端（end 0 是开头、1 是结尾）离开汇流处的方向，取往里第二个图块，比只看相邻图块准
+	auto leaving = [&](int segment, int end) -> RiverPoint
+	{
+		const auto & tiles = segments[segment].tiles;
+		const int steps = std::min<int>(2, static_cast<int>(tiles.size()) - 1);
+		const RiverPoint from = centre(end == 0 ? tiles.front() : tiles.back());
+		const RiverPoint to = centre(end == 0 ? tiles[steps] : tiles[tiles.size() - 1 - steps]);
+		const float length = std::max(1e-3f, std::hypot(to.x - from.x, to.y - from.y));
+		return {(to.x - from.x) / length, (to.y - from.y) / length};
+	};
+	std::map<int, std::vector<int>> junctionEnds; // 汇流处图块 → 停在那里的段端（段 × 2 + 端）
+	for(size_t s = 0; s < segments.size(); ++s)
+	{
+		if(segments[s].closed)
+			continue;
+		if(degree[segments[s].tiles.front()] >= 3)
+			junctionEnds[segments[s].tiles.front()].push_back(static_cast<int>(s) * 2);
+		if(degree[segments[s].tiles.back()] >= 3)
+			junctionEnds[segments[s].tiles.back()].push_back(static_cast<int>(s) * 2 + 1);
+	}
+	std::vector<std::array<int, 2>> link(segments.size(), {-1, -1});
+	for(auto & [tile, ends] : junctionEnds)
+	{
+		for(;;)
+		{
+			// 在还没接上的段端里找方向最接近相反（一进一出接成直线）的一对，夹角大于 120° 才接
+			float bestDot = -0.5f;
+			int bestA = -1;
+			int bestB = -1;
+			for(size_t a = 0; a < ends.size(); ++a)
+			{
+				for(size_t b = a + 1; b < ends.size(); ++b)
+				{
+					const int ea = ends[a];
+					const int eb = ends[b];
+					if(link[ea / 2][ea % 2] >= 0 || link[eb / 2][eb % 2] >= 0)
+						continue;
+					const RiverPoint da = leaving(ea / 2, ea % 2);
+					const RiverPoint db = leaving(eb / 2, eb % 2);
+					const float dot = da.x * db.x + da.y * db.y;
+					if(dot < bestDot)
+					{
+						bestDot = dot;
+						bestA = ea;
+						bestB = eb;
+					}
+				}
+			}
+			if(bestA < 0)
+				break;
+			link[bestA / 2][bestA % 2] = bestB;
+			link[bestB / 2][bestB % 2] = bestA;
+		}
+	}
+
+	// 顺着接好的段走成一条条河：先从没接上的段端出发（有头有尾的河），剩下的都是环
+	std::vector<uint8_t> segmentUsed(segments.size(), 0);
+	std::vector<RiverLine> lines;
+	auto follow = [&](int first, int enterEnd)
+	{
+		std::vector<int> tiles;
+		bool closed = segments[first].closed;
+		int segment = first;
+		int end = enterEnd;
+		for(;;)
+		{
+			segmentUsed[segment] = 1;
+			const auto & own = segments[segment].tiles;
+			const size_t n = own.size();
+			for(size_t k = tiles.empty() ? 0 : 1; k < n; ++k)
+				tiles.push_back(end == 0 ? own[k] : own[n - 1 - k]);
+			const int next = link[segment][1 - end];
+			if(next < 0)
+				break;
+			if(segmentUsed[next / 2])
+			{
+				closed = true;
+				break;
+			}
+			segment = next / 2;
+			end = next % 2;
+		}
+		if(closed && tiles.size() > 1 && tiles.front() == tiles.back())
+			tiles.pop_back();
+		if(tiles.size() < 2)
+			return;
+
+		RiverLine line;
+		line.closed = closed && tiles.size() >= 3;
+		for(int tile : tiles)
+			line.points.push_back(centre(tile));
+		if(!line.closed)
+		{
+			// 两端：挨着水（或出了地图）的是入海口，往水里伸；只连着一个河图块的其余端点是源头；停在汇流处的端点不动
+			for(int side = 0; side < 2; ++side)
+			{
+				const int tile = side == 0 ? tiles.front() : tiles.back();
+				const int inner = side == 0 ? tiles[1] : tiles[tiles.size() - 2];
+				if(degree[tile] != 1)
+				{
+					// 停在汇流处的一端（支流汇进干流）：中线不动，只记下来定流向
+					if(degree[tile] >= 3)
+						(side == 0 ? line.junctionAtStart : line.junctionAtEnd) = true;
+					continue;
+				}
+				int outward = 0;
+				for(int d = 0; d < 4; ++d)
+					if(neighbour(tile, d) == inner)
+						outward = (d + 2) % 4;
+				int mouth = -1;
+				const int ahead = neighbour(tile, outward);
+				if(ahead < 0 || isWater[ahead])
+					mouth = outward;
+				for(int d = 0; d < 4 && mouth < 0; ++d)
+				{
+					const int n = neighbour(tile, d);
+					if(n >= 0 && isWater[n])
+						mouth = d;
+				}
+				if(mouth >= 0)
+				{
+					const RiverPoint c = centre(tile);
+					const RiverPoint out{c.x + stepX[mouth] * riverMouthReach, c.y + stepY[mouth] * riverMouthReach};
+					if(side == 0)
+						line.points.insert(line.points.begin(), out);
+					else
+						line.points.push_back(out);
+					(side == 0 ? line.mouthAtStart : line.mouthAtEnd) = true;
+				}
+				else
+				{
+					// 挨着湖泊物件（本格或八邻格上有湖的占格）：是河口不是源头——中线朝湖伸进湖水，不收窄（2026-12-11）；
+					// 朝哪个湖格伸：取和河的去向（outward）夹角最小的那个，正前方是湖就直着伸，湖在侧面就拐过去；
+					// 湖只在斜后方（河从湖边流开）不算：往回伸会折出一个钩，照旧按源头收窄
+					const int3 at(tile % width, tile / width, level);
+					float bestScore = -2.0f;
+					RiverPoint toLake{0.0f, 0.0f};
+					for(int oy = -1; oy <= 1; ++oy)
+					{
+						for(int ox = -1; ox <= 1; ++ox)
+						{
+							const int3 around = at + int3(ox, oy, 0);
+							if((ox == 0 && oy == 0) || around.x < 0 || around.y < 0 || around.x >= width || around.y >= height)
+								continue;
+							bool lakeHere = false;
+							for(const ObjectInstanceID & id : context.getMapTile(around).blockingObjects)
+							{
+								const CGObjectInstance * object = context.getObject(id);
+								if(object && (object->ID == Obj::LAKE || object->ID == Obj::FROZEN_LAKE || object->ID == Obj::LAVA_LAKE))
+									lakeHere = true;
+							}
+							if(!lakeHere)
+								continue;
+							const float length = std::hypot(static_cast<float>(ox), static_cast<float>(oy));
+							const RiverPoint dir{ox / length, oy / length};
+							const float score = dir.x * stepX[outward] + dir.y * stepY[outward];
+							if(score > -0.01f && score > bestScore)
+							{
+								bestScore = score;
+								toLake = dir;
+							}
+						}
+					}
+					if(bestScore > -2.0f)
+					{
+						const RiverPoint c = centre(tile);
+						const RiverPoint in{c.x + toLake.x * riverLakeReach, c.y + toLake.y * riverLakeReach};
+						if(side == 0)
+							line.points.insert(line.points.begin(), in);
+						else
+							line.points.push_back(in);
+						(side == 0 ? line.lakeAtStart : line.lakeAtEnd) = true;
+					}
+					else
+						(side == 0 ? line.sourceAtStart : line.sourceAtEnd) = true;
+				}
+			}
+		}
+		lines.push_back(std::move(line));
+	};
+	for(size_t s = 0; s < segments.size(); ++s)
+	{
+		if(segmentUsed[s] || segments[s].closed)
+			continue;
+		if(link[s][0] < 0)
+			follow(static_cast<int>(s), 0);
+		else if(link[s][1] < 0)
+			follow(static_cast<int>(s), 1);
+	}
+	for(size_t s = 0; s < segments.size(); ++s)
+		if(!segmentUsed[s])
+			follow(static_cast<int>(s), 0);
+
+	// 每条河重采样成等距的点、平滑；朝西走的倒过来（河带上边是概念图里的北岸，东西向的河北岸朝上才对）
+	for(RiverLine & line : lines)
+	{
+		std::vector<RiverPoint> corners = line.points;
+		if(line.closed)
+			corners.push_back(corners.front());
+		std::vector<RiverPoint> points;
+		for(size_t i = 0; i + 1 < corners.size(); ++i)
+		{
+			const RiverPoint a = corners[i];
+			const RiverPoint b = corners[i + 1];
+			const int steps = std::max(1, static_cast<int>(std::ceil(std::hypot(b.x - a.x, b.y - a.y) / riverSampleStep - 1e-3f)));
+			for(int k = 0; k < steps; ++k)
+				points.push_back({a.x + (b.x - a.x) * k / steps, a.y + (b.y - a.y) * k / steps});
+		}
+		if(!line.closed)
+			points.push_back(corners.back());
+
+		const size_t n = points.size();
+		std::vector<RiverPoint> smoothed(points);
+		for(int pass = 0; pass < riverSmoothPasses && n >= 3; ++pass)
+		{
+			for(size_t i = 0; i < n; ++i)
+			{
+				if(!line.closed && (i == 0 || i + 1 == n))
+					continue;
+				const RiverPoint & before = points[(i + n - 1) % n];
+				const RiverPoint & after = points[(i + 1) % n];
+				smoothed[i].x = points[i].x + riverSmoothLambda * ((before.x + after.x) * 0.5f - points[i].x);
+				smoothed[i].y = points[i].y + riverSmoothLambda * ((before.y + after.y) * 0.5f - points[i].y);
+			}
+			std::swap(points, smoothed);
+		}
+
+		const float dx = points.back().x - points.front().x;
+		const float dy = points.back().y - points.front().y;
+		if(!line.closed && (dx < -1e-3f || (std::abs(dx) <= 1e-3f && dy < 0.0f)))
+		{
+			std::reverse(points.begin(), points.end());
+			std::swap(line.sourceAtStart, line.sourceAtEnd);
+			std::swap(line.mouthAtStart, line.mouthAtEnd);
+			std::swap(line.junctionAtStart, line.junctionAtEnd);
+			std::swap(line.lakeAtStart, line.lakeAtEnd);
+		}
+		// 中线方向只管河带朝向（北岸朝上），水流方向另记：开头比结尾更像下游时，水从结尾流向开头
+		line.flowReversed = !line.closed
+			&& riverDownstreamRank(line.mouthAtStart, line.junctionAtStart, line.lakeAtStart)
+				> riverDownstreamRank(line.mouthAtEnd, line.junctionAtEnd, line.lakeAtEnd);
+		line.points = std::move(points);
+	}
+	return lines;
+}
+
+/// 河道坐标场的两层（2026-12-09）：第一层每个纹素记离它最近的那条河，第二层记最近的另一条河（汇流处、两河挨近处才有）。
+/// 原来只有一层，汇流处每个纹素只归一条河，着色器在两河交界按纹素硬切，出一排 1/8 图块的方块台阶；
+/// 有了第二层，着色器在交界两侧都能算出两条河，按离两条中线的远近软过渡、水面优先（支流的水冲开干流的岸）
+struct RiverFieldLayers
+{
+	std::array<std::vector<float>, 2> distance; ///< 离这条河中线多远（图块）；没有河时为 riverFieldReach
+	std::array<std::vector<int>, 2> line;       ///< 第几条河；没有为 −1
+	std::array<std::vector<uint8_t>, 2> rgba;   ///< 编码好的纹素（含义见 IScreenHandler::setMapRiverField）
+
+	explicit RiverFieldLayers(size_t texels)
+	{
+		for(int layer = 0; layer < 2; ++layer)
+		{
+			distance[layer].assign(texels, riverFieldReach);
+			line[layer].assign(texels, -1);
+			rgba[layer].assign(texels * 4, 0);
+		}
+	}
+
+	/// 这条河的这个距离能不能进这个纹素：同一条河只比第一层，别的河要比第二层近
+	bool accepts(size_t index, int lineIndex, float d) const
+	{
+		return d < (line[0][index] == lineIndex ? distance[0][index] : distance[1][index]);
+	}
+
+	void put(int layer, size_t index, int lineIndex, float d, const uint8_t * texel)
+	{
+		distance[layer][index] = d;
+		line[layer][index] = lineIndex;
+		std::copy_n(texel, 4, rgba[layer].data() + index * 4);
+	}
+
+	/// 第一层让给新来的河，原来的挪到第二层（第二层原有的那条更远，丢掉）
+	void demote(size_t index)
+	{
+		if(line[0][index] >= 0)
+			put(1, index, line[0][index], distance[0][index], rgba[0].data() + index * 4);
+	}
+
+	void offer(size_t index, int lineIndex, float d, const uint8_t * texel)
+	{
+		if(line[0][index] == lineIndex)
+		{
+			if(d < distance[0][index])
+				put(0, index, lineIndex, d, texel);
+			return;
+		}
+		if(d < distance[0][index])
+		{
+			demote(index);
+			put(0, index, lineIndex, d, texel);
+		}
+		else if(d < distance[1][index])
+			put(1, index, lineIndex, d, texel);
+	}
+};
+
+/// 把一条河的中线画进坐标场：每个纹素记离它最近的那段中线（两层的含义见 RiverFieldLayers）
+static void rasterizeRiverLine(const RiverLine & line, int lineIndex, float alongOffset, int texelsPerTile, const Point & fieldSize,
+	RiverFieldLayers & field)
+{
+	const auto & points = line.points;
+	const size_t n = points.size();
+	if(n < 2)
+		return;
+	std::vector<float> arc(n, 0.0f);
+	for(size_t i = 1; i < n; ++i)
+		arc[i] = arc[i - 1] + std::hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y);
+	const float total = arc.back();
+
+	const size_t segmentCount = line.closed ? n : n - 1;
+	const float texel = 1.0f / static_cast<float>(texelsPerTile);
+
+	// 停在汇流处的一端：过了端点、朝外的那一侧一个纹素都不写（中间几段按端点夹出来的半圆也算）。
+	// 原来只有一层时干流占着那些纹素，看不出来；有了第二层，支流在干流里多出一个半圆和一根针（2026-12-09 实机）
+	struct EndPlane
+	{
+		bool active = false;
+		RiverPoint at;
+		RiverPoint outward;
+	};
+	auto endPlane = [&](bool junction, size_t endIndex, size_t innerIndex)
+	{
+		EndPlane plane;
+		const float dx = points[endIndex].x - points[innerIndex].x;
+		const float dy = points[endIndex].y - points[innerIndex].y;
+		const float length = std::hypot(dx, dy);
+		if(!junction || line.closed || length < 1e-5f)
+			return plane;
+		plane.active = true;
+		plane.at = points[endIndex];
+		plane.outward = RiverPoint{dx / length, dy / length};
+		return plane;
+	};
+	const EndPlane planes[2] = {endPlane(line.junctionAtStart, 0, 1), endPlane(line.junctionAtEnd, n - 1, n - 2)};
+	// 两头端点之外只归首、尾那一段写（按直线延长、宽度淡出）。原来中间的线段也把那里当成自己的侧边写进去：
+	// 平滑后末端是一串很短的线段，端点正前方的纹素离它们的端点不远，离中线的距离按到端点算、左右符号却在中线上来回翻，
+	// 插值出来是中线上一根不淡出的细线——每个源头尖上都有一根小竖桩，进湖的河口伸进湖里后这根线戳在湖中间（2026-12-11 实机）
+	const EndPlane caps[2] = {endPlane(true, 0, 1), endPlane(true, n - 1, n - 2)};
+	auto beyondCap = [&](const EndPlane & plane, float x, float y)
+	{
+		return plane.active && (x - plane.at.x) * plane.outward.x + (y - plane.at.y) * plane.outward.y > 0.0f;
+	};
+	auto beyondJunction = [&](float x, float y)
+	{
+		for(const EndPlane & plane : planes)
+			if(plane.active && (x - plane.at.x) * plane.outward.x + (y - plane.at.y) * plane.outward.y > 0.0f)
+				return true;
+		return false;
+	};
+	for(size_t i = 0; i < segmentCount; ++i)
+	{
+		const RiverPoint a = points[i];
+		const RiverPoint b = points[(i + 1) % n];
+		const float length = std::hypot(b.x - a.x, b.y - a.y);
+		if(length < 1e-5f)
+			continue;
+		const RiverPoint dir{(b.x - a.x) / length, (b.y - a.y) / length};
+		const bool firstSegment = !line.closed && i == 0;
+		const bool lastSegment = !line.closed && i + 1 == segmentCount;
+
+		const int left = std::max(0, static_cast<int>(std::floor((std::min(a.x, b.x) - riverFieldReach) * texelsPerTile)));
+		const int right = std::min(fieldSize.x - 1, static_cast<int>(std::ceil((std::max(a.x, b.x) + riverFieldReach) * texelsPerTile)));
+		const int top = std::max(0, static_cast<int>(std::floor((std::min(a.y, b.y) - riverFieldReach) * texelsPerTile)));
+		const int bottom = std::min(fieldSize.y - 1, static_cast<int>(std::ceil((std::max(a.y, b.y) + riverFieldReach) * texelsPerTile)));
+		for(int ty = top; ty <= bottom; ++ty)
+		{
+			for(int tx = left; tx <= right; ++tx)
+			{
+				const float qx = (tx + 0.5f) * texel - a.x;
+				const float qy = (ty + 0.5f) * texel - a.y;
+				const float t = qx * dir.x + qy * dir.y;
+				const float clamped = std::clamp(t, 0.0f, length);
+				const float distance = std::hypot(qx - dir.x * clamped, qy - dir.y * clamped);
+				const size_t index = static_cast<size_t>(ty) * fieldSize.x + tx;
+				if(distance >= riverFieldReach || !field.accepts(index, lineIndex, distance))
+					continue;
+				if(beyondJunction((tx + 0.5f) * texel, (ty + 0.5f) * texel))
+					continue;
+				if((!firstSegment && beyondCap(caps[0], (tx + 0.5f) * texel, (ty + 0.5f) * texel))
+					|| (!lastSegment && beyondCap(caps[1], (tx + 0.5f) * texel, (ty + 0.5f) * texel)))
+					continue;
+
+				// 离中线的带符号距离：顺着河走左手为负。端点之外按直线延长，宽度收尖（停在汇流处的一端上面已经跳过）
+				const float side = dir.x * qy - dir.y * qx;
+				float overshoot = 0.0f;
+				if(firstSegment && t < 0.0f)
+					overshoot = -t;
+				if(lastSegment && t > length)
+					overshoot = t - length;
+				const float across = overshoot > 0.0f ? side : std::copysign(distance, side);
+				const float position = arc[i] + (overshoot > 0.0f ? t : clamped);
+
+				float widthFactor = 1.0f;
+				if(line.sourceAtStart)
+					widthFactor *= riverSourceWidth + (1.0f - riverSourceWidth) * riverSmoothstep(0.0f, riverSourceTaper, std::max(position, 0.0f));
+				if(line.sourceAtEnd)
+					widthFactor *= riverSourceWidth + (1.0f - riverSourceWidth) * riverSmoothstep(0.0f, riverSourceTaper, std::max(total - position, 0.0f));
+				// 河口放宽成喇叭口：离端点（进湖的伸到湖水里、入海的伸到海里）riverMouthFlareLength 图块以内渐宽，端点之外保持最宽
+				auto flare = [&](bool lake, bool sea, float fromEnd)
+				{
+					const float most = lake ? riverLakeFlare : sea ? riverSeaFlare : 1.0f;
+					return 1.0f + (most - 1.0f) * (1.0f - riverSmoothstep(0.0f, riverMouthFlareLength, fromEnd));
+				};
+				widthFactor *= flare(line.lakeAtStart, line.mouthAtStart, position);
+				widthFactor *= flare(line.lakeAtEnd, line.mouthAtEnd, total - position);
+				const bool overshootIntoLake = (firstSegment && t < 0.0f && line.lakeAtStart) || (lastSegment && t > length && line.lakeAtEnd);
+				if(overshootIntoLake)
+				{
+					if(overshoot >= riverLakeEndFade)
+						continue;
+					widthFactor = riverLakeFlare + (riverWidthScale - riverLakeFlare) * overshoot / riverLakeEndFade;
+				}
+				else
+					widthFactor *= 1.0f - riverSmoothstep(0.0f, riverEndFade, overshoot);
+				if(line.junctionAtStart)
+					widthFactor *= riverSmoothstep(0.0f, riverJunctionFade, position);
+				if(line.junctionAtEnd)
+					widthFactor *= riverSmoothstep(0.0f, riverJunctionFade, total - position);
+				if(widthFactor < 0.01f)
+					continue;
+
+				// 顺流坐标沿水流方向增加（合成器让河带的水纹往顺流坐标大的一头走）：水从结尾流向开头的河倒着数，
+				// 河带随之左右翻过来，上下（北岸朝上）不变
+				const float downstream = line.flowReversed ? total - position : position;
+				float along = std::fmod(alongOffset + downstream, riverAlongWrap);
+				if(along < 0.0f)
+					along += riverAlongWrap;
+				const uint32_t code = static_cast<uint32_t>(std::lround(along * riverAlongScale)) & 0xFFFF;
+				const uint8_t texelCode[4] = {
+					static_cast<uint8_t>(std::lround(std::clamp(across / riverFieldReach * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f)),
+					static_cast<uint8_t>(code >> 8),
+					static_cast<uint8_t>(code & 0xFF),
+					static_cast<uint8_t>(std::clamp<long>(std::lround(widthFactor / riverWidthScale * 255.0f), 1, 255))};
+				field.offer(index, lineIndex, distance, texelCode);
+			}
+		}
+	}
+}
+
+void MapViewCache::sendRiverField(const std::shared_ptr<IMapRendererContext> & context)
+{
+	// 河带贴图只读一次：模组 Content/Data/MapRiver.png（river-concepts 的 tools/strip.py 从概念图里抽出来），没有就照旧画原来的河；
+	// 水纹层 MapRiverFlow.png（tools/flow.py，2026-12-09 河水流动）没有时河照旧静止
+	if(!riverStripSent)
+	{
+		riverStripSent = true;
+		auto readData = [](const char * name) -> std::vector<uint8_t>
+		{
+			const ResourcePath path(name, EResType::IMAGE);
+			if(!CResourceHandler::get()->existsResource(path))
+				return {};
+			auto [data, size] = CResourceHandler::get()->load(path)->readAll();
+			return std::vector<uint8_t>(data.get(), data.get() + size);
+		};
+		std::vector<uint8_t> strip = readData("DATA/MAPRIVER");
+		if(!strip.empty())
+		{
+			std::vector<uint8_t> flow = readData("DATA/MAPRIVERFLOW");
+			if(flow.empty())
+				logGlobal->info("No adventure map river flow layer (DATA/MAPRIVERFLOW) - rivers stay still");
+			ENGINE->screenHandler().setMapRiverStrip(strip, flow);
+		}
+		else
+			logGlobal->info("No adventure map river strip (DATA/MAPRIVER) - rivers keep their tile art");
+	}
+
+	const int3 mapSize = context->getMapSize();
+	const int texelsPerTile = std::clamp(riverFieldSizeMax / std::max({mapSize.x, mapSize.y, 1}), 1, riverFieldTexelsMax);
+	std::vector<RiverLine> lines;
+	if(context->showRivers())
+		lines = traceRiverLines(*context, mapSize.x, mapSize.y, model->getLevel());
+	if(lines.empty())
+	{
+		ENGINE->screenHandler().setMapRiverField({}, {}, Point(), 0, riverFieldReach);
+		return;
+	}
+
+	const Point fieldSize(mapSize.x * texelsPerTile, mapSize.y * texelsPerTile);
+	const size_t texels = static_cast<size_t>(fieldSize.x) * fieldSize.y;
+	for(size_t i = 0; i < lines.size(); ++i)
+	{
+		const RiverLine & line = lines[i];
+		const RiverPoint & from = line.flowReversed ? line.points.back() : line.points.front();
+		const RiverPoint & to = line.flowReversed ? line.points.front() : line.points.back();
+		logGlobal->debug("Map river %d: flows from (%.1f, %.1f) to (%.1f, %.1f)%s", static_cast<int>(i), from.x, from.y, to.x, to.y, line.closed ? " (loop)" : "");
+	}
+
+	// 每条河的顺流坐标错开一段，相邻的河不在同一处重复同一段河带。着色器靠顺流坐标分辨挨着的纹素是不是同一条河
+	// （差 1.5 图块以内算同一条），所以两条河在汇流处的顺流坐标不能凑巧挨近：画完查一遍两层都有河的纹素，
+	// 挨得近的那对里把编号大的那条再错开一段重画（几次就够，一条河只在几处挨着别的河）
+	auto alongOf = [](const uint8_t * texel) { return static_cast<float>((texel[1] << 8) | texel[2]) / riverAlongScale; };
+	std::vector<float> offsets(lines.size());
+	for(size_t i = 0; i < lines.size(); ++i)
+		offsets[i] = 3.71f * static_cast<float>(i) + 1.3f;
+	std::unique_ptr<RiverFieldLayers> field;
+	for(int attempt = 0; attempt < 6; ++attempt)
+	{
+		field = std::make_unique<RiverFieldLayers>(texels);
+		for(size_t i = 0; i < lines.size(); ++i)
+			rasterizeRiverLine(lines[i], static_cast<int>(i), offsets[i], texelsPerTile, fieldSize, *field);
+		std::set<int> clashing;
+		for(size_t t = 0; t < texels; ++t)
+		{
+			if(field->line[1][t] < 0)
+				continue;
+			float d = alongOf(field->rgba[0].data() + t * 4) - alongOf(field->rgba[1].data() + t * 4);
+			d -= riverAlongWrap * std::round(d / riverAlongWrap);
+			if(std::abs(d) < 3.0f)
+				clashing.insert(std::max(field->line[0][t], field->line[1][t]));
+		}
+		if(clashing.empty())
+			break;
+		for(int i : clashing)
+			offsets[i] += 7.3f;
+	}
+
+	// 没有一处两河挨着时第二层整张为空，不交给合成器（省一张坐标场大小的纹理）
+	const bool twoRivers = std::any_of(field->line[1].begin(), field->line[1].end(), [](int l) { return l >= 0; });
+	ENGINE->screenHandler().setMapRiverField(field->rgba[0], twoRivers ? field->rgba[1] : std::vector<uint8_t>(), fieldSize, texelsPerTile, riverFieldReach);
 }
 
 /// 云雾散开（2026-11-18）：揭开后多少秒散尽；揭开的图块按离原先看得见的地方的步数依次开始，每一步晚这么多秒，最多排这么多步；
@@ -1299,7 +2150,9 @@ void MapViewCache::sendObjectEffects(const std::shared_ptr<IMapRendererContext> 
 	std::erase_if(heroTrails, [&](const auto & entry) { return now - entry.second.seen > std::chrono::seconds(2); });
 
 	collectFootprints(tiles, now);
-	updateHighlight(context, now);
+	const CGObjectInstance * guardian = findGuardian(context);
+	updateHighlight(context, guardian, now);
+	updateGuardZone(context, guardian, dt);
 
 	ENGINE->screenHandler().setMapObjectEffects(objectEffects);
 }
@@ -1420,19 +2273,103 @@ void MapViewCache::collectFootprints(const Rect & tiles, std::chrono::steady_clo
 	}
 }
 
-void MapViewCache::setHoveredObject(int objectID, MapHighlight::Tone tone)
+void MapViewCache::setHoveredObject(int objectID, MapHighlight::Tone tone, const int3 & battleTile)
 {
 	hoveredObject = objectID;
 	hoveredTone = static_cast<uint8_t>(tone);
+	hoveredBattleTile = battleTile.isValid() ? battleTile.x | battleTile.y << 12 | battleTile.z << 24 : -1;
+}
+
+const CGObjectInstance * MapViewCache::findGuardian(const std::shared_ptr<IMapRendererContext> & context) const
+{
+	if(!canvasesOnGpu || !GAME->interface() || !GAME->interface()->makingTurn)
+		return nullptr;
+
+	const CMap & map = *GAME->map().getMap();
+	const auto guardianOf = [&](const int3 & tile) -> const CGObjectInstance *
+	{
+		if(tile.z != model->getLevel() || !context->isInMap(tile))
+			return nullptr;
+
+		const int3 position = map.guardingCreaturePosition(tile);
+		if(!context->isInMap(position) || !context->isVisible(position))
+			return nullptr;
+
+		for(const auto & objectID : context->getMapTile(position).visitableObjects)
+		{
+			const auto * object = context->getObject(objectID);
+			if(object && object->ID == Obj::MONSTER)
+				return object;
+		}
+		return nullptr;
+	};
+
+	const int hovered = hoveredBattleTile;
+	if(hovered >= 0)
+		if(const auto * guardian = guardianOf(int3(hovered & 0xfff, hovered >> 12 & 0xfff, hovered >> 24)))
+			return guardian;
+
+	// 路线的终点在 nodes 的最前面
+	const CGPath * path = context->currentPath();
+	if(path && !path->nodes.empty() && path->nodes.front().action == EPathNodeAction::BATTLE)
+		return guardianOf(path->nodes.front().coord);
+
+	return nullptr;
+}
+
+void MapViewCache::updateGuardZone(const std::shared_ptr<IMapRendererContext> & context, const CGObjectInstance * guardian, float dt)
+{
+	// 淡入、淡出各用多久（秒）
+	constexpr float fadeIn = 0.15f;
+	constexpr float fadeOut = 0.12f;
+
+	MapGuardZone & zone = objectEffects.guardZone;
+	if(!guardian)
+	{
+		zone.strength = guardZoneLevel == model->getLevel() ? std::max(0.0f, zone.strength - dt / fadeOut) : 0.0f;
+		if(zone.strength == 0.0f)
+			guardZoneObject = -1;
+		return;
+	}
+
+	// 换了一只野怪就重新淡入
+	if(guardZoneObject != guardian->id.getNum())
+		zone.strength = 0.0f;
+	guardZoneObject = guardian->id.getNum();
+	guardZoneLevel = model->getLevel();
+
+	// 与 CMap::guardingCreaturePosition 同一套规则：野怪四周 8 格，水陆相同，野怪够得着（建筑只能从前面进的入口，背后的野怪够不着）
+	const CMap & map = *GAME->map().getMap();
+	const int3 center = guardian->visitablePos();
+	const bool water = context->getMapTile(center).isWater();
+	zone.x = center.x;
+	zone.y = center.y;
+	zone.cells = 0;
+	for(int dy = -1; dy <= 1; ++dy)
+	{
+		for(int dx = -1; dx <= 1; ++dx)
+		{
+			const int3 tile = center + int3(dx, dy, 0);
+			if(!context->isInMap(tile) || !context->isVisible(tile))
+				continue;
+
+			const TerrainTile & info = context->getMapTile(tile);
+			const bool enterable = info.entrableTerrain() && (!info.blocked() || info.visitable()) && info.isWater() == water;
+			if(tile == center || (enterable && map.checkForVisitableDir(center, &info, tile)))
+				zone.cells |= 1u << ((dy + 1) * 3 + (dx + 1));
+		}
+	}
+	zone.strength = std::min(1.0f, zone.strength + dt / fadeIn);
 }
 
 /// 悬停描边画布四周留的边（原版像素），要比合成器描边的光晕半径宽
 static constexpr int highlightMargin = 8;
 
-void MapViewCache::updateHighlight(const std::shared_ptr<IMapRendererContext> & context, std::chrono::steady_clock::time_point now)
+void MapViewCache::updateHighlight(const std::shared_ptr<IMapRendererContext> & context, const CGObjectInstance * guardian, std::chrono::steady_clock::time_point now)
 {
 	MapHighlight & highlight = objectEffects.highlight;
-	const int id = hoveredObject;
+	const bool showGuardian = guardian && (hoveredBattleTile >= 0 || hoveredObject < 0);
+	const int id = showGuardian ? guardian->id.getNum() : hoveredObject.load();
 	const CGObjectInstance * object = id >= 0 && canvasesOnGpu ? context->getObject(ObjectInstanceID(id)) : nullptr;
 	if(object && (object->anchorPos().z != model->getLevel() || !context->isInMap(objectSpot(object)) || !context->isVisible(objectSpot(object))))
 		object = nullptr;
@@ -1447,7 +2384,9 @@ void MapViewCache::updateHighlight(const std::shared_ptr<IMapRendererContext> & 
 	const int3 anchor = object->anchorPos();
 	const int width = std::max(1, object->getWidth());
 	const int height = std::max(1, object->getHeight());
-	const Point size(width * 32 + highlightMargin * 2, height * 32 + highlightMargin * 2);
+	// 图往右挪过的野怪会伸进右邻格
+	const int extra = MapRendererContextState::imageShift(object) > 0 ? 1 : 0;
+	const Point size((width + extra) * 32 + highlightMargin * 2, height * 32 + highlightMargin * 2);
 
 	if(!highlightCanvas || highlightCanvasSize != size)
 	{
@@ -1465,7 +2404,7 @@ void MapViewCache::updateHighlight(const std::shared_ptr<IMapRendererContext> & 
 		highlightCanvas->drawColor(Rect(Point(0, 0), size), ColorRGBA(0, 0, 0, 0));
 		for(int ty = 0; ty < height; ++ty)
 		{
-			for(int tx = 0; tx < width; ++tx)
+			for(int tx = 0; tx < width + extra; ++tx)
 			{
 				const int3 tile(anchor.x - (width - 1) + tx, anchor.y - (height - 1) + ty, anchor.z);
 				if(!context->isInMap(tile))
@@ -1482,9 +2421,9 @@ void MapViewCache::updateHighlight(const std::shared_ptr<IMapRendererContext> & 
 	highlight.canvas = highlightCanvas.get();
 	highlight.x = static_cast<float>(anchor.x - (width - 1)) - margin;
 	highlight.y = static_cast<float>(anchor.y - (height - 1)) - margin;
-	highlight.width = static_cast<float>(width) + 2.0f * margin;
+	highlight.width = static_cast<float>(width + extra) + 2.0f * margin;
 	highlight.height = static_cast<float>(height) + 2.0f * margin;
-	highlight.tone = static_cast<MapHighlight::Tone>(hoveredTone.load());
+	highlight.tone = showGuardian ? MapHighlight::Tone::ENEMY : static_cast<MapHighlight::Tone>(hoveredTone.load());
 	// 移上去 0.15 秒内淡入
 	highlight.strength = std::clamp(std::chrono::duration<float>(now - highlightSince).count() / 0.15f, 0.0f, 1.0f);
 }
@@ -1652,6 +2591,7 @@ void MapViewCache::update(const std::shared_ptr<IMapRendererContext> & context)
 		sendVegetationField(context);
 		sendAtmosphereField(context);
 		sendTerrainField(context);
+		sendRiverField(context);
 	}
 
 	if(layered)

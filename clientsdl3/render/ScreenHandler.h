@@ -211,6 +211,8 @@ public:
 	void setMapAtmosphereField(const std::vector<uint8_t> & rgba, const Point & size) final;
 	void setMapTerrainField(const std::vector<uint8_t> & rgba, const Point & size) final;
 	void setMapTerrainMaterials(const std::vector<uint8_t> & png) final;
+	void setMapRiverField(const std::vector<uint8_t> & rgba, const std::vector<uint8_t> & second, const Point & size, int texelsPerTile, float acrossTiles) final;
+	void setMapRiverStrip(const std::vector<uint8_t> & png, const std::vector<uint8_t> & flowPng) final;
 	void setMapDayProgress(int day, std::optional<float> dayProgress) final;
 	void setMapObjectEffects(const MapObjectEffects & effects) final;
 	void setMapFogField(const std::vector<uint8_t> & rgba, const Point & size) final;

@@ -288,8 +288,8 @@
 				"mapSunClock" : {
 					"type" : "string",
 					"enum" : [ "turn", "cycle", "fixed" ],
-					"default" : "turn",
-					"description" : "what drives the adventure map time of day. turn: dawn when the player's turn starts, the sun goes down as the player's heroes use up their movement points, night while other players move; cycle: a full day and night every mapSunCycle seconds; fixed: stays at mapSunTime"
+					"default" : "fixed",
+					"description" : "what drives the adventure map time of day (default fixed since 2026-12-09: with turn, every turn starts at a golden dawn and ends at an orange dusk, which tinted the whole map yellow). turn: dawn when the player's turn starts, the sun goes down as the player's heroes use up their movement points, night while other players move; cycle: a full day and night every mapSunCycle seconds; fixed: stays at mapSunTime"
 				},
 				"mapSunCycle" : {
 					"type" : "number",
@@ -944,10 +944,7 @@
 				},
 				"simpleObjectSelection" : {
 					"type": "boolean",
-					"default": true,
-					"defaultIOS": true,
-					"defaultAndroid": true,
-					"defaultDesktop" : false
+					"default": true
 				},
 				"skipAdventureMapAnimations": {
 					"type": "boolean",

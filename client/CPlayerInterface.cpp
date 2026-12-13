@@ -977,9 +977,13 @@ void CPlayerInterface::showInfoDialog(EInfoWindowMode type, const std::string &t
 
 	if(autoTryHover || type == EInfoWindowMode::INFO)
 	{
-		auto showInfoBox = [this, components, text, timer, soundID](bool abortMovement)
+		auto showInfoBox = [this, components, text, timer, soundID, type](bool abortMovement)
 		{
-			adventureInt->showInfoBoxMessage(components, text, timer);
+			// 资源堆拾取（信息栏模式、组件全是资源）在英雄头顶飘字，不再进右栏信息栏（2026-12-04）；
+			// 英雄不在视野里、不在普通地图视图等飘不了的情况照旧放进信息栏
+			const bool floated = type == EInfoWindowMode::INFO && adventureInt->showPickupFloatingText(components);
+			if(!floated)
+				adventureInt->showInfoBoxMessage(components, text, timer);
 
 			// Abort movement only when the message is shown synchronously with the event that produced it.
 			// Deferred info-box messages may be displayed later, after movement has already resumed.

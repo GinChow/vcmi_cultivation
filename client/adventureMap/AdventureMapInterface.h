@@ -37,6 +37,7 @@ class CTownList;
 class CInfoBar;
 class CMinimap;
 class MapAudioPlayer;
+class MapFloatingTexts;
 class TurnTimerWidget;
 enum class EAdventureState;
 
@@ -83,6 +84,15 @@ private:
 	std::shared_ptr<AdventureMapWidget> widget;
 	std::shared_ptr<AdventureMapShortcuts> shortcuts;
 	std::shared_ptr<TurnTimerWidget> watches;
+
+	/// 英雄头顶的拾取飘字（2026-12-04）
+	std::unique_ptr<MapFloatingTexts> floatingTexts;
+
+	/// 上一帧有没有飘字：软件渲染下飘完后还要整张重画一帧，擦掉最后的残影
+	bool floatingTextsWereActive = false;
+
+	/// 画飘字：只在普通地图视图（本方行动）里画，察看世界等缩小视图里格子位置对不上
+	void renderFloatingTexts(Canvas & to);
 
 private:
 	void setState(EAdventureState state);
@@ -143,6 +153,7 @@ public:
 	EAdventureState getState() const;
 
 	AdventureMapInterface();
+	~AdventureMapInterface() override;
 
 	/// Provides access to the shortcut/action registry (callbacks + enabled states)
 	AdventureMapShortcuts & getAdventureShortcuts() const { return *shortcuts; }
@@ -196,6 +207,10 @@ public:
 
 	/// Requests to display provided information inside infobox
 	void showInfoBoxMessage(const std::vector<Component> & components, std::string message, int timer);
+
+	/// 拾取资源时在当前英雄头顶飘字（2026-12-04）。组件不全是资源、不在普通地图视图、没有当前英雄
+	/// 或英雄不在视野里时不飘，返回 false，由调用方照旧放进信息栏
+	bool showPickupFloatingText(const std::vector<Component> & components);
 
 	/// Changes position on map to center selected location
 	void centerOnTile(int3 on);

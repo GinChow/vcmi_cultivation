@@ -31,6 +31,8 @@ public:
 protected:
 	std::shared_ptr<CListBoxWithCallback> backpackListBox;
 	std::vector<std::shared_ptr<CPicture>> backpackSlotsBackgrounds;
+	/// 每格的底图（initAOHbackpack 建格时用），默认修士界面的空格 heroWindow/artifactSlotEmpty
+	ImagePath slotBackground;
 	size_t slotsColumnsMax;
 	size_t slotsRowsMax;
 	const int slotSizeWithMargin = 46;
@@ -45,6 +47,9 @@ class CArtifactsOfHeroQuickBackpack : public CArtifactsOfHeroBackpack
 {
 public:
 	CArtifactsOfHeroQuickBackpack(const ArtifactPosition filterBySlot);
+	/// 格底换图（要在 setHero 之前调）：slot 非空时换掉每格的底图；filler 非空时把末行空着的位置也补上这张底图，
+	/// 让格子排成整齐的列 × 行（空位只是底图，不能点）
+	void setSlotImages(const ImagePath & slot, const ImagePath & filler);
 	void setHero(const CGHeroInstance * hero);
 	ArtifactPosition getFilterSlot();
 	void selectSlotAt(const Point & position);
@@ -52,4 +57,5 @@ public:
 
 private:
 	ArtifactPosition filterBySlot;
+	ImagePath fillerBackground;
 };

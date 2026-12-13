@@ -53,7 +53,7 @@ struct Params
 	float4 grade;     // rgb：整幅画面的时段色调
 	float4 terrain;   // x：地表材质强度（缩得太小时为 0）；y：一格材质铺多少图块；zw：地形场尺寸（图块）
 	float4 atlas;     // xy：材质图集像素尺寸；z：一格多少像素；w：每格四周环绕边的宽度（像素）
-	float4 cellMean[44]; // 材质图集每格的平均颜色（rgb）与平均高度（a），按 组 × 4 + 子材质 排（组 8、9 是特殊地面，组 10 是海面）
+	float4 cellMean[48]; // 材质图集每格的平均颜色（rgb）与平均高度（a），按 组 × 4 + 子材质 排（组 8、9 是特殊地面，组 10、11 是海面，不用）；个数与 MapLayerCompositor::materialSets × materialsPerSet 一致
 	float4 night;     // x：天黑的程度；y：局部光显出来多少；z：夜里颜色褪掉多少；w：沙地热浪的强度
 	float4 weather;   // x：大块云影的浓度；y：阵雨开关（0 或 1）
 	float4 lightInfo; // x：这一帧有几盏局部光；y：有几对蹄印
@@ -63,6 +63,12 @@ struct Params
 	uint4 lightCells[64];  // 16 × 16 格，每格一个 32 位掩码：第 i 位为 1 表示第 i 盏灯照得到这一格
 	float4 printBox;       // 蹄印的外接矩形（地图坐标，已留出蹄印的大小）：左、上、右、下
 	float4 prints[64];     // 蹄印：xy 一对蹄印的中点（地图坐标），z 走的方向（弧度），w 浓淡 + 2 × 地面（0 沙地、1 雪地）
+	float4 river;          // 留白勾水纹的河：x 河道坐标场每图块几个纹素（0 为没有河）；y 河带一周期多少图块；z 河带上下边离中线多少图块；w 坐标场 R 通道 0、255 对应的离中线距离（图块）
+	float4 riverTex;       // xy：河道纹理像素尺寸；zw：其中坐标场的纹素数
+	float4 riverStrip;     // 河带在河道纹理里的位置：xy 左上角（像素，不含环绕列），zw 宽高（像素）
+	float4 riverFlow;      // 河水流动：x 水纹顺流走过多少图块（已按一周期取模）；y 水纹层在河道纹理里的上边（像素，左边同河带）；z 流速（图块/秒，0 为没有水纹层）；
+	                       // w 坐标场第二层（最近的另一条河）在河道纹理里的左边（像素，上边为 0），0 为没有第二层
+	float4 guard;          // 野怪的警戒圈：xy 野怪那一格左上角的地图坐标；z 3×3 里染哪些格（第 (dy + 1) × 3 + (dx + 1) 位）；w 浓淡，0 为不画
 };
 
 struct main0_in
@@ -100,6 +106,26 @@ static inline float2 windowToUV(float2 position, float2 slots, float2 slotOrigin
 // 树梢在满权重、阵风最强时被吹开的距离（图块）：约 4 个原版像素。来回摆的幅度约为它的一半，
 // 原版逐帧晃动只有 1 个像素，看上去生硬（2026-11-17 用户反馈）
 constant float windAmplitude = 0.13;
+// 叶片抖动：叶簇的位移（图块，约 0.6 个 3 倍像素）与随抖动闪亮的幅度；VCMI_MAP_TUNE 可临时改写来对照。
+// 抖动是一张随位置变相位的位移场，它在空间上的变化率（位移梯度）必须远小于 1，否则相邻像素往相反方向挪、
+// 画面被折叠成水波纹，放大后叶子糊成一团（2026-12-09 用户反馈“放大看全部糊在一起”）。
+// 原来幅度 0.014、相位取细噪声 ×18，梯度 p95 约 1.7；12-09 改成相位取粗噪声一周、每图块 0.25，幅度 0.006，梯度 p95 约 0.09。
+// 2026-12-10 用户嫌“还是整棵树都在晃”（细颤只有 0.24 个 3 倍像素，看不见；看得见的整体弯曲、叶簇摆动都是整冠同相），
+// 选甲3细：细颤幅度 0.03、相位每图块 0.45（叶团约 1/8～1/4 图块）、放慢到 0.4 倍，叶团各自轻摇；树木参数图的整体弯曲另压到 0.23 倍
+// （wind_masks.TREE_BEND），叶簇摆动降到 0.015。离线位移梯度 p99 约 0.42、最大约 0.89（秋林、棕榈），实机放大无折叠
+constant float leafFlutter = 0.03;
+constant float leafShimmer = 0.05;
+constant float leafPhaseScale = 0.45; // 相位噪声的取样尺度：每图块 0.45 → 叶团约八分之一到四分之一个图块各自同相
+// 叶片细颤的快慢（倍数，乘在横 9、竖 7 弧度/秒上）：2026-12-10 用户嫌“还是整棵树都在晃”，要叶团各自摆得看得见，
+// 细颤幅度加大后若仍按原速就成了抖，放慢成一团团叶子轻摇（VCMI_MAP_TUNE 的 leafFlutterRate 可临时改）
+constant float leafFlutterRate = 0.4;
+// 叶簇摆动（2026-12-09 用户：整棵树同一幅度摇曳很假）：树叶在整体弯曲之外再摆的幅度（图块，约 4 个 3 倍像素）
+// 与相位取样尺度（每图块 0.065 → 一个树冠大致一个相位，相邻的树错开）。只乘风场遮罩 G（树冠，越往梢越大）；
+// 树木参数图把整体弯曲压到 0.6 倍（wind_masks.TREE_BEND），树干只随它小幅弯，摆动的大头在树冠。
+// 位移梯度：相位 0.045×2π×0.065×噪声梯度 p95 9.4 ≈ 0.17，加上 G 在枝干边上陡变约 0.4，都远小于 1，不折叠画面。
+// 2026-12-10 甲3细：整冠同相的这一项看着像整棵在晃，降到 0.015（原 0.045），树木整体弯曲也压到 0.23 倍，摆动的大头让给叶团细颤
+constant float leafSway = 0.015;
+constant float leafSwayScale = 0.065;
 
 struct WindSample
 {
@@ -210,9 +236,13 @@ static inline float3 undoPostGrade(float3 y, float g, float night)
 // 地上的影子朝左（光从右来），朝左的墙却一样亮；墙脚直接切在草上。建筑没有逐像素法线，这里按剪影和地面线估。
 // 第一版（只加雾云、侧光 0.16、墙脚 0.16）用户嫌不明显：最大的差别是建筑本身比周围亮一倍（白寺庙台基 0.69，周围 0.34）、
 // 树冠饱和度是周围的 2～5 倍、没有深色，第一版没动这些。第二版加“明度匹配”（matchBuildingTone）并加大各项；
-// 第二版雾 0.85、云海 0.75、饱和度 0.75，再加上后处理收艳全量作用，神像褪成旧照片、白亭灰成一片，第三版往回收
-constant float buildingFog = 0.75;       // 贴地的雾落到建筑上的比例：雾云只是气氛，可交互的建筑不能被埋掉
-constant float buildingCloud = 0.65;     // 山腰云海盖到建筑上的比例
+// 第二版雾 0.85、云海 0.75、饱和度 0.75，再加上后处理收艳全量作用，神像褪成旧照片、白亭灰成一片，第三版往回收。
+// 2026-12-05 用户嫌建筑和地形、山树色调太近、抓不住重点（h3_art_design/map-readability-2026-12-05 的 A/B 对比）：
+// 雾 0.75→0.3、云海 0.65→0.25、云影另加 buildingCloudShade，饱和度 0.85→1、暗部压深 0.3→0.45，后处理调色不再罩建筑（vividStrength 1）。
+// “像贴上去”靠下面的侧光、墙脚、接触阴影和导出时烘的投影解决，不再靠雾云把建筑埋进环境。
+// 同日定 H3 色系（见下面 groundTone）后雾、云海、云影都不再落到建筑上：深绿地面上浅色建筑要整块跳出来
+constant float buildingFog = 0.0;        // 贴地的雾落到建筑上的比例：雾云只是气氛，可交互的建筑不能被埋掉
+constant float buildingCloud = 0.0;      // 山腰云海盖到建筑上的比例
 constant float buildingSideLight = 0.3;  // 朝太阳一侧提亮、背阴一侧压暗的幅度（太阳在正东、正西时最大）
 constant float buildingFootShade = 0.3;  // 墙脚压暗：离地 0 处压这么多，往上 buildingFootHeight 个图块淡出
 // 墙脚映上地面的颜色（草地偏绿、雪地偏白）。2026-12-07 用户问“建筑底部为什么发绿”后关掉（原 0.35）：12-05 地面调成饱和深绿后，
@@ -224,12 +254,607 @@ constant float buildingFootHeight = 0.6;
 // 整张图里只有它像在棚里打了光。亮部从 buildingKnee 起按 buildingHighlight 压缓，暗部（亮度 0.1 处最多）再压深，
 // 饱和度留 buildingSaturation。只改明度结构和艳度，不改色相
 constant float buildingKnee = 0.5;
-constant float buildingHighlight = 0.45;    // 白墙 0.9 → 0.68
-constant float buildingShadowDepth = 0.3;   // 亮度 0.1 处压 30%，0.45 以上不压
-constant float buildingSaturation = 0.85; // 后处理的统一收艳也照常作用（vividStrength 为 0），两者相乘
+// 2026-12-05 定 H3 色系后地面压成深绿，建筑反过来要比地面亮：亮部不再压（1），暗部只压 20%（原 0.45、0.45）
+constant float buildingHighlight = 1.0;     // 亮部从 buildingKnee 起保留多少：1 为不压
+constant float buildingShadowDepth = 0.2;   // 亮度 0.1 处压 20%，0.45 以上不压
+constant float buildingSaturation = 1.0;  // 2026-12-05 起后处理的统一收艳不再作用到建筑（vividStrength 为 1），这里也不再降
 // 建筑起伏图 B 的底数（图块）：导出时（export_mod.BUILDING_HEIGHT_FLOOR）整张加上，资源与宝物的 B 为 0，靠它区分两者。
 // 资源与宝物也带修仙记号（保色），但它们是可交互的小物件，照旧不起雾、不加明暗
 constant float buildingHeightFloor = 0.1;
+
+// ---- 地面、装饰、建筑分层（2026-12-05）----
+// 用户嫌大地图上地形、山树和建筑色调太近，抓不住重点（分析与 A/B 对比见 h3_art_design/map-readability-2026-12-05）。
+// 实测地面自己就占了 30～61 的明度跨度，细节密度和建筑一样，山树的明度区间和建筑重叠。做法是“计白当黑”：
+// 地面收成一条安静的窄带（纹理、坡面明暗各留一半，斑块只收明度、保住颜色），山树往淡墨灰退一档，建筑落在留白上。
+// 这些值都能用环境变量 VCMI_MAP_TUNE 临时改写来做对比（见 tunedShaderSource），1 即 12-05 之前的画面。
+// 同日定 H3 色系（见下面 groundTone）时纹理、斑块、缓坡明暗再收一点（原 0.5、0.65、0.5），深绿地面才是安静的一整片
+constant float groundDetail = 0.35;      // 地表材质里笔触纹理（草丛、碎石）相对材质平均色的深浅起伏保留多少
+constant float groundPatch = 0.5;        // 材质里大小斑块（泥斑、花草斑）和底子的明度差保留多少
+constant float groundPatchColor = 1.0;   // 斑块和底子的颜色差（色相、彩度）保留多少：A/B 里连颜色一起收，泥斑全变成草绿、地面像毡子
+constant float groundRelief = 0.4;       // 地表缓坡打光的明暗保留多少
+constant float decorSaturation = 0.65;   // 山、树等带法线起伏图的装饰物保留多少饱和度：红枫秋叶原是全屏最艳的，朱红该留给建筑和拾取物
+constant float decorTone = 0.78;         // 装饰物的明暗起伏保留多少（往 decorToneMid 收）：白顶雪山原是全屏最亮的
+constant float decorToneMid = 0.45;
+constant float buildingCloudShade = 0.0; // 大块云影、云层投影落到建筑上的比例（定 H3 色系后不再落，原 0.4）
+
+// ---- H3 色系（2026-12-05，用户定稿；实验与 A/B 截图见 h3_art_design/building-cel-2026-12-05，定的是其中 O 版）----
+// 用户嫌地形和建筑区分度低，要“参考原版 H3 的色系”：草地压成饱和的深绿窄带（原版 H3 草地 HSV 约 97°、0.61、0.29，
+// 12-05 之前是 62°、0.25、0.49），树压成深色，山不动（当晚山又改成浅绛，见 mountainTint）；建筑、资源宝物比地面亮。地面这几项只作用在草地、泥地、灵气草甸和水面
+// （见主着色器 h3Share），雪地、沙地等保持原样；草地的压暗 2026-12-11 已取消（见 groundTone），色相、饱和度照旧。都设回 1（groundHueShift、treeTint 设 0）即 12-05 上午的画面
+// 2026-12-11 用户定不再压暗（原 0.62）：草地从墨绿回到鲜绿（屏幕 L* 31→46），湖河水面一起变亮。建筑、资源与脚下的 ΔE 基本没掉
+// （26.8→26.1），但明度差只剩 8（原 20），改靠色相分开，所以 groundSaturation 不能跟着降（降到 1.5 ΔE 只剩 19.8）。
+// 四档对比见 h3_art_design/map-ground-tone-2026-12-11
+constant float groundTone = 1.0;         // 地面明度乘数，色相、彩度比例不变
+constant float buildingGamma = 0.65;     // 建筑明度做 gamma：小于 1 提亮中间调，纯黑、纯白两头不动
+constant float pickupGamma = 0.7;        // 资源与宝物的明度 gamma，同上
+constant float groundSaturation = 2.2;   // 地面饱和度乘数（后处理还会统一收艳一截，屏幕上约是原版 H3 的六成）
+constant float groundHueShift = 32.0;    // 地面色相往绿推多少度，只推 groundHueFrom 以上到青色以下的（草地），土黄的泥斑、水面不推
+// 往绿推的起点（度，HSV，往上 8 度渐入）。12-05 夜用户定 36（原 48）：B 风格建筑在游戏里几乎都是低彩度暖灰褐，96 个设计里
+// 31 个和脚下的褐色地面糊在一起（筛查见 h3_art_design/map-contrast-concepts-2026-12-05/out/建筑色差筛查.md）。那片褐色
+// 不是泥地图块，是草地材质的“干草三叶草”大斑：色相约 49°，原来正跨在 48° 起点上，只被推了一半成了暗橄榄褐。
+// 挪到 36° 后干草斑整片推成偏黄的草绿，比驿站还糊的从 11 个降到 0 个；泥地图块（约 30°）、草地里的秃土斑（约 32°）
+// 基本不动，灵气草甸本来就全推。实机 A/B 见同目录 README“泥地调色实机试”（V3 即这一档）
+constant float groundHueFrom = 36.0;
+// 土色（2026-12-05 实验，默认值不改画面）：groundHueFrom 以下的暖色（泥地、秃土）按这几项调。
+// 试过拉向 H3 那种铁锈红褐（soilPull=1、soilHue=22、soilSaturation=1.6）：按色差算最好，但整片红泥抢眼，没用
+constant float soilHue = 30.0;           // 往哪个色相拉（度，HSV）：泥地图块的黄土色相
+constant float soilPull = 0.0;           // 拉多少（0 不拉，1 全拉到 soilHue）
+constant float soilSaturation = 1.0;     // 饱和度再乘多少（在 groundSaturation 之上）
+constant float soilTone = 1.0;           // 明度再乘多少（在 groundTone 之上）
+// 树：地面压深后灰白的水墨树丛比地面亮、和建筑抢眼。树、灌木、花丛都带风场、画在摇摆层上，山石没有风场：
+// 按这一点有多少来自摇摆层区分，带修仙记号的（有风场的建筑、资源）不算。
+// 2026-12-08 用户定“完全不染不压”（treeTone 0.55→1、treeTint 0.6→0）：树林改成勾勒淡彩新画（h3_art_design/terrain-inkcolor-2026-12-08）后，
+// 原来的染色把秋林红黄叶、青松全染成同一种橄榄绿，新旧两版看不出区别。关掉后树比草地亮（实测明度中位 39.6 对 28.6）、色差 9.7→17.8；
+// 没重画的旧树（棕榈、枯树、乱石地树丛、沼泽树）会显出原来的灰褐。改回 12-05 的 H3 色系树：treeTone 0.55、treeTint 0.6
+constant float treeTone = 1.0;           // 树的明度乘数
+constant float treeTint = 0.0;           // 往 treeTintHue 染色的程度（保留 HSV 明度）：B 风格的树是灰褐水墨，只放大饱和度变不成绿树
+constant float treeTintHue = 90.0;       // 染色色相（度）：原版 H3 的树约 80°，偏黄绿，和 130° 的草地分开
+constant float treeTintSaturation = 0.45;
+// 山石（2026-12-05 夜，用户定浅绛）：用户嫌山灰白、太亮（原是全屏最亮的东西），要偏青绿或棕红、整体压暗，参考小青绿山水与浅绛山水
+// （实测：小青绿的山是低彩度灰绿，Lab 明度中位约 51、彩度 8～12；浅绛是赭石亮面、彩度 20～30，暗部是明度 23 上下的墨绿）。
+// 试了青绿、浅绛、上青下赭、棕红四档（h3_art_design/map-contrast-concepts-2026-12-05 README“山石调色实机试”），用户选浅绛：
+// 山的明度中位 53→39，建筑框选色差略升。只作用在草地、泥地、灵气草甸上没有风场的起伏物件（山、岩石；树见上面 tree*），
+// 雪山、沙漠、熔岩等的山不动。做法：明度先压暗，再按明度把亮面染 mountainHue、暗面染 mountainShadowHue
+// （RGB 里混，中间调自然发灰，不会转出黄绿）；山脚（离地 mountainFootHeight 图块以下）可再往 mountainFootHue 过渡，
+// 即青绿山水的“上青下赭”（默认不用）。mountainTint 设 0、mountainTone 和 mountainGamma 设 1 即 12-05 之前的山。
+// 2026-12-09 起不染色（原 0.85）：山 12-08 换成勾勒淡彩新画，自带青绿、赭石和红树，染色把这些全换成同一种赭褐加墨绿，
+// 用户嫌和概念图不是一个效果；实机三档（h3_art_design/terrain-inkcolor-2026-12-08/tools/mountain_ab.py）后改成“I 保色压暗、山不收色”：
+// 只留下面的压暗（mountainTone、mountainGamma），收色也不给山（mountainDecor 0）。想回到浅绛：mountainTint 0.85、mountainDecor 1
+constant float mountainTint = 0.0;            // 染色程度（0 不染，1 只保留明度、颜色全按下面几项）
+constant float mountainHue = 22.0;            // 亮面色相（度，HSV）：赭石
+constant float mountainSaturation = 0.42;     // 亮面饱和度
+constant float mountainShadowHue = 150.0;     // 暗面色相：墨绿
+constant float mountainShadowSaturation = 0.22;
+constant float mountainFoot = 0.0;            // 山脚换色的程度（0 不分山脚）
+constant float mountainFootHue = 22.0;        // 山脚色相
+constant float mountainFootSaturation = 0.42;
+constant float mountainFootHeight = 1.2;      // 山脚往上多高（图块）渐变成山身
+// 压暗 2026-12-09 减半（原 0.85、1.15）：不染色后用户仍嫌山比概念图灰暗。实机三档（tools/mountain_tone_ab.py）山石明度中位
+// 原 38、半档 43、不压 47（概念图 53）；不压时山石亮部 p90 67，超过地图其余部分的 p97 63，山会成全屏最亮的东西，所以取半档
+constant float mountainTone = 0.925;          // 明度乘数
+constant float mountainGamma = 1.075;         // 明度 gamma：大于 1 压暗中间调，高光留得住
+// 山石吃多少上面的装饰物收色（decorSaturation、decorTone），1 是 12-09 之前（和树一样收），0 山石不收、树照收。
+// 山 12-08 换成勾勒淡彩新画后自带青绿、赭石、红树，用户嫌游戏里的山和概念图不是一个效果：收色加浅绛染色把这些颜色全换掉了
+// （逐级模拟见 h3_art_design/terrain-inkcolor-2026-12-08/tools/mountain_stages.py）。2026-12-09 定 0
+constant float mountainDecor = 0.0;
+// 河（2026-12-06，用户选“甲 留白勾水纹”，概念图与做法见 h3_art_design/river-concepts-2026-12-05）：
+// 河是按图块拼的，每格河段本身画成一个 S 弯，逐格重复成规整的小波浪、拐弯是直角，水面是灰蓝的锡纸样，没有国画味。
+// 改法：地图缓存按河流图块的四邻连接描出每条河的中线、平滑成圆顺的弯，给一张河道坐标场（每点离中线多远、顺着河走到第几图块，
+// 见 IScreenHandler::setMapRiverField）；这里按这两个坐标把一条河带贴图（从概念图里拉直取下的那段河，含水纹、沙滩、墨岸、石块，
+// 见 setMapRiverStrip）沿河贴上去。原河道（全分辨率遮罩里的河）不再当水面，按本格地形补上材质。
+// 先试过只用着色器程序画（模糊遮罩估离岸距离、等值线画水纹），用户说和概念图差太多（2026-12-06）。riverInk 设 0 即原来的河
+constant float riverInk = 1.0;                // 0 原来的河，1 留白勾水纹（2026-12-06 起默认）
+constant float riverDebug = 0.0;              // 调试：1 河带处出河带原色，2 出 alpha（红）与有无坐标（绿）
+constant float riverMist = 0.2;               // 河上留几成贴地的雾：雾按水边浓起来，整条河会被蒙成一道白烟（概念图里河面是清楚的）
+constant float lakeMist = 0.2;                // 湖面上留几成贴地的雾（2026-12-06）：湖物件四周多是林地、山石，雾漫过来把青绿湖面蒙成一片暖灰，
+                                              // 实机拟合出来像“乘 0.4~0.8 再加一层底色”，红通道被垫高、青绿压不下去（概念图“乙”的湖面是清透的）
+constant float riverEndWidth = 0.55;          // 河宽系数低于它不再收窄、改成淡出（河尾化进烟水，不成刀尖）；与 MapViewCache 的 riverSourceWidth 一致
+// 入海口（2026-12-09，用户看了验收图：入海口沙滩被切成直角、河在岸线上齐齐截断）：离海近时河带只留水面、岸淡掉，
+// 河水往海里淡没。Bank 两个按“1/16 遮罩海面 3×3 平均”（岸上离海 0.75 图块以外为 0、岸线上约 0.5）；
+// Fade 两个按离水边多少图块（海面着色算出的 seaD：靠岸水面图块里画着沙滩，水边比图块边往海里约 0.47 图块，斜岸还圆顺过）
+constant float riverMouthBankFrom = 0.04;     // 岸开始淡（约离海 0.7 图块）
+constant float riverMouthBankTo = 0.3;        // 岸淡尽（约离海 0.3 图块，海边沙滩一般有这么宽）
+constant float riverMouthFadeFrom = 0.0;      // 河水过了水边多远开始淡（图块）
+constant float riverMouthFadeTo = 0.3;        // 多远淡尽（淡到 0.5 时直岸上河口像一条灰舌头伸进海里，2026-12-09 实机）
+// 河口喇叭口与进湖（2026-12-11，用户截图：河流进湖那头像一根灰白管子插进湖里，“需要做特殊处理”）。
+// 原来进湖那头按源头收窄、停在湖边山石外，湖面上一刀切掉，河水的灰白和湖的青绿硬碰在一起。现在（MapViewCache）：
+// 中线朝湖伸进湖水、最后一段放宽成喇叭口（坐标场宽度系数涨过 1，入海口也放宽一些）；这里按“宽度系数超过 1 多少”认出河口段：
+//  - 两岸的沙岸、墨线淡掉，只留水面（水从山石缺口里流进去，不是一条带岸的渠插进湖里）；
+//  - 水面底色染成湖水的颜色（四周湖面的地面色、照地面那样调过色），水纹、留白、白沫照旧，进了湖还看得见一缕水流；
+//  - 进了湖水按离岸多深（1/8 遮罩湖面 3×3 平均，间隔 1/4 图块：水边约 0.5、离岸 0.4 图块以上为 1）淡没，不在湖边截断；
+//    水纹、留白比底色淡得快（第一版按 1/16 遮罩量，湖里有小岛、量不到 1，白水纹拖成一条水舌横穿整个湖，2026-12-11 实机）
+constant float riverWidthScale = 2.0;         // 坐标场 A 通道存 宽度系数 ÷ 它；与 MapViewCache 的 riverWidthScale 一致
+constant float riverMouthFlare = 1.6;         // 河口放到最宽的宽度系数（进湖）；与 MapViewCache 的 riverLakeFlare 一致
+constant float riverMouthBankOpen = 0.0;      // 河口段（宽度系数超过 1 的部分 ÷ 0.6）到这里两岸开始淡
+constant float riverMouthBankGone = 0.25;     // 到这里淡尽（再晚沙岸跟着放宽，鼓成一大块；之后再放宽，河带两边会出坐标场的覆盖半径）
+constant float riverLakeTint = 0.85;          // 河口处水面底色染成湖色的程度（0 不染）
+constant float riverLakeFadeFrom = 0.5;       // 湖面 3×3 平均到多少开始淡（约在水边）
+constant float riverLakeFadeTo = 0.95;        // 到多少淡尽（约离岸 0.35 图块）
+constant float riverLakeDetailTo = 0.75;      // 水纹、留白到多少就淡尽（约离岸 0.15 图块）：进了湖只剩一抹淡淡的水色
+// 河水流动（2026-12-09，用户：“大地图中的河流没有流动特效”）：河带拆成底色和水纹层（river-concepts 的 tools/flow.py），
+// 水纹层按时间顺流平移（MapLayerCompositor 的 riverFlowSpeed），沙岸、墨岸、石块和水面底色不动；顺流坐标沿水流方向增加
+// （MapViewCache 按源头 → 入海口 / 汇流处定流向）。设 0 即原来静止的河
+constant float riverFlowStrength = 1.0;
+// 河水流动细节（2026-12-11，用户：“河流流动的效果还是不够精细，最好能再加上一些细节”）。原来整层水纹一起平移，像传送带：
+//  - 水纹边走边弯：搬水纹时取样位置加一层扭曲（按河道坐标铺、随时间慢慢变），水纹流过时这里鼓一点、那里缩一点，像水底高低不平；
+//  - 河心快、两岸慢：两相位交替（流向图的常用做法）：各处按流速差在一段相位里错开，两相位一淡一浓接力，错开不会越积越多；
+//  - 细碎水纹：顺流拉长的细噪声，比水纹走得快一点，水面上淡淡的明暗起伏和几点留白，水面不再是一张图在滑；
+//  - 岸边白沫：贴着水边一圈留白短纹，走得比河心慢，看得出两岸水缓。
+// 都只在水纹层的水面掩码里画，沙岸、墨岸不动
+constant float riverFlowWarp = 0.05;          // 水纹顺流方向扭曲的幅度（图块）
+constant float riverFlowWarpAcross = 0.02;    // 横向扭曲的幅度（图块）
+constant float riverFlowShear = 0.35;         // 水边比河心慢几成（0 为整条一样快）
+constant float riverFlowCycle = 2.5;          // 两相位交替一轮几秒：长了两岸错开得多、水纹有叠影，短了一淡一浓看得出节拍
+constant float riverRipple = 0.05;            // 细碎水纹的明暗幅度（0 不画）
+constant float riverGlint = 0.22;             // 细碎水纹峰顶的留白（0 不画）：随水漂走、慢慢浮现隐去，不是一闪一闪的波光
+constant float riverFoam = 0.3;               // 岸边白沫浓度（0 不画）
+// 河面倒影（2026-12-11，用户：“倒影效果也需要加上”）：12-06 起河是另贴的河带，原河道从水面遮罩里挖掉了，
+// 水面那套倒影（第 3 步）对河不起作用。这里单独给河带的水面做：往上找河带水面的边（北岸水边），以它所在图块的上沿
+// （岸上物件的底边）为镜面取物件层，随水纹晃动、带一点水色；离镜面越远越淡
+constant float riverReflect = 0.6;            // 倒影浓度（0 不画）
+constant float riverReflectReach = 1.6;       // 离镜面多远淡尽（图块）
+// 海（2026-12-06，用户定“甲深二”：留白勾水纹 + 花青罩染六七遍，概念图与做法见 h3_art_design/sea-lake-concepts-2026-12-06）。
+// 原来是湛蓝写实海（浅滩青绿 → 湛蓝 → 深蓝，加焦散、白浪、涌浪、波光），概念图对比后改成彩墨：
+// 底色按岸的种类、离岸线远近查色带，乘上按地图坐标铺的浪纹（图集第 10 行，都是概念图里抠的：亮度对局部平均的比值）。
+// 2026-12-07 重做（用户看对比图说“概念图跟现在改后的效果图差异太大了，重新做”）：
+// - 色带分三种岸各一条（tools/sea_detail.py 按概念图离岸线的距离量中位色）：岛边（地形场的小岛标记）、窄水（seaNarrow）、大陆岸。
+//   原来三张图所有岸混在一起量一条，岛边、海峡那一圈浅青灰、浅石绿被深海拉没了，实机岸边一下就是深花青蓝；
+// - 近岸换笔触：岛边是一圈密的墨笔碎浪、小墨礁（图集第 3 格），大陆岸、窄水是浅水白沫网（第 4 格），按离岸远近淡入远海浪线。
+//   概念图里浪线不论岸朝哪边都横着走，所以按地图坐标铺、不旋转，不顺着岸线贴（试过，竖岸上的浪线成了竖道）。
+//   原来的程序撒礁石贴纸删了；
+// - 浪纹发糊：图集一格 752 像素铺 2.65 图块（一图块 283 像素），缓存在缩放 32 时一图块 64 像素，没有 mipmap、缩 4 倍多取样，
+//   细墨线断成一团团。图集改存原尺寸（128 像素一图块）和缩小的两级，按缓存一像素多少图块挑级（seaTexel）；
+//   涟漪折射也不再扭浪纹（seaWarp），淡墨线被扭得一团团；
+// - 海上的贴地雾压到两成（seaMist）、倒影和北岸岸影去掉（概念图里都没有）。
+// 2026-12-07 接着改（用户“接着改”）：海峡、海湾上一道道竖着的白雾痕是云层（天上处处有的稀疏的云），不是贴地的雾
+//   （先把 seaMist 改 0 试过，雾痕一点没少），改成海上不画云（seaCloud）；窄水色带按概念图海峡本身重取（见 inkSeaRampNarrow）。
+// 焦散、白浪、涌浪、海上波光 2026-12-06 就去掉了，概念图里没有
+constant float inkSeaLine = 1.0;              // 浪纹深浅：1 即概念图的深浅（缩放 64 以上一图块不少于 128 像素，取原尺寸那级，实机量的反差与概念图一致）
+constant float inkSeaLineBlur = 1.25;         // 取缩小一半那级时（缩放 32、界面 200%）再加深多少：细墨线糊掉一些，实机量的反差补到概念图；之间按级数插
+constant float inkSeaWobble = 0.5;            // 深浅分界用低频噪声扭多少图块（离岸一个图块以内不扭：概念图岸边那一圈浅水宽窄匀）
+// 海岸线圆顺（2026-12-06，用户要求“海岸线改圆顺”）：海面遮罩来自水面图块的遮罩帧，岸线顺着图块拼，拐角是直角台阶；
+// 概念图“甲深二”里岸线是圆顺的弧。做法见主着色器“海岸线圆顺”一段
+constant float coastRound = 0.4;              // 圆角半径（图块）：在 1/8 遮罩上取两圈（这个半径和一半）平均再按 0.5 切开；0 即原来的台阶岸线
+constant float coastWobble = 0.12;            // 岸线起伏（图块，单边）：圆角只削角，直岸仍是一条直线；按噪声把岸线往两边推，约一个半图块一个大弯加小弯
+constant float coastInk = 0.3;                // 岸线淡墨的浓度（2026-12-07 由 0.55 减淡：概念图按离岸距离量的平均里看不出墨线，只有零星几段细墨）
+constant float coastInkWidth = 0.025;         // 淡墨线宽（图块；概念图 128 像素一图块里约 3 像素），至少 0.6 个缓存像素
+constant float coastWhite = 0.2;              // 水边留白线的浓度（2026-12-07 由 0.35 减淡：浅水那一圈已在色带里）
+constant float coastWhiteOffset = 0.05;       // 留白线离岸线多远（图块，往海里）
+constant float coastWhiteWidth = 0.025;       // 留白线宽（图块）
+// 窄水：离岸距离图上中心和半径 seaNarrowRing 的一圈 8 点里最远离岸多少——海峡、小湾里附近最远也离岸不到一两个图块，
+// 开阔海面的岸边往外一圈就到深处了。窄水用窄水色带、细浪纹。
+// 2026-12-07 半径 2.5→1.1、seaNarrowTo 2.2→1.5：沙岸河口那条两图块宽的海峡只有三四个图块长，上头水潭、下头海湾都在 2.5 图块内，
+// 一圈够到宽水，海峡中线只算两成窄水，混进大陆岸色带成了一道深沟。按离岸距离（图块边起量，2 宽的海峡里最远 1，量值 0.5）算：
+// 直岸水边（沙滩让 0.3～0.47）往外 1.1 图块（8 点最坏偏 22.5°，约 1.0）量值约 1.3～1.5，不到 seaNarrowTo 就几乎不算窄水；
+// 2 宽的水全算窄水、3 宽的（中线 1.5）算开阔海面（随机图整张离线模拟过，开阔海岸不多出一圈窄水）
+constant float seaFine = 1.0;                 // 0 不分窄水（色带、浪纹都按大陆岸）
+constant float seaNarrowRing = 1.1;           // 取一圈的半径（图块）
+constant float seaNarrowFrom = 1.0;           // 附近最远离岸不到这么多（图块）全算窄水
+constant float seaNarrowTo = 1.5;             // 超过这么多全算开阔海面，之间过渡
+constant float inkSeaLineFine = 1.0;          // 细浪纹深浅（相对深海浪线；最后都再乘 inkSeaLine）
+constant float seaNear = 1.0;                 // 近岸笔触（岛边墨笔碎浪、岸边白沫网）的浓淡；0 不换
+constant float seaNearIsleTo = 0.6;           // 岛边碎浪铺到离岸多远（图块），再往外换远海浪线（分界按噪声扭 ±0.17）
+constant float seaNearShoreTo = 0.45;         // 大陆岸、窄水的白沫网铺到离岸多远，再往外换细浪纹
+constant float seaNearIsleInk = 1.45;         // 岛边碎浪的深浅（相对深海浪线，再乘 inkSeaLine）：拼出来的碎浪纹理本身比概念图岛边淡
+constant float seaWarp = 0.0;                 // 涟漪折射扭浪纹的程度（原来 1；淡墨线被扭成一团团）
+constant float seaShoreInset = 0.47;          // 水边比靠岸水面图块的边往海里让多少（图块），离岸距离图按图块边量，减掉它才是离水边多远
+constant float seaLapWhite = 0.2;             // 海上拍岸白边的浓度（湖、河是 0.55）
+constant float seaMist = 0.1;                 // 海上留几成贴地的雾：雾按水边浓起来，窄海峡、海湾里一团团白烟（概念图海上只有很淡的几团）
+constant float seaCloud = 0.0;                // 海上留几成云层（2026-12-07）：天上处处有稀疏的云，深色海面上成了一道道竖着的白雾痕（概念图海上没有），陆地上照旧
+constant float seaReflect = 0.0;              // 海面上岸上物件的倒影留几成（概念图海上没有倒影）
+constant float seaBankShade = 0.0;            // 海面北岸岸影留几成（概念图紧贴岸边是浅一圈的水）
+constant float seaDebug = 0.0;                // 调试：1 时海上出窄水（红）、近岸笔触权重（绿）、小岛（蓝）；2 浪纹比值；3 离岸距离
+// 色带：离岸线 seaRampAt 处的海水底色（概念图成品色，用前反推后处理），按 tools/sea_detail.py 打印的值、再按实机截图校正
+// （2026-12-07：岛边按海岛那张图同位置比；大陆岸、窄水按湖泊海岸、沙岸河口两张图各自的水面和离岸距离比——概念图岸线是自由画的，
+//   同位置比会把沙滩当海。各段岸沙滩占水面图块宽窄不一（海岛约 0.47、随机图大陆岸约 0.3），离岸距离会差一两成图块，
+//   所以大陆岸、窄水最近岸的几档取成不比外面暗：校出来先亮后暗的话，差一点就成了水里一道亮脊）
+constant int seaRampNodes = 14;
+constant float seaRampAt[seaRampNodes] = {0, 0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.65, 0.8, 1, 1.25, 1.5, 2, 3};
+constant float3 inkSeaRampIsle[seaRampNodes] = { // 岛边
+	float3(0.455, 0.515, 0.482),
+	float3(0.468, 0.540, 0.515),
+	float3(0.481, 0.572, 0.544),
+	float3(0.439, 0.537, 0.540),
+	float3(0.396, 0.508, 0.520),
+	float3(0.353, 0.468, 0.492),
+	float3(0.333, 0.455, 0.484),
+	float3(0.321, 0.456, 0.484),
+	float3(0.302, 0.440, 0.472),
+	float3(0.267, 0.413, 0.456),
+	float3(0.252, 0.397, 0.444),
+	float3(0.237, 0.384, 0.435),
+	float3(0.232, 0.373, 0.428),
+	float3(0.203, 0.345, 0.404)
+};
+constant float3 inkSeaRampShore[seaRampNodes] = { // 大陆岸
+	float3(0.537, 0.603, 0.526),
+	float3(0.537, 0.603, 0.526),
+	float3(0.537, 0.603, 0.526),
+	float3(0.480, 0.556, 0.498),
+	float3(0.420, 0.509, 0.481),
+	float3(0.334, 0.449, 0.445),
+	float3(0.298, 0.428, 0.425),
+	float3(0.259, 0.397, 0.412),
+	float3(0.244, 0.382, 0.400),
+	float3(0.228, 0.369, 0.392),
+	float3(0.186, 0.325, 0.356),
+	float3(0.183, 0.322, 0.348),
+	float3(0.177, 0.314, 0.348),
+	float3(0.174, 0.314, 0.352)
+};
+// 窄水（2026-12-07 接着改，按概念图沙岸河口海峡本身取）：原来按“窄水这一类、离岸多远”量中位色，概念图里这一类混进了海峡下段变宽处、
+// 上段水潭和湖泊海岸画框边，量出来从岸边 139 一路深到 79，实机两图块宽的海峡就成了两边浅、中线深到 100 的一道深沟。
+// 概念图那条海峡其实横着一色：近岸 (128, 142, 127)、中线 (124, 139, 127)，亮度约 130、偏灰绿；上段水潭约 (90, 112, 111)，
+// 下段变宽处约 (77, 103, 105)。所以 0.5 图块以内取海峡本身的颜色、几乎拉平（贴岸两档略亮），往外渐深到变宽处的颜色
+constant float3 inkSeaRampNarrow[seaRampNodes] = { // 窄水（海峡、小湾）
+	float3(0.545, 0.584, 0.506),
+	float3(0.525, 0.569, 0.502),
+	float3(0.510, 0.561, 0.500),
+	float3(0.502, 0.557, 0.498),
+	float3(0.494, 0.549, 0.498),
+	float3(0.490, 0.547, 0.498),
+	float3(0.486, 0.545, 0.498),
+	float3(0.459, 0.525, 0.486),
+	float3(0.420, 0.498, 0.471),
+	float3(0.380, 0.467, 0.455),
+	float3(0.353, 0.447, 0.443),
+	float3(0.329, 0.427, 0.431),
+	float3(0.302, 0.404, 0.412),
+	float3(0.302, 0.404, 0.412)
+};
+
+static inline float3 rgbToHsv(float3 c)
+{
+	float4 K = float4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
+	float4 p = mix(float4(c.bg, K.wz), float4(c.gb, K.xy), step(c.b, c.g));
+	float4 q = mix(float4(p.xyw, c.r), float4(c.r, p.yzx), step(p.x, c.r));
+	float d = q.x - min(q.w, q.y);
+	return float3(abs(q.z + (q.w - q.y) / (6.0 * d + 1e-10)), d / (q.x + 1e-10), q.x);
+}
+
+static inline float3 hsvToRgb(float3 c)
+{
+	float4 K = float4(1.0, 2.0 / 3.0, 1.0 / 3.0, 3.0);
+	float3 p = abs(fract(c.xxx + K.xyz) * 6.0 - K.www);
+	return c.z * mix(K.xxx, saturate(p - K.xxx), c.y);
+}
+
+// H3 色系的地面调色：草绿一带往绿推色相，饱和度按比例放大；groundHueFrom 以下的土色另按 soilHue 等调
+static inline float3 gradeGround(float3 c)
+{
+	float3 h = rgbToHsv(saturate(c));
+	float deg = h.x * 360.0;
+	float w = smoothstep(groundHueFrom, groundHueFrom + 8.0, deg) * (1.0 - smoothstep(170.0, 190.0, deg));
+	float soil = smoothstep(4.0, 12.0, deg) * (1.0 - smoothstep(groundHueFrom, groundHueFrom + 8.0, deg));
+	h.x = fract((mix(deg, soilHue, soil * soilPull) + groundHueShift * w) / 360.0);
+	h.y = saturate(h.y * groundSaturation * mix(1.0, soilSaturation, soil));
+	h.z *= mix(1.0, soilTone, soil);
+	return hsvToRgb(h);
+}
+
+// H3 色系的树：按明度染成 treeTintHue，再整体压暗。c 是不预乘的颜色
+static inline float3 gradeTree(float3 c)
+{
+	float value = rgbToHsv(saturate(c)).z;
+	float3 tinted = hsvToRgb(float3(treeTintHue / 360.0, treeTintSaturation, value));
+	return mix(c, tinted, treeTint) * treeTone;
+}
+
+// 山石调色（见 mountainTint 等）：c 是不预乘的颜色，height 是离地高度（图块）
+static inline float3 gradeMountain(float3 c, float height)
+{
+	float value = rgbToHsv(saturate(c)).z;
+	float v = pow(value, mountainGamma) * mountainTone;
+	float lit = smoothstep(0.25, 0.65, value);
+	float3 tinted = mix(hsvToRgb(float3(mountainShadowHue / 360.0, mountainShadowSaturation, v)),
+	                    hsvToRgb(float3(mountainHue / 360.0, mountainSaturation, v)), lit);
+	float foot = mountainFoot * (1.0 - smoothstep(0.0, mountainFootHeight, height));
+	tinted = mix(tinted, hsvToRgb(float3(mountainFootHue / 360.0, mountainFootSaturation, v)), foot);
+	return mix(c * (v / max(value, 1e-3)), tinted, mountainTint);
+}
+
+// 留白勾水纹的河（见 riverInk）：按河道坐标场取河带贴图。
+// 河道坐标场与河带合在一张纹理里（Metal 每阶段最多 16 个取样器，只剩一个）：左上角 P.riverTex.zw 个纹素是坐标场，
+// 每图块 P.river.x 个纹素，R = 离中线的带符号距离（±P.river.w 图块对应 0~255）、G、B = 顺着河走过的图块数 × 128（16 位，
+// 512 图块一圈）、A = 河宽系数（源头渐窄，0 为附近没河）；P.riverStrip 是河带在纹理里的位置（左右各多存两列环绕的内容）。
+// 坐标场按纹素手动双线性插值：顺流坐标是两个字节拼的，硬件插值会把进位插坏；两条河的纹素挨着时顺流坐标不连续，
+// 按顺流坐标把纹素分给各自的河（差 1.5 图块以内算同一条，地图缓存保证同一处两条河至少差 3 图块）。
+// 2026-12-09 起坐标场有第二层（P.riverFlow.w，最近的另一条河）：汇流处两条河都算出来，按离两条中线的远近软过渡、水面优先，
+// 不再按纹素硬切（原来汇流处是一排 1/8 图块的方块台阶）。返回河带颜色（不预乘）与 alpha；xyz 无意义时 a 为 0
+struct RiverStripSample
+{
+	float4 color; // 河带颜色（rgb）和它盖住地面的程度（a）
+	float near;   // 这里有没有河道坐标（0~1）：有的地方原河道才挖掉
+	float water;  // 河带这一点是水面的程度（水纹层的水面掩码；没有水纹层时为 1，岸、水不分）
+	float ripple; // 这一点顺流走着的水纹明暗（带符号，约 ±0.1，已乘水面掩码）：倒影按它晃，晃动跟着水纹往下走
+	float mouth;  // 河口段的程度（0~1，按宽度系数超过 1 多少，见 riverMouthFlare）：两岸淡掉、水色染成湖色
+	float3 base;  // 水面的底色（河带减去这一点的水纹，水纹层的底色）：染湖色时只换底色，流动的水纹、留白留着
+};
+
+// 一条河在这一点的坐标：2×2 纹素里属于这条河的那几个按双线性权重平均
+struct RiverCoord
+{
+	float across; // 离中线的带符号距离（图块）
+	float along;  // 顺流坐标（图块）
+	float width;  // 河宽系数
+	float total;  // 属于这条河的权重和（0 为附近没有这条河）
+};
+
+// 汇流处两条河软过渡的半宽（图块）：离两条中线的距离差在 ±它以内时两条河按比例混，台阶按纹素（1/8 图块）切的地方都在这一带里
+constant float riverJoinBlend = 0.15;
+
+static inline float riverAlongOf(float4 texel)
+{
+	return (round(texel.g * 255.0) * 256.0 + round(texel.b * 255.0)) / 128.0;
+}
+
+static inline float riverAlongGap(float a, float b)
+{
+	float d = a - b;
+	return d - 512.0 * round(d / 512.0);
+}
+
+static inline void riverAccumulate(thread RiverCoord & c, float4 texel, float weight, float alongGap, constant Params & P)
+{
+	c.total += weight;
+	c.across += weight * (texel.r * 2.0 - 1.0) * P.river.w;
+	c.along += weight * alongGap;
+	c.width += weight * texel.a * riverWidthScale;
+}
+
+static inline void riverCoordClear(thread RiverCoord & c)
+{
+	c.across = 0.0;
+	c.along = 0.0;
+	c.width = 0.0;
+	c.total = 0.0;
+}
+
+// 河带横向坐标：0~1 对应离中线 −P.river.z ~ +P.river.z 图块，源头按河宽系数收窄；
+// 收到 riverEndWidth 为止，再往下（中线端点之外）宽度不变、按系数淡出，河尾化进烟水里而不是收成刀尖
+// 宽度系数超过 riverMouthFlare 的是进湖端点之外的淡出段（MapViewCache 的 riverLakeEndFade）：照喇叭口最宽铺，不收窄
+static inline float riverStripHalfWidth(RiverCoord c, constant Params & P)
+{
+	return P.river.z * clamp(c.width, riverEndWidth, riverMouthFlare);
+}
+
+// 河带纹理里取一点：u 顺流（0~1 一周期）、v 横向（0~1），top 是取哪一层（河带 P.riverStrip.y 或水纹层 P.riverFlow.y）的上沿
+static inline float4 riverStripTexel(float u, float v, float top, constant Params & P, texture2d<float> riverTex, sampler riverSmp)
+{
+	float2 px = float2(P.riverStrip.x, top) + float2(u, v) * P.riverStrip.zw;
+	return riverTex.sample(riverSmp, px / P.riverTex.xy, level(0.0));
+}
+
+// 按一条河的坐标取河带（含顺流的水纹与流动细节，见 riverFlowStrength、riverFlowWarp 等）。t 为着色器时间（秒）
+static inline RiverStripSample riverStripColorAt(RiverCoord c, float t, constant Params & P, texture2d<float> riverTex, sampler riverSmp,
+	texture2d<float> noiseTex, sampler noiseSmp)
+{
+	RiverStripSample r;
+	r.color = float4(0.0);
+	r.near = saturate(c.total * 4.0);
+	r.water = 0.0;
+	r.ripple = 0.0;
+	r.mouth = 0.0;
+	r.base = float3(0.0);
+	if(c.total <= 0.0)
+		return r;
+	r.mouth = saturate((c.width - 1.0) / (riverMouthFlare - 1.0));
+	// 进湖端点之外：宽度系数从 riverMouthFlare 涨到 riverWidthScale 是淡出的进度
+	float lakeEnd = saturate((c.width - riverMouthFlare) / (riverWidthScale - riverMouthFlare));
+
+	float halfWidth = riverStripHalfWidth(c, P);
+	float v = 0.5 + c.across / (2.0 * halfWidth);
+	if(v <= 0.0 || v >= 1.0)
+		return r;
+	float period = P.river.y;
+	float u = fract(c.along / period);
+	r.color = riverStripTexel(u, v, P.riverStrip.y, P, riverTex, riverSmp);
+	r.color.a *= r.near * smoothstep(0.0, riverEndWidth, c.width) * (1.0 - smoothstep(0.0, 1.0, lakeEnd));
+	r.water = 1.0;
+	r.base = r.color.rgb;
+	if(P.riverFlow.z <= 0.0)
+		return r;
+
+	// 河水流动：颜色 = 河带(u) + (水纹(u − 顺流走过的距离) − 水纹(u)) × 水面掩码(u)。不动时就是原河带；
+	// 搬来的水纹用这里的水面掩码截住，不爬上沙滩。水纹层存 128 + 水纹，两次相减偏置抵消
+	float flowTop = P.riverFlow.y;
+	float4 still = riverStripTexel(u, v, flowTop, P, riverTex, riverSmp);
+	r.water = still.a;
+	r.base = r.color.rgb - (still.rgb - 128.0 / 255.0) * still.a;
+	if(riverFlowStrength <= 0.0 || still.a <= 0.002)
+		return r;
+	float speed = P.riverFlow.z; // 顺流每秒多少图块
+
+	// 水边程度：河心 0、水边 1（水面大约占河带横向的 0.3~0.7）
+	float bank = smoothstep(0.04, 0.2, abs(v - 0.5));
+
+	// 1. 扭曲（riverFlowWarp）：两次取粗噪声（R、G 两路，每单位 8 格），按时间转动两路的组合，形状慢慢变、幅度不变。
+	//    顺流 1/16、横向 1/4：一个起伏顺流约 2 图块、横向约半个图块；顺流 512 图块一圈正好 32 个噪声周期，绕回时不跳。
+	//    水边往外渐小，搬来的水纹不会被拉上岸
+	float2 nq = float2(c.along * 0.0625, c.across * 0.25);
+	float2 nu = noiseTex.sample(noiseSmp, nq + float2(0.13, 0.57)).rg - 0.5;
+	float2 nv = noiseTex.sample(noiseSmp, nq + float2(0.71, 0.29)).rg - 0.5;
+	float spin = t * 0.3;
+	float2 warp = 2.0 * still.a * float2(dot(nu, float2(cos(spin), sin(spin))) * riverFlowWarp,
+		dot(nv, float2(cos(spin * 0.8 + 1.7), sin(spin * 0.8 + 1.7))) * riverFlowWarpAcross);
+	float vMoved = clamp(v + warp.y / (2.0 * halfWidth), 0.0, 1.0);
+
+	// 2. 河心快、两岸慢（riverFlowShear、riverFlowCycle）：每个相位里水边比河心少走 慢的成数 × 速度 × 相位里过去的时间，
+	//    相位尽头那一份权重正好为 0、从头再来；两相位差半轮，三角形权重接力（和为 1）。
+	//    相位起点按更粗的噪声错开（顺流 1/32，512 图块一圈 16 个周期），各河段不同步，免得整条河一起一淡一浓
+	float lag = riverFlowShear * bank * speed * riverFlowCycle;
+	float cycle = t / riverFlowCycle + noiseTex.sample(noiseSmp, nq * 0.5 + float2(0.37, 0.11)).r * 2.0;
+	float4 moved = float4(0.0);
+	for(int k = 0; k < 2; ++k)
+	{
+		float phase = fract(cycle + 0.5 * float(k));
+		float weight = 1.0 - abs(2.0 * phase - 1.0);
+		float shift = P.riverFlow.x - lag * (phase - 0.5) - warp.x;
+		moved += weight * riverStripTexel(fract((c.along - shift) / period), vMoved, flowTop, P, riverTex, riverSmp);
+	}
+	r.color.rgb = saturate(r.color.rgb + (moved.rgb - still.rgb) * still.a * riverFlowStrength);
+	r.ripple = dot(moved.rgb - 128.0 / 255.0, float3(0.3, 0.59, 0.11)) * still.a * riverFlowStrength;
+
+	// 3. 细碎水纹（riverRipple、riverGlint）：B、A 两路细噪声（每单位 24 格）按顺流 1/8、横向 1/2 取，
+	//    顺流一图块约 3 个、横向约 12 个，拉长成顺流的细纹。两路走得不一样快（水纹的 1.3 倍、1.05 倍），
+	//    叠起来的峰顶随水漂走时慢慢浮现、隐去，是留白的几点水光而不是一闪一闪。各自按时间算位移，顺流 8 图块一个噪声周期，取模不跳
+	float shiftA = fract(t * speed * 1.3 / 8.0) * 8.0;
+	float shiftB = fract(t * speed * 1.05 / 8.0) * 8.0;
+	float fineA = noiseTex.sample(noiseSmp, float2((c.along - shiftA) * 0.125, (c.across + warp.y) * 0.5) + float2(0.53, 0.19)).b;
+	float fineB = noiseTex.sample(noiseSmp, float2((c.along - shiftB) * 0.125, c.across * 0.5) + float2(0.11, 0.83)).a;
+	float3 paper = float3(0.93, 0.94, 0.90);
+	r.color.rgb *= 1.0 + riverRipple * (fineA - 0.5) * 2.0 * still.a;
+	float glint = smoothstep(0.64, 0.8, 0.5 * (fineA + fineB)) * still.a * (1.0 - 0.5 * bank);
+	r.color.rgb = mix(r.color.rgb, paper, riverGlint * glint);
+
+	// 4. 岸边白沫（riverFoam）：离水边 0.1 图块以内（上下各取一点水面掩码，有一点出了水就算），
+	//    A 路细噪声顺流 1/4（一图块约 6 个，短短一截）、走水纹的六成快：两岸水缓。顺流 4 图块一个噪声周期
+	if(riverFoam > 0.0)
+	{
+		float dv = 0.1 / (2.0 * halfWidth);
+		float above = riverStripTexel(u, v - dv, flowTop, P, riverTex, riverSmp).a;
+		float below = riverStripTexel(u, v + dv, flowTop, P, riverTex, riverSmp).a;
+		float edge = saturate(1.0 - min(above, below)) * still.a;
+		float shiftF = fract(t * speed * 0.6 / 4.0) * 4.0;
+		float foam = noiseTex.sample(noiseSmp, float2((c.along - shiftF) * 0.25, c.across * 0.75) + float2(0.29, 0.47)).a;
+		r.color.rgb = mix(r.color.rgb, paper, riverFoam * smoothstep(0.55, 0.75, foam) * edge);
+	}
+	return r;
+}
+
+// 这一点附近的河道坐标：a 为最近纹素第一层的那条河，b 为其余纹素里（两层）和 a 不是同一条、权重最大的那条（total 为 0 即没有）。
+// 附近没有河时返回 false
+static inline bool riverCoordsAt(float2 world, constant Params & P, texture2d<float> riverTex, thread RiverCoord & a, thread RiverCoord & b)
+{
+	riverCoordClear(a);
+	riverCoordClear(b);
+	if(P.river.x <= 0.0)
+		return false;
+
+	float2 q = world * P.river.x - 0.5;
+	float2 base = floor(q);
+	float2 f = q - base;
+	int2 last = int2(P.riverTex.zw) - 1;
+	bool layered = P.riverFlow.w > 0.0;
+	int2 secondShift = int2(int(P.riverFlow.w), 0);
+	float4 texel[8]; // 0~3 第一层（最近的河），4~7 同一位置的第二层（最近的另一条河）
+	float weight[4] = {(1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y};
+	int nearest = 0;
+	for(int i = 0; i < 4; ++i)
+	{
+		int2 at = int2(base) + int2(i & 1, i >> 1);
+		bool inside = all(at >= int2(0)) && all(at <= last);
+		texel[i] = inside ? riverTex.read(uint2(at)) : float4(0.0);
+		texel[i + 4] = inside && layered ? riverTex.read(uint2(at + secondShift)) : float4(0.0);
+		// 第二层只在第一层有河的纹素上才有
+		if(texel[i].a <= 0.0)
+			weight[i] = 0.0;
+		if(weight[i] > weight[nearest])
+			nearest = i;
+	}
+	if(weight[nearest] <= 0.0)
+		return false;
+
+	float alongA = riverAlongOf(texel[nearest]);
+	float alongB = 0.0;
+	float weightB = 0.0;
+	for(int k = 0; k < 8; ++k)
+	{
+		float w = weight[k & 3];
+		if(w <= weightB || texel[k].a <= 0.0)
+			continue;
+		float along = riverAlongOf(texel[k]);
+		if(abs(riverAlongGap(along, alongA)) > 1.5)
+		{
+			weightB = w;
+			alongB = along;
+		}
+	}
+
+	for(int k = 0; k < 8; ++k)
+	{
+		float w = weight[k & 3];
+		if(w <= 0.0 || texel[k].a <= 0.0)
+			continue;
+		float along = riverAlongOf(texel[k]);
+		float gapA = riverAlongGap(along, alongA);
+		if(abs(gapA) <= 1.5)
+			riverAccumulate(a, texel[k], w, gapA, P);
+		else if(weightB > 0.0)
+		{
+			float gapB = riverAlongGap(along, alongB);
+			if(abs(gapB) <= 1.5)
+				riverAccumulate(b, texel[k], w, gapB, P);
+		}
+	}
+	a.across /= a.total;
+	a.along = alongA + a.along / a.total;
+	a.width /= a.total;
+	if(b.total > 0.0)
+	{
+		b.across /= b.total;
+		b.along = alongB + b.along / b.total;
+		b.width /= b.total;
+	}
+	return true;
+}
+
+static inline RiverStripSample riverStripAt(float2 world, float t, constant Params & P, texture2d<float> riverTex, sampler riverSmp,
+	texture2d<float> noiseTex, sampler noiseSmp)
+{
+	RiverStripSample r;
+	r.color = float4(0.0);
+	r.near = 0.0;
+	r.water = 0.0;
+	r.ripple = 0.0;
+	r.mouth = 0.0;
+	r.base = float3(0.0);
+	RiverCoord a;
+	RiverCoord b;
+	if(!riverCoordsAt(world, P, riverTex, a, b))
+		return r;
+
+	RiverStripSample sa = riverStripColorAt(a, t, P, riverTex, riverSmp, noiseTex, noiseSmp);
+	if(b.total <= 0.0)
+		return sa;
+	RiverStripSample sb = riverStripColorAt(b, t, P, riverTex, riverSmp, noiseTex, noiseSmp);
+	r.near = max(sa.near, sb.near);
+	// 两条河交界：离哪条中线近归哪条，交界两侧 riverJoinBlend 图块里软过渡；
+	// 水面优先：一条是水、另一条是岸时取水（支流的水冲开干流的岸，干流的水盖住支流伸进来的岸），两条都是水或都是岸时按远近混
+	float ownA = smoothstep(-riverJoinBlend, riverJoinBlend, abs(b.across) - abs(a.across));
+	float priorityA = saturate(ownA + sa.water * (1.0 - sb.water) * (1.0 - ownA) - sb.water * (1.0 - sa.water) * ownA);
+	// 优先的那条只盖住另一条盖得到的地方：优先的河在自己的边上淡出时，底下另一条的岸照样露出来
+	float coverA = sa.color.a * (priorityA + (1.0 - priorityA) * (1.0 - sb.color.a));
+	float coverB = sb.color.a * ((1.0 - priorityA) + priorityA * (1.0 - sa.color.a));
+	r.color.rgb = (sa.color.rgb * coverA + sb.color.rgb * coverB) / max(coverA + coverB, 1e-4);
+	r.base = (sa.base * coverA + sb.base * coverB) / max(coverA + coverB, 1e-4);
+	r.color.a = 1.0 - (1.0 - sa.color.a) * (1.0 - sb.color.a);
+	r.water = mix(sb.water, sa.water, priorityA);
+	r.ripple = mix(sb.ripple, sa.ripple, priorityA);
+	r.mouth = mix(sb.mouth, sa.mouth, priorityA);
+	return r;
+}
+
+// 一条河在这一点是不是水面（只看水纹层的水面掩码，不取颜色、不算流动）
+static inline float riverWaterOf(RiverCoord c, constant Params & P, texture2d<float> riverTex, sampler riverSmp)
+{
+	if(c.total <= 0.0)
+		return 0.0;
+	float v = 0.5 + c.across / (2.0 * riverStripHalfWidth(c, P));
+	if(v <= 0.0 || v >= 1.0)
+		return 0.0;
+	return riverStripTexel(fract(c.along / P.river.y), v, P.riverFlow.y, P, riverTex, riverSmp).a;
+}
+
+// 河带在这一点是不是水面（两条河处取水多的，同 riverStripAt 的水面优先）：倒影往上找北岸水边用，须有水纹层
+static inline float riverWaterAt(float2 world, constant Params & P, texture2d<float> riverTex, sampler riverSmp)
+{
+	RiverCoord a;
+	RiverCoord b;
+	if(!riverCoordsAt(world, P, riverTex, a, b))
+		return 0.0;
+	return max(riverWaterOf(a, P, riverTex, riverSmp), riverWaterOf(b, P, riverTex, riverSmp));
+}
 
 // 修仙建筑的程度：有记号、且 B 不为 0（资源与宝物为 0）
 static inline float buildingMark(float4 r)
@@ -256,6 +881,17 @@ static inline float2 buildingProbe(float4 r)
 	return float2(building, 1.0 - saturate(cutout + pickup));
 }
 
+// 这一点是不是还在修仙建筑、资源宝物上（贴地阴影用）：英雄的影子画在他的图里、半透明，压到建筑上时把记号的 R 乘淡，
+// vividMark 就认不出来了（2026-12-05 实机：宗门台阶上英雄影子那块被当成建筑外面，压上了阴影）。这里放宽到 R 只剩一点点
+static inline float underMark(float4 r)
+{
+	if(r.a < 0.1)
+		return 0.0;
+	float3 enc = r.rgb / r.a;
+	return smoothstep(0.004, 0.012, enc.r) * (1.0 - smoothstep(0.06, 0.09, enc.r))
+		* (1.0 - smoothstep(0.015, 0.03, enc.g)) * smoothstep(0.1, 0.3, r.a);
+}
+
 // 这一点在建筑的哪一侧：左右各取三处看还在不在建筑上。左边是建筑、右边空着为正（靠右边），反过来为负，
 // 离两边都超过 2.2 个图块为 0。三处由近到远权重递减，明暗从边上往里渐渐淡，不是一道硬边
 static inline float buildingSide(float2 rel, float2 slots, float2 slotOrigin, texture2d<float> reliefTex, sampler reliefSmp)
@@ -279,6 +915,7 @@ static inline float3 matchBuildingTone(float3 c)
 	float lum = dot(c, lumW);
 	float target = lum <= buildingKnee ? lum : buildingKnee + (lum - buildingKnee) * buildingHighlight;
 	target *= 1.0 - buildingShadowDepth * (1.0 - smoothstep(0.1, 0.45, lum));
+	target = pow(max(target, 0.0), buildingGamma);
 	float3 scaled = c * (target / max(lum, 1e-3));
 	return max(mix(float3(target), scaled, buildingSaturation), float3(0.0));
 }
@@ -430,7 +1067,7 @@ static inline float2 specialGroundField(float2 world, constant Params & P, textu
 	{
 		float2 offset = float2(float(k & 1), float(k >> 1));
 		uint2 tile = uint2(clamp(base + offset, float2(0.0), P.terrain.zw - 1.0));
-		int kind = int(terrainTex.read(tile).r * 255.0 + 0.5) >> 4;
+		int kind = (int(terrainTex.read(tile).r * 255.0 + 0.5) >> 4) & 7; // 最高位是“小岛”标记（见 isleField）
 		float w = (offset.x > 0.5 ? f.x : 1.0 - f.x) * (offset.y > 0.5 ? f.y : 1.0 - f.y);
 		result += w * float2(kind == 1 ? 1.0 : 0.0, kind == 2 ? 1.0 : 0.0);
 	}
@@ -489,9 +1126,125 @@ static inline float4 atlasTexel(texture2d<float> atlasTex, sampler atlasSmp, con
 	return atlasTex.sample(atlasSmp, (origin + fract(local) * (cell - 2.0 * gutter)) / P.atlas.xy, level(0.0));
 }
 
+// 小岛（2026-12-06）：地形场 R 的最高位，地图缓存按整块陆地的面积标（不超过 256 个图块的算岛），水面跟着离它最近的那块陆地。
+// 按四周图块双线性插值，岛边与大陆岸的色带、笔触之间过渡约一个图块
+static inline float isleField(float2 world, constant Params & P, texture2d<float> terrainTex)
+{
+	float2 p = world - 0.5;
+	float2 base = floor(p);
+	float2 f = p - base;
+	float result = 0.0;
+	for(int k = 0; k < 4; ++k)
+	{
+		float2 offset = float2(float(k & 1), float(k >> 1));
+		uint2 tile = uint2(clamp(base + offset, float2(0.0), P.terrain.zw - 1.0));
+		float w = (offset.x > 0.5 ? f.x : 1.0 - f.x) * (offset.y > 0.5 ? f.y : 1.0 - f.y);
+		result += w * (int(terrainTex.read(tile).r * 255.0 + 0.5) >= 128 ? 1.0 : 0.0);
+	}
+	return result;
+}
+
+// 到最近陆地图块（整格方块）边的真实距离（图块）：在周围 5×5 个图块里找，2 图块以内准，找不到返回 3（2026-12-07 第四轮）。
+// 离岸距离图只在图块中心有值、线性插值，两格宽的海峡里两个中心都离岸 1 格，插出来整条是平的，海峡中间（真离岸 1 格）也当贴岸；
+// 这里直接量到陆地方块，海峡中间是 1。地形场 R 低四位是地形，8 是水面；地图外的格子不算陆地
+static inline float landBoxDistance(float2 world, constant Params & P, texture2d<float> terrainTex)
+{
+	float2 c = floor(world);
+	float best = 3.0;
+	for(int dy = -2; dy <= 2; ++dy)
+	{
+		for(int dx = -2; dx <= 2; ++dx)
+		{
+			float2 t = c + float2(float(dx), float(dy));
+			if(t.x < 0.0 || t.y < 0.0 || t.x > P.terrain.z - 1.0 || t.y > P.terrain.w - 1.0)
+				continue;
+			if((int(terrainTex.read(uint2(t)).r * 255.0 + 0.5) & 15) == 8)
+				continue;
+			float2 q = max(max(t - world, world - (t + 1.0)), 0.0);
+			best = min(best, length(q));
+		}
+	}
+	return best;
+}
+
+// 海面浪纹（2026-12-07）：图集最后两行（第 10、11 行）放四张无缝的浪纹（深海浪线、细浪纹、岛边碎浪、岸边白沫网），
+// 第 i 张在 ((i % 2) × 2 格, 10 + i / 2 行) 处，从左上角起横排原尺寸（128 像素一图块）和缩小一半、四分之一的两级，
+// 各带 seaTexPad 像素环绕的边（地形模组 tools/materials.py 的 water_row）。
+// 图集没有 mipmap：缓存在缩放 32 时一图块 64 像素，按原尺寸取样就是隔一个取一个，细墨线断成一团团。
+// 同日第二轮：贴图从 384 见方改成 768×512（6×4 图块）——一图块多长的浪线在 384 的拼图里被块边截断，实机一片短碎道
+constant float seaTexPad = 4.0;
+constant float seaTexPxPerTile = 128.0;
+constant float2 seaTexSize = float2(768.0, 512.0); // 四张都是这么大，tools/sea_detail.py 的 SIZE
+
+// 一张浪纹第 lvl 级在 uv（以这张浪纹的周期为单位）处的值；index 是第几张（0~3），sizePx 是原尺寸的宽高
+static inline float3 seaTexel(texture2d<float> atlasTex, sampler atlasSmp, constant Params & P, int index, float2 sizePx, int lvl, float2 uv)
+{
+	float x = seaTexPad;
+	for(int k = 0; k < lvl; ++k)
+		x += sizePx.x / float(1 << k) + 2.0 * seaTexPad;
+	float2 origin = float2(float(index % 2) * 2.0, 10.0 + float(index / 2)) * P.atlas.z + float2(x, seaTexPad);
+	return atlasTex.sample(atlasSmp, (origin + fract(uv) * (sizePx / float(1 << lvl))) / P.atlas.xy, level(0.0)).rgb;
+}
+
+// 六边形随机铺贴（同 hexMaterial），格子按地图坐标排、几张浪纹共用：三个顶点各给一个随机错位（图块），权重按到顶点的距离
+struct SeaHex
+{
+	float2 offset[3];
+	float3 weight;
+	float restore; // 按权重还原方差：Σw / √Σw²
+};
+
+static inline SeaHex seaHexAt(float2 pos, float salt)
+{
+	SeaHex h;
+	float2 g = pos * 0.3; // 一格约 3.3 图块（第二轮 0.45：接缝多，长浪线被切短）
+	float2 sk = float2(g.x - g.y * 0.57735, g.y * 1.1547);
+	float2 b = floor(sk);
+	float2 f = sk - b;
+	bool up = f.x + f.y > 1.0;
+	float3 w = up ? float3(f.x + f.y - 1.0, 1.0 - f.y, 1.0 - f.x) : float3(1.0 - f.x - f.y, f.x, f.y);
+	w = pow(max(w, 0.0), 6.0); // 比地表材质收得更窄：两层墨线叠在一起就成了一团
+	h.offset[0] = hash22((up ? b + 1.0 : b) + salt) * 8.0;
+	h.offset[1] = hash22(b + float2(1.0, 0.0) + salt) * 8.0;
+	h.offset[2] = hash22(b + float2(0.0, 1.0) + salt) * 8.0;
+	float wsum = w.x + w.y + w.z;
+	h.weight = w / wsum;
+	h.restore = wsum / sqrt(dot(w, w));
+	return h;
+}
+
+// 一张浪纹在 pos（图块）处铺好的值（比值 1 落在 0.5）。lod 是缓存一像素对应几个原尺寸纹素的 log2，相邻两级插值
+static inline float3 seaInk(texture2d<float> atlasTex, sampler atlasSmp, constant Params & P, int index, float2 sizePx, float2 pos, SeaHex h, float lod)
+{
+	int lo = min(int(lod), 1);
+	float mixHi = saturate(lod - float(lo));
+	float2 periodTiles = sizePx / seaTexPxPerTile;
+	float3 blended = float3(0.0);
+	for(int k = 0; k < 3; ++k)
+	{
+		float2 uv = (pos + h.offset[k]) / periodTiles;
+		float3 a = seaTexel(atlasTex, atlasSmp, P, index, sizePx, lo, uv);
+		if(mixHi > 0.001)
+			a = mix(a, seaTexel(atlasTex, atlasSmp, P, index, sizePx, lo + 1, uv), mixHi);
+		blended += a * h.weight[k];
+	}
+	return 0.5 + (blended - 0.5) * h.restore;
+}
+
+// 色带：离岸线 d 图块处的底色
+static inline float3 seaRamp(constant float3 * ramp, float d)
+{
+	d = clamp(d, 0.0, seaRampAt[seaRampNodes - 1]);
+	for(int i = 1; i < seaRampNodes; ++i)
+		if(d <= seaRampAt[i])
+			return mix(ramp[i - 1], ramp[i], (d - seaRampAt[i - 1]) / (seaRampAt[i] - seaRampAt[i - 1]));
+	return ramp[seaRampNodes - 1];
+}
+
 // 六边形随机铺贴（Heitz & Neyret 2018 的思路）：在三角网格的三个顶点上各取一个随机错位的样本，按到顶点的距离混合，
 // 再按权重还原方差（不然混合处发灰发糊）。同一张材质铺满地图也看不出周期；不旋转，免得画上的光影朝向乱掉
-static inline float4 hexMaterial(texture2d<float> atlasTex, sampler atlasSmp, constant Params & P, int cellIndex, float2 uv)
+// detail：笔触纹理相对材质平均色的起伏保留多少（地表用 groundDetail，海面用 1，水光不压）
+static inline float4 hexMaterial(texture2d<float> atlasTex, sampler atlasSmp, constant Params & P, int cellIndex, float2 uv, float detail)
 {
 	float2 g = uv * 1.7;
 	float2 sk = float2(g.x - g.y * 0.57735, g.y * 1.1547);
@@ -508,7 +1261,10 @@ static inline float4 hexMaterial(texture2d<float> atlasTex, sampler atlasSmp, co
 	float wsum = w.x + w.y + w.z;
 	float4 blended = (a0 * w.x + a1 * w.y + a2 * w.z) / wsum;
 	float4 mean = P.cellMean[cellIndex];
-	return mean + (blended - mean) * (wsum / sqrt(dot(w, w)));
+	float4 result = mean + (blended - mean) * (wsum / sqrt(dot(w, w)));
+	// 只收颜色的起伏（detail），高度（a）照旧：斑块交界、缓坡打光都靠它
+	result.rgb = mean.rgb + (result.rgb - mean.rgb) * detail;
+	return result;
 }
 
 // 按高度混合：子材质的覆盖度 cover 越高越能盖过底子；交界处底子里高起的颗粒先露出来，交界参差，不是一圈柔边
@@ -523,7 +1279,7 @@ static inline float4 terrainMaterial(int set, float2 world, float mountain, floa
 {
 	float2 uv = world / P.terrain.y;
 	int base = set * 4;
-	float4 m = hexMaterial(atlasTex, atlasSmp, P, base, uv);
+	float4 m = hexMaterial(atlasTex, atlasSmp, P, base, uv, groundDetail);
 
 	// 子材质分布：大斑约 6 个图块（带扭曲，边缘不圆）、中斑约 2.5 个图块、点缀不到一个图块
 	float2 salt = float2(float(set) * 0.173, float(set) * 0.291);
@@ -547,7 +1303,16 @@ static inline float4 terrainMaterial(int set, float2 world, float mountain, floa
 	{
 		if(masks[k] < 0.01)
 			continue;
-		float4 layer = hexMaterial(atlasTex, atlasSmp, P, base + k + 1, uv * (1.0 + 0.11 * float(k)) + float2(0.37, 0.61) * float(k + 1));
+		float4 layer = hexMaterial(atlasTex, atlasSmp, P, base + k + 1, uv * (1.0 + 0.11 * float(k)) + float2(0.37, 0.61) * float(k + 1), groundDetail);
+		// 斑块和底子的明度差按 groundPatch 收：整块按比例提亮或压暗，色相、彩度比例不变（泥斑还是土黄，只是不再比草地亮一截）；
+		// 颜色差另按 groundPatchColor 往“同明度的底子色”收。高度照旧，交界的参差不变
+		float3 baseMean = P.cellMean[base].rgb;
+		float3 layerMean = P.cellMean[base + k + 1].rgb;
+		float baseLum = max(dot(baseMean, float3(0.299, 0.587, 0.114)), 1e-3);
+		float layerLum = max(dot(layerMean, float3(0.299, 0.587, 0.114)), 1e-3);
+		float targetLum = baseLum + (layerLum - baseLum) * groundPatch;
+		layer.rgb *= targetLum / layerLum;
+		layer.rgb += (baseMean * (targetLum / baseLum) - layerMean * (targetLum / layerLum)) * (1.0 - groundPatchColor);
 		m = mix(m, layer, heightBlend(m.a, layer.a, masks[k]));
 	}
 	return m;
@@ -714,6 +1479,54 @@ static inline float3 footprints(float3 color, float2 world, constant Params & P)
 	return color;
 }
 
+// ---- 野怪的警戒圈（2026-12-11）：走进去会开打的格子，地上晕一层朱砂 ----
+// 甲方案“朱砂淡染”（map-guard-zone-2026-12-11）：中间几乎透明，越靠边越浓，最外一道积色，边缘带一点手绘的起伏。
+// 要染的格子是 3×3 里的一部分（走不进去的不染）
+constant float guardFill = 0.11;    // 中间的浓度
+constant float guardBleed = 0.24;   // 从边上往里晕开的浓度
+constant float guardRim = 0.55;     // 最外一道积色的浓度
+constant float guardRound = 0.22;   // 拐角圆多大（图块，0.5 最圆）
+
+static inline float guardCell(int mask, int2 c)
+{
+	if(any(c < int2(-1)) || any(c > int2(1)))
+		return 0.0;
+	return float((mask >> ((c.y + 1) * 3 + c.x + 1)) & 1);
+}
+
+// 离“染的格子”的边多远（图块，里面为正，最多 reach）：格子之间在交界两侧各 reach 以内平滑过渡，
+// 0.5 的等值线就是边，再反过来解出距离。reach 越小拐角越方
+static inline float guardEdge(int mask, float2 p, float reach)
+{
+	int2 c = int2(floor(p));
+	float2 w = smoothstep(float2(0.5 - reach), float2(0.5 + reach), p - float2(c));
+	float f = mix(mix(guardCell(mask, c), guardCell(mask, c + int2(1, 0)), w.x),
+		mix(guardCell(mask, c + int2(0, 1)), guardCell(mask, c + int2(1, 1)), w.x), w.y);
+	return -2.0 * reach * sin(asin(clamp(1.0 - 2.0 * f, -1.0, 1.0)) / 3.0);
+}
+
+static inline float3 guardZone(float3 color, float2 world, float pixel, constant Params & P, texture2d<float> noiseTex, sampler noiseSmp)
+{
+	// 以野怪那一格的中心为原点，图块为单位
+	float2 p = world - P.guard.xy - 0.5;
+	if(P.guard.w <= 0.001 || any(abs(p) > float2(1.7)))
+		return color;
+
+	int mask = int(P.guard.z + 0.5);
+	float d = guardEdge(mask, p, guardRound);     // 描边用：拐角紧
+	float spread = guardEdge(mask, p, 0.5);       // 往里晕开用：要一直量到格子深处
+	float4 big = noiseTex.sample(noiseSmp, world * 0.21 + float2(0.37, 0.81));
+	float4 fine = noiseTex.sample(noiseSmp, world * 0.83 + float2(0.13, 0.59));
+	float sway = (big.r - 0.5) * 0.10 + (fine.g - 0.5) * 0.035;
+	d += sway;
+
+	float soft = max(0.012, pixel);
+	float alpha = guardFill + guardBleed * exp(-max(spread + sway, 0.0) / 0.21)
+		+ guardRim * exp(-max(d, 0.0) / 0.026) * clamp(0.8 + 1.2 * (big.b - 0.5), 0.25, 1.2);
+	alpha *= smoothstep(-soft, soft, d) * (1.0 + 0.6 * (big.a - 0.5)) * P.guard.w;
+	return mix(color, float3(0.878, 0.290, 0.180), saturate(alpha));
+}
+
 // ---- 局部光（2026-11-18）：城镇灯笼、营火、法光、熔岩、英雄火把 ----
 // ground：这一点在地面上的位置（物件表面已按离地高度挪回它脚下），h：离地高度，N：屏幕坐标里的法线。
 // 光按三维距离衰减，按朝向加一点包裹光：朝着光的一面亮，背面也不至于全黑。halo 累加光源周围空气里的辉光。
@@ -766,7 +1579,8 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 	texture2d<float> lightTex [[texture(11)]], sampler lightSmp [[sampler(11)]],
 	texture2d<float> splatTex [[texture(12)]], sampler splatSmp [[sampler(12)]],
 	texture2d<float> atlasTex [[texture(13)]], sampler atlasSmp [[sampler(13)]],
-	texture2d<float> terrainTex [[texture(14)]], sampler terrainSmp [[sampler(14)]])
+	texture2d<float> terrainTex [[texture(14)]], sampler terrainSmp [[sampler(14)]],
+	texture2d<float> riverTex [[texture(15)]], sampler riverSmp [[sampler(15)]])
 {
 	float2 uv = in.uv;
 
@@ -826,11 +1640,98 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 	float2 windShift = wind.bend * P.misc.y;
 
 	float pixel = slots.x / max(P.cache.x, 1.0); // 一个缓存像素是多少图块
+	// 一个输出像素是多少图块（屏幕上相邻像素的地图坐标差）。缓存是一图块 32 像素，输出按窗口点画、界面 200% 时一图块 64 像素，
+	// 浪纹按 pixel 挑级就总取缩小四分之一那级，实机糊成一团团（2026-12-07 第三轮查出）。要在分支外取导数
+	float screenPixel = max(length(dfdx(world)), length(dfdy(world)));
 
 	// 水面遮罩用颜色区分水的种类：海面遮罩灰白（红绿蓝相等），湖黄色（红绿），河流和河口绿色。
 	// 于是 蓝 = 海面，红 − 蓝 = 湖面，绿 − 红 = 河面，绿 = 任何水面。
 	// 河很窄，只做扰动、波光和倒影；湖面平静，没有涌浪浪花、白边很淡、倒影更清楚；海面全套
 	float3 maskRGB = maskTex.sample(maskSmp, uv).rgb;
+
+	// 海岸线圆顺（2026-12-06）：在 1/8 遮罩的海（B）上取中心、半径 coastRound 和一半的两圈各 8 点平均，平均场按 0.5 切开就是新岸线——
+	// 凸角削圆、凹角填圆，像把岸线按曲率抹平；直岸再按噪声起伏 coastWobble，不再是一条直线。两圈的加权差分顺便给出梯度，场值差除以梯度长就是到新岸线的距离（图块，海里为正），
+	// 按它抗锯齿（一个缓存像素的过渡，原遮罩边也只有一两个像素软），后面勾岸线淡墨也用它。
+	// 只改海：湖、河（遮罩 G − B）处不动，海退出来的地方在下面补成沙地（分布层 B），海涨进去的地方由水面那一段照常画海。
+	// 先在 1/16 遮罩上 3×3 取点（间隔半个图块，每点双线性至少盖住 ±0.25 图块，合起来盖住 ±0.75）看附近有没有岸，没有就跳过
+	float coastDist = 1e3;    // 到圆顺后岸线的距离（图块，海里为正）；不在海岸边为 1e3
+	float coastRetreat = 0.0; // 原来是海、圆顺后让给岸的程度
+	if(coastRound > 0.0 && P.misc.y > 0.001)
+	{
+		float lowMin = 1.0;
+		float lowMax = 0.0;
+		for(int i = 0; i < 9; ++i)
+		{
+			float2 o = float2(float(i % 3) - 1.0, float(i / 3) - 1.0) * 0.5;
+			float v = maskLow.sample(maskLowSmp, windowToUV(rel + o, slots, slotOrigin)).b;
+			lowMin = min(lowMin, v);
+			lowMax = max(lowMax, v);
+		}
+		if(lowMax > 0.002 && lowMin < 0.998)
+		{
+			float sum = maskMid.sample(maskMidSmp, uv).b;
+			float2 grad = float2(0.0);
+			for(int i = 0; i < 8; ++i)
+			{
+				float a = float(i) * (M_PI_F * 0.25);
+				float2 d = float2(cos(a), sin(a));
+				float outer = maskMid.sample(maskMidSmp, windowToUV(rel + d * coastRound, slots, slotOrigin)).b;
+				float inner = maskMid.sample(maskMidSmp, windowToUV(rel + d * (coastRound * 0.5), slots, slotOrigin)).b;
+				sum += outer + inner;
+				grad += d * (outer + inner);
+			}
+			// 线性场 s = s0 + g·x 在半径 r 的一圈 8 点上 Σ s·d = 4r·g，两圈合起来是 6·coastRound·g
+			grad /= 6.0 * coastRound;
+			coastDist = (sum / 17.0 - 0.5) / max(length(grad), 0.05);
+			// 起伏：噪声 R、G 每单位 8 格（粗）+ 16 格（细），×0.085 约 1.5 图块一个大弯，×0.21 约 0.6 图块一个小弯
+			coastDist += (noiseTex.sample(noiseSmp, world * 0.085 + float2(0.29, 0.47)).r * 0.65
+				+ noiseTex.sample(noiseSmp, world * 0.21 + float2(0.71, 0.13)).g * 0.35 - 0.5) * 2.0 * coastWobble;
+			float seaNew = smoothstep(-0.75, 0.75, coastDist / pixel);
+			float otherWater = saturate(maskRGB.g - maskRGB.b);
+			float delta = (seaNew - maskRGB.b) * (1.0 - smoothstep(0.02, 0.1, otherWater));
+			coastRetreat = saturate(-delta);
+			maskRGB = saturate(maskRGB + delta);
+		}
+	}
+
+	// 海的窄（2026-12-06，见 seaNarrowRing）：离岸距离图（按地图坐标，屏幕外、缩放都不影响）上取中心和半径 seaNarrowRing 的一圈 8 点，
+	// 一圈里最远离岸多少 → seaNarrow（1 为海峡、小湾：窄水色带、细浪纹）。离岸太远（附近不可能是窄水）就跳过
+	float2 fieldScale = 1.0 / max(P.misc.zw, float2(1.0));
+	float seaNarrow = 0.0;
+	float seaIsle = 0.0;     // 小岛边（见 isleField），在水面那一段里算
+	float seaNearShow = 0.0; // 调试用：近岸笔触的权重
+	float3 seaTexShow = float3(0.5); // 调试用：浪纹比值（0.5 是 1）
+	float seaDShow = 0.0;    // 离水边多少图块（海里为正；没有水面处为 0）：调试图用，河口按它往海里淡没（2026-12-09）
+	float seaInkGain = inkSeaLine; // 浪纹深浅：按取的纹理级数，原尺寸 inkSeaLine，缩小一半再乘 inkSeaLineBlur
+	if(maskRGB.b > 0.001)
+	{
+		float center = depthTex.sample(depthSmp, world * fieldScale).r * 8.0;
+		if(center < seaNarrowTo + seaNarrowRing + 0.5)
+		{
+			float farthest = center;
+			for(int i = 0; i < 8; ++i)
+			{
+				float a = float(i) * (M_PI_F * 0.25) + 0.39; // 错开横竖方向：岸线多是横竖的，正对着取样会忽高忽低
+				farthest = max(farthest, depthTex.sample(depthSmp, (world + float2(cos(a), sin(a)) * seaNarrowRing) * fieldScale).r * 8.0);
+			}
+			seaNarrow = (1.0 - smoothstep(seaNarrowFrom, seaNarrowTo, farthest - 0.5)) * seaFine;
+		}
+	}
+
+	// 留白勾水纹的河（见 riverInk）：原河道（全分辨率遮罩里的河）不再当水面，按陆地补上本格地形的材质，河另画在地面上
+	float riverInkOn = riverInk * P.misc.y;
+	RiverStripSample riverStrip;
+	riverStrip.color = float4(0.0);
+	riverStrip.near = 0.0;
+	riverStrip.water = 0.0;
+	riverStrip.ripple = 0.0;
+	riverStrip.mouth = 0.0;
+	riverStrip.base = float3(0.0);
+	if(riverInkOn > 0.001)
+		riverStrip = riverStripAt(world, t, P, riverTex, riverSmp, noiseTex, noiseSmp);
+	// 只在有河道坐标的地方挖：孤零零一格的河、引擎没描出中线的河照旧显示原来的图块
+	float riverOld = saturate(maskRGB.g - maskRGB.r) * riverInkOn * riverStrip.near;
+	maskRGB.g -= riverOld;
 	float water = maskRGB.r * P.misc.y;             // 海面和湖面
 	float wet = maskRGB.g * P.misc.y;               // 任何水面
 	float river = saturate(wet - water);            // 河面
@@ -843,6 +1744,27 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 	float land = (1.0 - saturate(maskRGB.g)) * P.misc.y * inWorld;
 	float4 fieldHere = depthTex.sample(depthSmp, world / max(P.misc.zw, float2(1.0)));
 	float4 splatFull = splatTex.sample(splatSmp, uv);
+	// 海岸线圆顺后海退出来的地方：原来是水面图块的水，分布层没有材质，补成沙地（水面图块岸上的沙滩本来就是沙地）
+	if(coastRetreat > 0.001)
+		splatFull.b = max(splatFull.b, saturate(coastRetreat * 4.0));
+	// 原河道处的分布层是挖空的：按四周没挖空处的组成补（离这一点 0.35、0.6 图块的两圈，只取分布层是满的点）。
+	// 原来一律补成本格地形（R 通道）：入海口那格原河道横穿海边的沙滩，补成草地后沙滩被切出两道直边（2026-12-09 实机）；
+	// 现在海边补成沙、内陆照旧是本格地形。R 按本格地形算（四周多是同一种地形），G 泥地、B 沙地本来就不分格
+	if(riverOld > 0.001)
+	{
+		float3 around = float3(0.0);
+		for(int i = 0; i < 16; ++i)
+		{
+			float a = float(i) * (M_PI_F * 0.125) + 0.2;
+			float radius = (i & 1) == 0 ? 0.35 : 0.6;
+			float4 s = splatTex.sample(splatSmp, windowToUV(rel + float2(cos(a), sin(a)) * radius, slots, slotOrigin));
+			around += s.rgb * smoothstep(0.85, 0.98, s.r + s.g + s.b);
+		}
+		float aroundSum = around.r + around.g + around.b;
+		float3 fill = aroundSum > 0.05 ? around / aroundSum : float3(1.0, 0.0, 0.0);
+		splatFull.rgb += fill * saturate(1.0 - splatFull.r - splatFull.g - splatFull.b) * riverOld;
+		splatFull.a = mix(splatFull.a, 1.0, riverOld);
+	}
 	float3 splat = splatFull.rgb;
 
 	// 特殊地面（2026-11-19）：分布层的 1 − A 是它盖住这里的程度（MapMaskBlend::SPECIAL_GROUND，那里 RGB 也已按它压低），
@@ -985,7 +1907,7 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 		const float ambient = 0.55;
 		float flat = ambient + (1.0 - ambient) * max(dot(groundNormal, P.sun.xyz), 0.05);
 		float k = clamp((ambient + (1.0 - ambient) * max(dot(nScreen, P.sun.xyz), 0.0)) / flat, 0.5, 1.6);
-		k = mix(1.0, k, saturate(P.sun.w * 1.2) * sunlit);
+		k = mix(1.0, k, saturate(P.sun.w * 1.2) * sunlit * groundRelief);
 		float3 lit = terrainColor * k;
 		// 背阴处偏冷，雪地更明显
 		lit = mix(lit, lit * mix(P.shade.rgb, P.shade.rgb * float3(0.92, 0.96, 1.04), snowShare), saturate((1.0 - k) * 1.8));
@@ -1041,74 +1963,110 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 			fx = groundTex.sample(groundSmp, duv).rgb;
 		float texLum = dot(fx, float3(0.3, 0.59, 0.11)); // 水面贴图本身的明暗：笔触与白浪
 
-		// 海面的笔触与白浪按地图坐标取（2026-11-21）：图集第 10 行是用水面图块同一张材质做成的无缝海面（地形模组
-		// tools/materials.py 的 water_row），六边形随机铺贴、随时间平移流动，代替图块原画的明暗。原画每个变体从材质不同位置
-		// 切一块，图块边上笔触对不上，海上一格一道竖缝（用户 2026-11-20 截图）。湖、河照旧用原画；靠岸一窄条（遮罩 0.5~0.8）
-		// 渐变回原画（岸线的淡墨勾边画在原画里）；缩得太小、材质淡出时也退回原画。图集没有这一行时保持原样
-		const int seaSet = 10;             // 图集里海面那一行
-		const float seaCellTiles = 5.3125; // 一格海面铺多少图块，与 materials.py 的 WATER_CELL_TILES 一致
+		// 海面的笔触按地图坐标取（2026-11-21）：图集第 10 行是无缝浪纹（地形模组 tools/materials.py 的 water_row），
+		// 六边形随机铺贴，代替图块原画的明暗（原画每个变体从材质不同位置切一块，海上一格一道竖缝）。
+		// 2026-12-06 起是“甲深二”概念图里抠的浪纹（sea-lake-concepts-2026-12-06/tools/sea_game.py、sea_detail.py）：
+		// 存的是亮度对局部平均的比值（1 落在 0.5），浪线暗、留白略亮；水光粼粼的 shimmer 去掉了，墨线不该一闪一闪。
+		// 2026-12-07 起分四张、按岸的种类和离岸远近混（见 inkSeaLine 一段）。
+		// 湖、河照旧用原画；靠岸一窄条（遮罩 0.5~0.8）渐变回原画；图集没有这一行时保持原样
+		const int seaSet = 11; // 图集里海面占的最后一行（第 10、11 两行，见 seaTexel）
 		float seaHere = saturate(maskRGB.b) / max(maskRGB.g, 0.001);
 		float seaWorld = (atlasSets > seaSet ? 1.0 : 0.0) * seaHere * smoothstep(0.5, 0.8, maskRGB.r) * P.terrain.x;
+		// 离岸线多远（图块）：查离岸距离图（每个图块中心离最近陆地几格，按地图坐标取样、线性插值，不看缓存，屏幕边缘、缩放都不影响）。
+		// 图块中心取值，直岸线（图块边）上约 0.5，减掉它；一个图块以外按低频噪声扭一扭，免得深浅分界顺着岸线排成整齐的带子。
+		// 紧贴岸边换用到圆顺后岸线的距离 coastDist：真正的岸线在水面图块里、比图块边往海里让一点，圆角处也只有它准
+		// 再减 seaShoreInset：靠岸的水面图块里画着沙滩，水边在图块边往海里约 0.42 图块（2026-12-07 第三轮按调试图量），
+		// 不减的话离岸 0.6 图块就当成 1 图块，近岸几档色带挤成贴岸一圈发白的窄带，再往外一下就是深海色
+		float tileDistance = depthTex.sample(depthSmp, world * fieldScale).r * 8.0 - 0.5 - seaShoreInset;
+		// 离岸 2 图块以内改量到陆地方块的真实距离（landBoxDistance）：两格宽的海峡里距离图整条约 0.03，原来从 coastDist 换过去，
+		// 离岸距离先升到 0.2 又掉回 0.03，色带亮、暗、亮，水里多出一道岸线，海峡中间也按贴岸上色（2026-12-07 第四轮实机）
+		if(seaHere > 0.001 && tileDistance < 2.5)
+		{
+			float box = landBoxDistance(world, P, terrainTex);
+			tileDistance = mix(box - seaShoreInset, max(tileDistance, 2.0 - seaShoreInset), smoothstep(1.7, 2.0, box));
+		}
+		float seaD = tileDistance + (nA.g - 0.5) * inkSeaWobble * smoothstep(0.6, 1.4, tileDistance);
+		// coastDist 是两圈采样按线性场估的，只在离岸约 0.25 图块以内准（直岸：真 0.1 估 0.07、真 0.2 估 0.24、真 0.3 估约 1.0），
+		// 所以在 0.05～0.2 之间就换过去；原来换到 0.4，再远的那段已经跳高，水边往里约 0.25 图块有一道陡坎
+		if(coastDist < 1e2)
+			seaD = mix(max(coastDist, 0.0), seaD, smoothstep(0.05, 0.2, coastDist));
+		seaIsle = seaHere > 0.001 ? isleField(world, P, terrainTex) : 0.0;
+		float3 seaTex = float3(texLum);
+		seaDShow = seaD;
 		if(seaWorld > 0.003)
 		{
-			// 折射扰动与上面取原画时相同；流向、流速与图块动画相同：每帧（0.18 秒）挪 (3.2, 0.8) 个 3× 像素，即每秒约 (0.185, 0.046) 个图块
-			float2 seaPos = world + ripple * (0.035 + 0.035 * deep);
-			float2 seaUV = (seaPos + float2(0.185, 0.046) * t) / seaCellTiles;
-			const int seaCell = seaSet * 4;
-			float seaLum = dot(hexMaterial(atlasTex, atlasSmp, P, seaCell, seaUV).rgb, float3(0.3, 0.59, 0.11));
-			float seaMean = dot(P.cellMean[seaCell].rgb, float3(0.3, 0.59, 0.11));
-			// 亮部此起彼伏（水光粼粼），同图块动画的 shimmer：12 帧一个周期，相位按一小片一小片的噪声错开。
-			// 原画是正的细节乘 (0.6 + shimmer)，图集里存的是 1 倍
-			float phase = noiseTex.sample(noiseSmp, seaPos * 2.1 + float2(0.53, 0.17)).g;
-			float shimmer = 0.45 + 0.55 * sin(6.2832 * (t / 2.16 + 2.0 * phase));
-			seaLum += max(seaLum - seaMean, 0.0) * (shimmer - 0.4);
-			// 岸边浅水带提亮，同原画 build_water 的 foam：遮罩 0.95→0.55 处向 240 提亮 45%
-			float foam = smoothstep(0.95, 0.55, maskRGB.r) * step(0.5, maskRGB.r);
-			seaLum = mix(seaLum, 0.94, 0.45 * foam);
-			texLum = mix(texLum, seaLum, seaWorld);
+			// 流向、流速与图块动画相同：每帧（0.18 秒）挪 (3.2, 0.8) 个 3× 像素，即每秒约 (0.185, 0.046) 个图块。
+			// 近岸的碎浪、白沫网不流（贴着岸，流起来像礁石在漂）
+			float2 seaPos = world + ripple * (0.035 + 0.035 * deep) * seaWarp;
+			float2 flowing = seaPos + float2(0.185, 0.046) * t;
+			// 输出一像素对应原尺寸几个纹素（log2）：缩放 32、界面 200% 时一图块 64 像素，取缩小一半那级
+			float lod = clamp(log2(seaTexPxPerTile * screenPixel), 0.0, 2.0);
+			seaInkGain = inkSeaLine * mix(1.0, inkSeaLineBlur, saturate(lod));
+			// 几张之间不交叉淡化：两层淡墨线叠在一起就成了一团（2026-12-07 实机）。按不流动的低频噪声把分界扭一扭，分界附近窄窄地换过去
+			float4 jitter = noiseTex.sample(noiseSmp, world * 0.37 + float2(0.61, 0.27)) - 0.5;
+			float isleSide = smoothstep(0.42, 0.58, seaIsle + jitter.r * 0.5);
+			float narrowSide = smoothstep(0.42, 0.58, seaNarrow + jitter.g * 0.5);
+			float dj = seaD + jitter.b * 0.35;
+			float nearIsle = isleSide * (1.0 - smoothstep(seaNearIsleTo - 0.06, seaNearIsleTo + 0.06, dj)) * seaNear;
+			float nearShore = (1.0 - isleSide) * (1.0 - smoothstep(seaNearShoreTo - 0.06, seaNearShoreTo + 0.06, dj)) * seaNear;
+			float fine = (1.0 - isleSide) * max(narrowSide, 1.0 - smoothstep(1.2, 1.32, dj)) * (1.0 - nearShore);
+			float far = saturate(1.0 - nearIsle - nearShore - fine);
+			seaNearShow = nearIsle + nearShore;
+			// 几张浪纹不相关，按权重直接平均反差会掉（各一半时只剩七成），按权重平方和开方还原
+			SeaHex moving = seaHexAt(flowing, 3.1);
+			SeaHex still = seaHexAt(seaPos, 7.7);
+			float3 sum = float3(0.0);
+			float squares = 0.0;
+			if(far > 0.01)
+			{
+				sum += far * (seaInk(atlasTex, atlasSmp, P, 0, seaTexSize, flowing, moving, lod) - 0.5);
+				squares += far * far;
+			}
+			if(fine > 0.01)
+			{
+				sum += fine * inkSeaLineFine * (seaInk(atlasTex, atlasSmp, P, 1, seaTexSize, flowing, moving, lod) - 0.5);
+				squares += fine * fine;
+			}
+			if(nearIsle > 0.01)
+			{
+				sum += nearIsle * seaNearIsleInk * (seaInk(atlasTex, atlasSmp, P, 2, seaTexSize, seaPos, still, lod) - 0.5);
+				squares += nearIsle * nearIsle;
+			}
+			if(nearShore > 0.01)
+			{
+				sum += nearShore * (seaInk(atlasTex, atlasSmp, P, 3, seaTexSize, seaPos, still, lod) - 0.5);
+				squares += nearShore * nearShore;
+			}
+			// （原来这里还有原画 build_water 的岸边浅水提亮：向比值 1.88 拉 45%，岸边一圈发白、碎浪被抹平，2026-12-07 第三轮删掉；
+			//   浅水的颜色在色带里，水边白线见 coastWhite）
+			float3 ratio = 0.5 + sum / sqrt(max(squares, 1e-4));
+			seaTex = mix(seaTex, ratio, seaWorld);
+			seaTexShow = ratio;
+			texLum = mix(texLum, dot(ratio, float3(0.3, 0.59, 0.11)), seaWorld);
 		}
 
-		// 用两种尺度估计离岸远近：near 是 1/8 遮罩（岸线外约 0.15 个图块内从 0.5 升到 1），
-		// far 由开阔度换算（约一个图块内从 0 升到 1）
+		// 离岸远近：near 是 1/8 遮罩（岸线外约 0.15 个图块内从 0.5 升到 1），拍岸白边用。
+		// （原来还有一个由开阔度换算的 far，只给涌浪用，涌浪 2026-12-06 删了）
 		float near = maskMid.sample(maskMidSmp, uv).r;
-		float far = saturate((open - 0.5) * 2.0);
 
 		// 2. 水色。湖、河保留原画色调，只做原来的深浅（近岸略提亮，深处压暗偏青）；
-		//    海面按离岸远近重新上色（2026-11-17 用户要求：更湛蓝、更通透，近海与深海分明）
+		//    海面按岸的种类、离岸远近查彩墨色带重新上色（见 inkSeaRampIsle 等）
 		float seaShare = saturate(maskRGB.b) / max(maskRGB.g, 0.001);
 		float3 calm = float3(0.34, 0.43, 0.50); // 倒影处压平白浪时用的平静水色
 		float3 tinted = fx * mix(float3(1.05, 1.05, 1.02), float3(0.78, 0.86, 0.92), deep);
 		if(seaShare > 0.001)
 		{
-			// 离岸深度：查离岸距离图（每个图块离最近陆地几格，按地图坐标取样，线性插值成平滑的渐变），
-			// 离岸约一格是浅滩，四五格以外是深海。不看缓存，所以屏幕边缘、缩放都不影响
-			float tileDistance = depthTex.sample(depthSmp, world / max(P.misc.zw, float2(1.0))).r * 8.0;
-			// 用低频噪声把深浅分界扭一扭：海底有起伏，浅滩边缘不会顺着岸线排成一条整齐的带子
-			tileDistance += (nA.g - 0.5) * 1.2;
-			float depth = smoothstep(0.8, 4.8, tileDistance);
+			float3 base = mix(seaRamp(inkSeaRampShore, seaD), seaRamp(inkSeaRampNarrow, seaD), seaNarrow);
+			base = mix(base, seaRamp(inkSeaRampIsle, seaD), seaIsle);
 
-			float3 shallowColor = float3(0.42, 0.70, 0.68); // 浅滩：透出沙底的青绿
-			float3 nearColor = float3(0.17, 0.53, 0.77);    // 近海：湛蓝
-			float3 deepColor = float3(0.08, 0.30, 0.56);    // 深海
-			float3 base = mix(shallowColor, nearColor, smoothstep(0.0, 0.45, depth));
-			base = mix(base, deepColor, smoothstep(0.4, 1.0, depth));
-			// 深海大片明暗缓慢起伏，不是一整块平涂的蓝
-			base *= 1.0 + (nB.r - 0.5) * 0.14 * depth;
-			// 浅滩隐约透出沙底；紧贴岸线的一窄条沙色更明显
-			base = mix(base, float3(0.70, 0.68, 0.55), 0.15 * (1.0 - smoothstep(0.0, 0.2, depth)));
-			base = mix(base, float3(0.74, 0.72, 0.56), 0.3 * (1.0 - smoothstep(0.55, 0.85, near)));
-
-			// 原画的笔触用亮度起伏保留下来：浅水清澈，起伏收一些；白浪仍是白的，但比原画淡，水色更纯
-			float3 sea = base * (1.0 + (texLum - 0.49) * mix(0.9, 1.2, depth));
-			float whitecap = smoothstep(0.62, 0.84, texLum);
-			sea = mix(sea, float3(0.92, 0.96, 0.97), whitecap * 0.4);
-
-			// 浅水焦散：两层流向不同的低频噪声取值相近处连成一张流动的亮纹网，像阳光透过水面照在水底。
-			// 网眼约半个图块；用细噪声会碎成颗粒
-			float4 nP = noiseTex.sample(noiseSmp, world * 0.33 + float2(t * 0.045, -t * 0.03));
-			float4 nQ = noiseTex.sample(noiseSmp, world * 0.41 + float2(-t * 0.035, t * 0.05));
-			float caustic = 1.0 - smoothstep(0.012, 0.06, abs(nP.r - nQ.g));
-			sea += caustic * (1.0 - smoothstep(0.1, 0.6, depth)) * 0.14 * float3(0.85, 1.0, 0.95);
+			// 浪纹：图集存的是 0.5 × 比值（比值 1 存成 0.5），乘 2 还原成比值：淡墨线压暗、留白略提亮，深浅与概念图一致
+			float3 sea = base * (1.0 + (seaTex - 0.5) * 2.0 * seaInkGain);
+			// 色带与浪纹都取自套过后处理统一色调的概念图：先反推一次（同河带、建筑保色），经过后处理正好回到概念图的颜色
+			if(P.atmos.z > 0.001)
+			{
+				sea = undoPostGrade(sea, P.atmos.z, P.night.x);
+				base = undoPostGrade(base, P.atmos.z, P.night.x);
+			}
 
 			tinted = mix(tinted, sea, seaShare);
 			calm = mix(calm, base * 0.97, seaShare);
@@ -1150,7 +2108,7 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 
 			// 岸影：北岸下方一窄条水面压暗，像岸的影子，把岸和水分开。河面窄，整条都在岸影里，所以减半
 			float bank = 1.0 - smoothstep(0.0, 0.45, rel.y - shore);
-			fx *= 1.0 - mix(0.16, 0.08, riverShare) * bank;
+			fx *= 1.0 - mix(0.16, 0.08, riverShare) * bank * mix(1.0, seaBankShade, seaShare);
 
 			// 离镜面越远，倒影被水波晃得越厉害：大波纹横向错开，加一道细密的横纹抖动（相位按地图坐标，滚动时不跳）
 			//    湖面平静，晃得轻一半
@@ -1171,7 +2129,7 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 			float fade = pow(1.0 - smoothstep(0.0, 2.6, dist), 1.3);
 			// 镜像位置落到窗口上边之外时，缓存里没有那里的物件：在边上渐隐、出界不画
 			fade *= smoothstep(0.0, 0.5, q.y);
-			float strength = body * fade;
+			float strength = body * fade * mix(1.0, seaReflect, seaShare);
 			// 倒影所在处先把水面的白浪压平一些，否则倒影淹没在碎白浪里看不出来
 			fx = mix(fx, calm, strength * 0.35);
 			float3 reflected = r.rgb / max(r.a, 0.001);
@@ -1180,7 +2138,7 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 			fx = mix(fx, reflected, strength * mix(0.75, 0.85, lakeShare));
 		}
 
-		// 4. 浪花（near、far 见第 2 步）
+		// 4. 浪花（near 见第 2 步）
 		float3 foamColor = float3(0.94, 0.95, 0.93);
 
 		// 4a. 拍岸白边：贴着岸线一道白边，宽度随浪一涨一退，沿岸各处错开。
@@ -1188,21 +2146,14 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 		float lap = 0.68 + 0.12 * sin(t * 1.3 + world.x * 1.7 - world.y * 0.9) + (nB.r - 0.5) * 0.22;
 		float edge = (1.0 - smoothstep(lap - 0.12, lap + 0.05, near)) * smoothstep(0.3, 0.55, water);
 		edge *= smoothstep(0.3, 0.62, nA.b) * mix(1.0, 0.4, lakeShare);
-		fx = mix(fx, foamColor, edge * 0.55);
+		//     彩墨海（2026-12-06）只留一道淡淡的留白：概念图岸边是浅一圈的水，没有白浪花
+		fx = mix(fx, foamColor, edge * mix(0.55, seaLapWhite, seaShare));
+		//     （原来的 4b 涌浪——一阵阵往岸上推、把贴图里的白浪提亮成浪花——只画在海上，彩墨海没有白浪，2026-12-06 删了）
 
-		// 4b. 涌浪：一阵阵往岸上推的涌浪经过时，把水面贴图里原有的白浪提亮成浪花，
-		//     浪花的形状就是画上去的笔触，不是程序画的线。离岸距离也用噪声扭过，涌浪前沿是弯的。
-		//     湖没有涌浪；湖水颜色浅，若按亮度提亮会把整片湖刷白
-		float surgeDistance = far + (nA.g - 0.5) * 0.45;
-		float surge = smoothstep(0.15, 0.95, sin(surgeDistance * 9.0 + t * 2.0));
-		float envelope = (1.0 - smoothstep(0.6, 1.0, far)) * smoothstep(0.03, 0.2, far);
-		float caps = smoothstep(0.42, 0.65, texLum); // 按贴图本身的白浪判断，不受海面重新上色影响
-		fx = mix(fx, foamColor, caps * surge * envelope * 0.8 * (1.0 - lakeShare));
-
-		// 5. 波光：两层流向不同的噪声叠加后只取高值，稀疏地闪动；海、湖只在开阔处，河面整条都有。
-		//    要有直射阳光：云影里、夜里都暗下去
+		// 5. 波光：两层流向不同的噪声叠加后只取高值，稀疏地闪动；湖只在开阔处，河面整条都有。
+		//    彩墨海上不闪（2026-12-06，概念图里没有）。要有直射阳光：云影里、夜里都暗下去
 		float g = nC.b * 0.6 + nB.a * 0.4;
-		float glint = smoothstep(0.66, 0.82, g) * max(deep, riverShare * 0.8) * (1.0 - 0.8 * cloudShade) * (1.0 - 0.75 * P.night.x);
+		float glint = smoothstep(0.66, 0.82, g) * max(deep * (1.0 - seaShare), riverShare * 0.8) * (1.0 - 0.8 * cloudShade) * (1.0 - 0.75 * P.night.x);
 		fx += glint * 0.38 * float3(1.0, 0.98, 0.92);
 		emission += glint * 0.9 * saturate(wet);
 
@@ -1217,6 +2168,202 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 		color = mix(color, fx, saturate(wet));
 	}
 
+	// 岸线淡墨（2026-12-06）：圆顺后的海岸线上一道淡墨线，往海里 coastWhiteOffset 一道留白（概念图“甲深二”的岸线就是这样），
+	// 按噪声断续，像干笔。河口、湖边（附近有海以外的水）不勾，免得在水和水之间画出一道线
+	if(coastDist < 1e2 && (coastInk > 0.0 || coastWhite > 0.0))
+	{
+		float2 midHere = maskMid.sample(maskMidSmp, uv).gb;
+		float keep = (1.0 - smoothstep(0.05, 0.3, midHere.x - midHere.y)) * P.misc.y;
+		float breakup = smoothstep(0.2, 0.6, noiseTex.sample(noiseSmp, world * 1.7 + float2(0.37, 0.11)).g);
+		float inkHalf = 0.5 * max(coastInkWidth, 0.6 * pixel);
+		float inkLine = 1.0 - smoothstep(inkHalf, inkHalf + pixel, abs(coastDist));
+		float whiteHalf = 0.5 * max(coastWhiteWidth, 0.6 * pixel);
+		float whiteLine = 1.0 - smoothstep(whiteHalf, whiteHalf + pixel, abs(coastDist - coastWhiteOffset));
+		color = mix(color, float3(0.80, 0.84, 0.80), whiteLine * coastWhite * (0.5 + 0.5 * breakup) * keep);
+		color = mix(color, float3(0.16, 0.21, 0.23), inkLine * coastInk * (0.55 + 0.45 * breakup) * keep);
+	}
+
+	// 调试：1 时海上出 seaNarrow（红）、近岸笔触权重（绿）、小岛（蓝）；2 时出浪纹比值（灰，0.5 是 1）；
+	// 3 时出离岸距离（每 0.1 图块一档灰，过 1 图块全白）
+	if(seaDebug > 0.5 && seaDebug < 1.5 && maskRGB.b > 0.5)
+		color = float3(seaNarrow, seaNearShow, seaIsle);
+	if(seaDebug > 1.5 && seaDebug < 2.5 && maskRGB.b > 0.5)
+		color = seaTexShow;
+	if(seaDebug > 2.5 && seaDebug < 3.5 && maskRGB.b > 0.5)
+		color = float3(saturate(floor(seaDShow * 10.0) / 10.0));
+	// 4：陆上输出一像素多少图块（灰 0.5 是一图块 64 像素，白是 32），海上直接铺岛边碎浪贴图的原尺寸（不随机错位）
+	if(seaDebug > 3.5 && maskRGB.b <= 0.5)
+		color = float3(saturate(screenPixel * 32.0));
+	if(seaDebug > 3.5 && maskRGB.b > 0.5)
+		color = seaTexel(atlasTex, atlasSmp, P, 2, seaTexSize, 0, world / (seaTexSize / seaTexPxPerTile));
+
+	// H3 色系（见 groundTone 等）只作用在草地、泥地、灵气草甸和水面上（没有材质的岩石、模组地形也算）：
+	// 原版 H3 也只有草地、泥地是深色窄带，雪地、沙地是亮的，沼泽、碎石、地下、岩浆、阴煞地也各有各的明度，保持原样。
+	// 世界之外的绫不动。彩墨海（2026-12-06）也不动：色带取自概念图成品色（同河带），再压暗 0.62、加艳 2.2 倍
+	// 实测海面明度只剩概念图的一半（L* 19 对 37）。湖、河原画仍吃 H3 色系
+	float groundAll = 0.0;
+	for(int k = 0; k < 10; ++k)
+		groundAll += comp[k];
+	float h3Land = groundAll > 0.001 ? (comp[0] + comp[2] + comp[9]) / groundAll : 1.0;
+	float h3Share = saturate(mix(h3Land, 1.0, saturate(maskRGB.g)) - saturate(maskRGB.b)) * inWorld;
+	if(h3Share > 0.001 && (groundTone != 1.0 || groundSaturation != 1.0 || groundHueShift != 0.0))
+	{
+		float3 graded = color * groundTone;
+		if(groundSaturation != 1.0 || groundHueShift != 0.0)
+			graded = gradeGround(graded);
+		color = mix(color, graded, h3Share);
+	}
+
+	// 留白勾水纹的河画在调过色的地面上（自己的颜色不再吃 H3 色系），海、湖上不画。
+	// 河带取自概念图，是套过后处理统一色调的成品色：先反推一次（同建筑保色），经过后处理正好回到概念图的颜色，
+	// 不然收艳、抬黑位再来一遍，整条河褪成灰白（2026-12-06 实测：纯绿 (0,1,0) 出来是 (106,205,79)）
+	// 入海口（2026-12-09）：原来河带一路铺到海边，自己的沙岸、墨线横穿海边沙滩，又被海面遮罩在岸线上齐齐截断。
+	// 现在离海一个图块以内只留河带的水面（水纹层的水面掩码），岸淡掉，露出海边本来的沙滩；
+	// 河水盖过岸线（岸线淡墨、白沫藏在河下）再往海里淡没，不在岸线上截断。湖（湖泊物件的水面）上照旧不画
+	if(riverStrip.color.a > 0.0)
+	{
+		// 1/16 遮罩的海面、湖面各 3×3 取点（间隔半个图块）平均：岸上离水 0.75 图块以外为 0，水边约 0.5，离岸 0.75 图块以上为 1
+		float seaAround = 0.0;
+		float lakeAround = 0.0;
+		for(int i = 0; i < 9; ++i)
+		{
+			float2 o = float2(float(i % 3) - 1.0, float(i / 3) - 1.0) * 0.5;
+			float3 low = maskLow.sample(maskLowSmp, windowToUV(rel + o, slots, slotOrigin)).rgb;
+			seaAround += low.b;
+			lakeAround += saturate(low.r - low.b);
+		}
+		seaAround /= 9.0;
+		lakeAround /= 9.0;
+		// 离海近、或在河口段（见 riverMouthFlare），岸淡掉只留水面
+		float openBank = max(smoothstep(riverMouthBankFrom, riverMouthBankTo, seaAround),
+			smoothstep(riverMouthBankOpen, riverMouthBankGone, riverStrip.mouth));
+		riverStrip.color.a *= mix(1.0, riverStrip.water, openBank);
+		// 离水边多远（海面着色时算的 seaD，海里为正；没有水面的地方为 0）：河水盖过沙滩到水边，再往海里淡没。
+		// 原来按离岸距离图（量到图块边）淡：斜岸上水边还要往外半格多，河没到水边就淡完了，河口和海之间隔一条沙
+		float seaFade = 1.0 - smoothstep(riverMouthFadeFrom, riverMouthFadeTo, seaDShow);
+		// 湖：进湖的河口段按离岸多深淡没（1/8 遮罩湖面 3×3，间隔 1/4 图块）；
+		// 别处（河从湖边擦过、河带的岸伸到湖面上）照旧在湖面上截断
+		float lake = saturate(maskRGB.r - maskRGB.b);
+		float lakeMouth = smoothstep(0.0, 0.3, riverStrip.mouth);
+		float lakeDeep = 0.0;
+		if(lakeMouth > 0.0 && lakeAround > 0.0)
+		{
+			for(int i = 0; i < 9; ++i)
+			{
+				float2 o = float2(float(i % 3) - 1.0, float(i / 3) - 1.0) * 0.25;
+				float3 mid = maskMid.sample(maskMidSmp, windowToUV(rel + o, slots, slotOrigin)).rgb;
+				lakeDeep += saturate(mid.r - mid.b);
+			}
+			lakeDeep /= 9.0;
+		}
+		float lakeFade = mix(1.0 - lake, 1.0 - smoothstep(riverLakeFadeFrom, riverLakeFadeTo, lakeDeep), lakeMouth);
+		riverStrip.color.a *= seaFade * lakeFade;
+		float3 riverBase = riverStrip.base;
+		// 进了湖水，水纹、留白、白沫（河带减去水面底色的那部分）比底色淡得快
+		float lakeDetail = 1.0 - smoothstep(riverLakeFadeFrom, riverLakeDetailTo, lakeDeep) * lakeMouth;
+		riverStrip.color.rgb = riverBase + (riverStrip.color.rgb - riverBase) * lakeDetail;
+		if(P.atmos.z > 0.001)
+		{
+			riverStrip.color.rgb = undoPostGrade(riverStrip.color.rgb, P.atmos.z, P.night.x);
+			riverBase = undoPostGrade(riverBase, P.atmos.z, P.night.x);
+		}
+		// 河口染湖色（riverLakeTint）：四周两圈（0.7、1.4 图块）各 8 点，按全分辨率遮罩的湖面加权取地面色（湖泊物件画在地面层），
+		// 照地面那样调色（groundTone、gradeGround），水面底色换过去、水纹留着。附近没有湖（入海口）不染
+		if(riverLakeTint > 0.0 && riverStrip.mouth > 0.01 && riverStrip.water > 0.01)
+		{
+			float3 lakeSum = float3(0.0);
+			float lakeWeight = 0.0;
+			for(int i = 0; i < 16; ++i)
+			{
+				float a = float(i & 7) * (M_PI_F * 0.25) + (i < 8 ? 0.0 : 0.39);
+				float radius = i < 8 ? 0.7 : 1.4;
+				float2 q = windowToUV(rel + float2(cos(a), sin(a)) * radius, slots, slotOrigin);
+				float3 m = maskTex.sample(maskSmp, q).rgb;
+				float w = saturate(m.r - m.b);
+				lakeSum += groundTex.sample(groundSmp, q).rgb * w;
+				lakeWeight += w;
+			}
+			if(lakeWeight > 0.05)
+			{
+				float3 lakeColor = lakeSum / lakeWeight * groundTone;
+				if(groundSaturation != 1.0 || groundHueShift != 0.0)
+					lakeColor = gradeGround(lakeColor);
+				float tint = riverLakeTint * smoothstep(0.0, 1.0, riverStrip.mouth) * riverStrip.water * smoothstep(0.05, 0.5, lakeWeight);
+				riverStrip.color.rgb += (lakeColor - riverBase) * tint;
+			}
+		}
+
+		// 河面倒影（见 riverReflect）：从这一点往上找河带水面的边（北岸水边），先按 1/8 图块走、再二分细化；
+		// 只在可见窗口里找，碰到窗口上边就停（窗口外的物件缓存里没有）。南北走向的河往上一直是水，找不到岸就不画
+		// 找岸要往上解十几次坐标场，先看这一列上方会照到的范围（镜像点最远在上方 2 × riverReflectReach 图块）
+		// 有没有物件（物件层或摇摆层的树），隔 0.4 图块取一点：一片空地就不找了（实机测：这一步省掉大半的倒影开销）
+		float uprightAbove = 0.0;
+		if(riverReflect > 0.0 && P.riverFlow.z > 0.0 && riverStrip.water > 0.02)
+		{
+			for(int k = 1; k <= 8; ++k)
+			{
+				float2 probeUV = windowToUV(rel - float2(0.0, 0.4 * float(k)), slots, slotOrigin);
+				uprightAbove = max(uprightAbove, max(objectTex.sample(objectSmp, probeUV).a, windTex.sample(windSmp, probeUV).b));
+			}
+		}
+		if(uprightAbove > 0.3)
+		{
+			float marchStep = 0.125;
+			int hit = 0;
+			for(int i = 1; i <= 12; ++i)
+			{
+				if(rel.y - marchStep * float(i) < 0.0)
+					break;
+				if(riverWaterAt(world - float2(0.0, marchStep * float(i)), P, riverTex, riverSmp) < 0.5)
+				{
+					hit = i;
+					break;
+				}
+			}
+			if(hit > 0)
+			{
+				float lo = float(hit - 1);
+				float hi = float(hit);
+				for(int k = 0; k < 4; ++k)
+				{
+					float mid = 0.5 * (lo + hi);
+					if(riverWaterAt(world - float2(0.0, marchStep * mid), P, riverTex, riverSmp) < 0.5)
+						hi = mid;
+					else
+						lo = mid;
+				}
+				// 镜面：北岸水边所在图块的上沿，即岸上物件的底边（同水面倒影的取法），按地图坐标取整
+				float axis = floor(world.y - marchStep * hi + 0.02);
+				float dist = world.y - axis; // 离镜面几个图块
+				// 倒影随水纹晃：顺流走着的水纹（riverStrip.ripple）把倒影横向错开、一道道断开，跟着水往下走；
+				// 再加一道细密的横纹抖动（相位按地图坐标，滚动时不跳）。离镜面越远晃得越厉害
+				float sway = (riverStrip.ripple * 0.8 + sin((axis - dist) * 15.0 + t * 2.3) * 0.01) * (0.4 + dist);
+				float2 q = float2(rel.x + sway, rel.y - 2.0 * dist + riverStrip.ripple * 0.12);
+				// 竖向取两点平均，倒影略软；树木的倒影也随风摆（同水面倒影）
+				float4 mirrored = float4(0.0);
+				for(int k = 0; k < 2; ++k)
+				{
+					float2 qk = q - float2(0.0, 0.04 * float(k));
+					float2 quv = windowToUV(qk, slots, slotOrigin);
+					float4 qm = windTex.sample(windSmp, quv);
+					float4 qTree = qm.b > 0.002 ? swayTex.sample(swaySmp, windowToUV(qk - windShift * windWeight(qm), slots, slotOrigin)) : float4(0.0);
+					mirrored += 0.5 * stackObjects(objectTex.sample(objectSmp, quv), qTree, qm.a);
+				}
+				float body = smoothstep(0.45, 0.9, mirrored.a); // 半透明的阴影不倒映，只要物件本体
+				float fade = pow(1.0 - smoothstep(0.0, riverReflectReach, dist), 1.3) * smoothstep(0.0, 0.5, q.y);
+				float strength = riverReflect * body * fade * riverStrip.water;
+				// 倒影偏暗、带一点水色；水纹照旧压在上面（倒影只盖六成），水面还是在流
+				float3 reflected = mirrored.rgb / max(mirrored.a, 0.001);
+				reflected = mix(reflected * float3(0.80, 0.85, 0.88), riverStrip.color.rgb, 0.2);
+				riverStrip.color.rgb = mix(riverStrip.color.rgb, reflected, strength);
+			}
+		}
+		color = mix(color, riverStrip.color.rgb, riverStrip.color.a * inWorld);
+	}
+
+	// 野怪的警戒圈：画在地面（水面、河）最上面，物件会盖住它
+	color = mix(color, guardZone(color, world, pixel, P, noiseTex, noiseSmp), inWorld);
+
 	// 地面画完，换回没扭过的坐标：物件不受热浪扭曲
 	uv = uvTrue;
 	rel = relTrue;
@@ -1230,6 +2377,7 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 	// 风场摇摆。附近（本点，或上风方向一个满摆幅处）有摇摆物件才算
 	float4 m0 = windTex.sample(windSmp, uv);
 	float4 lead = windTex.sample(windSmp, windowToUV(rel - windShift, slots, slotOrigin));
+	float treeShare = 0.0;  // 这一点看得见的颜色有多少来自摇摆层（树、灌木、花丛）
 	if(m0.b + lead.b > 0.002)
 	{
 		// 倒推这一点显示的是哪个摇摆像素：解 s + windShift × 权重(s) = rel。权重在物件内平滑变化，迭代两步就收敛。
@@ -1253,27 +2401,68 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 		float2 source = solvedB ? sB : (solvedA ? sA : firstA);
 		float4 sourceMask = solvedB ? mB : mA;
 
-		// 叶片抖动：树叶一簇一簇各自以不同相位细颤（约半个原版像素），阵风里抖得更厉害；
-		// 同时随颤动微微闪亮，像叶子翻过来露出浅色的叶背
+		// 叶片抖动：树叶一簇一簇各自以不同相位细颤，阵风里抖得更厉害；同时随颤动微微闪亮，像叶子翻过来露出浅色的叶背。
+		// 相位按树上那一点（source，不是屏幕上这一点）取：树被吹弯时叶簇带着自己的相位走，不会滑过相位场而翻腾。
+		// 相位只用粗噪声（R、G），一簇之内几乎同相，叶簇之间平滑错开（见 leafFlutter 的说明）
 		float leaf = sourceMask.g / max(sourceMask.b, 0.02);
-		float4 nLeaf = noiseTex.sample(noiseSmp, world * 0.3);
-		float flick = t * 12.0 + nLeaf.b * 18.0;
-		float2 flutter = float2(sin(flick), cos(t * 10.0 + nLeaf.a * 18.0)) * (0.014 * leaf * (0.35 + 0.65 * wind.strength) * P.misc.y);
-		float4 tree = swayTex.sample(swaySmp, windowToUV(source + flutter, slots, slotOrigin));
-		tree.rgb *= 1.0 + leaf * wind.strength * 0.07 * (0.5 + 0.5 * sin(flick)) * P.misc.y;
+		float2 leafWorld = (P.world.xy + source) * leafPhaseScale;
+		float phaseX = noiseTex.sample(noiseSmp, leafWorld + float2(0.13, 0.71)).g * 6.283;
+		float phaseY = noiseTex.sample(noiseSmp, leafWorld + float2(0.58, 0.22)).r * 6.283;
+		float flick = t * (9.0 * leafFlutterRate) + phaseX;
+		float2 flutter = float2(sin(flick), cos(t * (7.0 * leafFlutterRate) + phaseY)) * (leafFlutter * leaf * (0.35 + 0.65 * wind.strength) * P.misc.y);
+
+		// 叶簇摆动（2026-12-09 用户：树叶和树干的摆动幅度应该不一样）：树冠里的叶子在整体弯曲之外各自再摆，
+		// 比树干快（3.4、5.3 rad/s 对整体 2.5、4.1），以顺风方向为主、略带横摆；树干、树根处遮罩 G 为 0，只随整体弯。
+		// 相位按树上原位取粗噪声、每图块 leafSwayScale：一个树冠大致同相，相邻的树明显错开（梯度见 leafSway 的说明）
+		float2 crownWorld = (P.world.xy + source) * leafSwayScale;
+		float swayPhase = noiseTex.sample(noiseSmp, crownWorld + float2(0.71, 0.29)).g * 6.283;
+		float crossPhase = noiseTex.sample(noiseSmp, crownWorld + float2(0.19, 0.83)).r * 6.283;
+		float along = sin(t * 3.4 + swayPhase) * 0.65 + sin(t * 5.3 + swayPhase * 1.6) * 0.35;
+		float across = sin(t * 4.6 + crossPhase);
+		const float2 swayDir = float2(0.990, 0.143); // 顺风方向在屏幕上的单位向量（同 windAt 里 bend 的方向）
+		float2 leafShift = (swayDir * along + float2(-swayDir.y, swayDir.x) * (across * 0.35))
+			* (leafSway * leaf * (0.3 + 0.7 * wind.strength) * P.misc.y);
+
+		float2 shown = source + flutter - leafShift;
+		float4 tree = swayTex.sample(swaySmp, windowToUV(shown, slots, slotOrigin));
+		tree.rgb *= 1.0 + leaf * wind.strength * leafShimmer * (0.5 + 0.5 * sin(flick)) * P.misc.y;
 
 		objects = stackObjects(objects, tree, m0.a);
 
-		// 看得见的树像素来自 source，它的法线、高度也取那里（静止物件盖在上面的地方仍取本点）
-		float treeShare = tree.a * (1.0 - m0.a);
+		// 看得见的树像素来自 shown，它的法线、高度也取那里（静止物件盖在上面的地方仍取本点）
+		treeShare = tree.a * (1.0 - m0.a);
 		if(treeShare > 0.002)
-			relief = mix(relief, reliefTex.sample(reliefSmp, windowToUV(source, slots, slotOrigin)), treeShare);
+			relief = mix(relief, reliefTex.sample(reliefSmp, windowToUV(shown, slots, slotOrigin)), treeShare);
 	}
 
 	// 2D 打光：物件按法线重新打光、加边缘光（平地不变）
 	Relief surface = decodeRelief(relief);
 	if(P.sun.w * P.misc.y > 0.001 && surface.known > 0.001)
 		objects.rgb = relight(objects.rgb, objects.a, surface, sunlit, P);
+
+	// 山石：没有风场的起伏物件，只在草地、泥地、灵气草甸上（h3Share）。下面的收色按 mountainDecor、调色按 mountainTint 等处理它
+	float mountainWeight = surface.known * (1.0 - saturate(treeShare)) * (1.0 - vividMark(relief)) * h3Share;
+
+	// 区分度实验：山、树等装饰物（有法线起伏图；修仙建筑、资源、宝物、英雄都没有）降饱和、收窄明暗，退成淡墨背景。
+	// 山石（mountainWeight 那部分）只收 mountainDecor 成
+	float decorWeight = surface.known - mountainWeight * (1.0 - mountainDecor);
+	if((decorSaturation < 0.999 || decorTone < 0.999) && decorWeight > 0.001 && objects.a > 0.001)
+	{
+		float3 c = objects.rgb / objects.a;
+		float l = dot(c, float3(0.299, 0.587, 0.114));
+		float lt = decorToneMid + (l - decorToneMid) * decorTone;
+		float3 toned = max(mix(float3(lt), c * (lt / max(l, 1e-3)), decorSaturation), float3(0.0));
+		objects.rgb = mix(objects.rgb, toned * objects.a, decorWeight);
+	}
+
+	// H3 色系：只压树（见 treeTone），山石另见下面；有风场的修仙建筑、资源带记号，排除
+	float treeWeight = saturate(treeShare) * (1.0 - vividMark(relief));
+	if((treeTone != 1.0 || treeTint > 0.0) && treeWeight > 0.002 && objects.a > 0.001)
+		objects.rgb = mix(objects.rgb, gradeTree(objects.rgb / objects.a) * objects.a, treeWeight);
+
+	// 山石染成浅绛（见 mountainTint）
+	if((mountainTint > 0.0 || mountainTone != 1.0 || mountainGamma != 1.0) && mountainWeight > 0.002 && objects.a > 0.001)
+		objects.rgb = mix(objects.rgb, gradeMountain(objects.rgb / objects.a, surface.height) * objects.a, mountainWeight);
 
 	// 修仙建筑：离地高度取起伏层 B，后面的雾、云海、云影、局部光都按它算；再按左右剪影和墙脚加明暗（见 shadeBuilding）。
 	// 这时 color 还是建筑下面的地面，墙脚映的就是它的颜色
@@ -1290,8 +2479,30 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 			objects.rgb = mix(objects.rgb, shadeBuilding(toned, side, buildingHeight, color, sunlit, P), building * P.misc.y);
 		}
 	}
+	// 资源与宝物：带记号、B 为 0
+	float pickupShare = saturate(mark - building);
+	if(pickupGamma != 1.0 && pickupShare > 0.001)
+	{
+		float3 c = objects.rgb / max(objects.a, 0.001);
+		float l = dot(c, float3(0.299, 0.587, 0.114));
+		float3 lifted = min(c * (pow(max(l, 0.0), pickupGamma) / max(l, 1e-3)), float3(1.0));
+		objects.rgb = mix(objects.rgb, lifted * objects.a, pickupShare);
+	}
 
 	color = objects.rgb + color * (1.0 - objects.a);
+
+	// 贴地阴影（见长投影预处理的 buildingFootShadow）：建筑脚下贴地的一窄条地面压暗，预处理算好放在光照图的 G 里，
+	// 后面的雾、云、灯照常盖上去。只压建筑剪影外面；压在前面的英雄、野怪（起伏层上的清零剪影）跳过，
+	// 英雄影子盖在建筑上的地方仍算建筑里面（underMark）
+	if(P.misc.y > 0.001)
+	{
+		float foot = lightTex.sample(lightSmp, windowToUV(rel, slots, slotOrigin)).g;
+		if(foot > 0.002)
+		{
+			float room = (1.0 - max(mark, underMark(relief))) * buildingProbe(relief).y * inWorld;
+			color *= 1.0 - foot * room * float3(1.0, 0.95, 0.85);
+		}
+	}
 
 	// 长投影：预处理着色器按起伏层逐点朝太阳方向找遮挡，算在 1/4 大小的光照图上（线性取样，影子边缘自然柔和）。
 	// 落在地面、湖面和矮处的物件上，偏冷色。取样位置按地图坐标上的噪声错开约 0.15 个图块，影子边缘随地面起伏弯弯曲曲；
@@ -1305,7 +2516,7 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 	color *= mix(float3(1.0), P.shade.rgb * 0.6, sunShadow);
 
 	// 大块云影：整片压暗、略偏冷（天光），边缘是柔的
-	color *= mix(float3(1.0), float3(0.74, 0.77, 0.86), cloudShade);
+	color *= mix(float3(1.0), float3(0.74, 0.77, 0.86), cloudShade * mix(1.0, buildingCloudShade, building));
 
 	// 雾云场：G 生雾多少，B 山腰绕云多少（与离岸距离图同一张，按地图坐标取样）。
 	// 没有起伏图的物件（英雄、城镇、宝物、资源、船……都是可交互的）上不起雾、不盖云：雾和云只是气氛，不能挡住要点的东西。
@@ -1327,7 +2538,8 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 	{
 		float2 shadowSource = world - P.shadowDir.xy * cloudAltitude - float2(0.0, cloudAltitude) + P.camera.xy * P.camera.z + cloudWind * (t * 0.12);
 		float shading = cloudDensity(cloudShapeCoarse(shadowSource, noiseTex, noiseSmp), cloudCover);
-		color *= 1.0 - 0.25 * shading * P.atmos.y * P.sun.w * (1.0 - smoothstep(cloudAltitude - 0.3, cloudAltitude + 0.3, surface.height));
+		color *= 1.0 - 0.25 * shading * P.atmos.y * P.sun.w * (1.0 - smoothstep(cloudAltitude - 0.3, cloudAltitude + 0.3, surface.height))
+			* mix(1.0, buildingCloudShade, building);
 	}
 
 	// 流动的雾，贴着地面，在物件与粒子之间。沼泽上的雾带着黄绿的瘴气色
@@ -1336,6 +2548,9 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 	if(field.g * P.atmos.x > 0.003)
 	{
 		float fog = fogAt(world, t, field.g, surface.height, noiseTex, noiseSmp) * P.atmos.x * mix(1.0, buildingFog, building);
+		fog *= mix(1.0, riverMist, riverStrip.color.a);
+		fog *= mix(1.0, lakeMist, saturate(maskRGB.r - maskRGB.b));
+		fog *= mix(1.0, seaMist, saturate(maskRGB.b));
 		float3 fogColor = mix(float3(0.86, 0.89, 0.92), float3(0.86, 0.89, 0.92) * P.sunColor.rgb, 0.35);
 		fogColor = mix(fogColor, miasmaColor, miasma * 0.55);
 		color = mix(color, fogColor, saturate(fog));
@@ -1381,6 +2596,10 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 		float shape = cloudShape(cloudPos, noiseTex, noiseSmp);
 		float density = cloudDensity(shape, cloudCover) * (1.0 - smoothstep(cloudAltitude - 0.2, cloudAltitude + 0.4, surface.height))
 			* mix(1.0, buildingCloud, building);
+		// 海上的云按 seaCloud 打折：离岸距离图（R，陆地 0、靠岸水面图块中心 1）从图块边到靠岸水面图块中心淡掉，
+		// 淡出段落在沙滩上，水面上看不出云被岸线切开
+		float overSea = smoothstep(0.5, 1.0, depthTex.sample(depthSmp, world / fieldSize).r * 8.0);
+		density *= mix(1.0, seaCloud, overSea);
 		if(density > 0.001)
 		{
 			float2 toSun = -P.shadowDir.xy / max(length(P.shadowDir.xy), 1e-3);
@@ -1448,6 +2667,15 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 			color = mix(color, undoPostGrade(color, P.atmos.z, P.night.x), keep);
 	}
 
+	// 调试（VCMI_MAP_TUNE="riverDebug=1"）：河带处直接出河带原色（不经雾、云影、后处理前的一切叠加），2 为坐标场（R 离中线、G 顺流）
+	if(riverDebug > 0.5 && riverStrip.near > 0.0)
+	{
+		if(riverDebug < 1.5)
+			color = mix(color, riverStrip.color.rgb, riverStrip.color.a);
+		else
+			color = float3(riverStrip.color.a, riverStrip.near, 0.0);
+	}
+
 	main0_out out;
 	out.color = float4(color, saturate(emission)) * in.color;
 	return out;
@@ -1496,6 +2724,24 @@ static inline float2 windowToUV(float2 position, float2 slots, float2 slotOrigin
 	return uv - floor(uv);
 }
 
+// 建筑贴地阴影（2026-12-05 实验，默认关）：建筑脚下贴地的一窄条地面压暗，在这张 1/4 光照图上算就够，写进 G，主着色器乘上去。
+// 之前试过剪影外一圈墨线和往左下错开的落影，用户看了说“会使整体画面割裂”（四周一圈都变了，像贴纸）；
+// ChatGPT 的意见是阴影只留在台基贴地处，屋顶旁边的草地保持原色。所以只看头顶上方有没有建筑：
+// 正上方是建筑的地面才压，屋顶两侧、上方的地面不动；资源宝物不压。实验参数 VCMI_MAP_TUNE 同样能改这里的常量
+constant float buildingFootShadow = 0.0;     // 浓度（0 不画）
+constant float buildingFootReach = 0.25;     // 往下伸多远（图块）：离剪影下沿越远越淡
+
+// 与主着色器 vividMark、buildingMark 相同：x 修仙记号的程度（建筑和资源宝物），y 其中建筑的程度
+static inline float2 cultivationMark(float4 r)
+{
+	if(r.a < 0.02)
+		return float2(0.0);
+	float3 enc = r.rgb / r.a;
+	float mark = smoothstep(0.015, 0.028, enc.r) * (1.0 - smoothstep(0.06, 0.09, enc.r))
+		* (1.0 - smoothstep(0.015, 0.03, enc.g)) * saturate(r.a * 1.5);
+	return float2(mark, mark * smoothstep(0.008, 0.018, enc.b));
+}
+
 fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(0)]],
 	texture2d<float> mainTex [[texture(0)]], sampler mainSmp [[sampler(0)]],
 	texture2d<float> reliefTex [[texture(1)]], sampler reliefSmp [[sampler(1)]])
@@ -1540,8 +2786,20 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 		shadow = max(shadow, occlusion * (1.0 - 0.5 * smoothstep(0.3, 1.0, s / max(caster, 0.3))));
 	}
 
+	// 建筑贴地阴影（G）：正上方三处、左右斜上方各一处看是不是建筑，离剪影下沿越近、头顶越多处是建筑就越深
+	float foot = 0.0;
+	if(buildingFootShadow > 0.0)
+	{
+		const float3 taps[5] = {float3(0.0, 0.3, 0.3), float3(0.0, 0.65, 0.25), float3(0.0, 1.0, 0.15),
+			float3(-0.5, 0.55, 0.15), float3(0.5, 0.55, 0.15)}; // x、往上多远（乘 buildingFootReach）、权重
+		for(int k = 0; k < 5; ++k)
+			foot += taps[k].z * cultivationMark(reliefTex.sample(reliefSmp,
+				windowToUV(rel + float2(taps[k].x, -taps[k].y) * buildingFootReach, slots, slotOrigin))).y;
+		foot = buildingFootShadow * saturate(foot);
+	}
+
 	main0_out out;
-	out.color = float4(shadow, 0.0, 0.0, 1.0);
+	out.color = float4(shadow, min(foot, 0.6), 0.0, 1.0);
 	return out;
 }
 )SHADOWMSL";
@@ -2046,6 +3304,11 @@ struct MapUniforms
 	uint32_t lightCells[MapLayerCompositor::lightGridSize * MapLayerCompositor::lightGridSize];
 	float printBox[4];
 	float prints[MapLayerCompositor::maxFootprints][4];
+	float river[4];
+	float riverTex[4];
+	float riverStrip[4];
+	float riverFlow[4];
+	float guard[4];
 };
 
 /// 与长投影预处理着色器的 Params 一一对应
@@ -2098,21 +3361,95 @@ constexpr Uint32 postSamplerCount = 4;
 
 /// 后处理的强度（2026-11-18 初版，实机调）：辉光、统一色调、宣纸纹理、暗角与边缘墨晕
 constexpr float bloomStrength = 1.0f;
-constexpr float gradeStrength = 0.85f;
+/// 统一色调（收艳、冷暖、纸墨范围）：2026-12-09 用户要关掉（原 0.85）。同日查“贴图发黄”时实测它不是发黄的来源（主因是时段跟回合走，
+/// 见设置 video.mapSunClock），关掉后亮处偏黄不变、草地更饱和（h3_art_design/terrain-inkcolor-2026-12-08/tools/sun_ab.py）。
+/// 为 0 时 undoPostGrade 原样返回，资源宝物、河带、海面的反变换自然失效，不必另改
+constexpr float gradeStrength = 0.0f;
 /// 修仙建筑（起伏层记号，见着色器 vividMark、buildingMark）不受统一色调影响的程度：1 为完全保住原色（2026-11-18 用户要求建筑不被调色罩灰）。
 /// 2026-11-19 用户又嫌建筑像贴上去的：整张图都收艳、压墨青，只有建筑不变，就和周围不在一个色调里。第一版降到一半，
-/// 第二版建筑另做明度匹配（着色器 matchBuildingTone），统一色调也照常吃，降到 0。资源与宝物照旧全保
-constexpr float vividStrength = 0.0f;
+/// 第二版建筑另做明度匹配（着色器 matchBuildingTone），统一色调也照常吃，降到 0。资源与宝物照旧全保。
+/// 2026-12-05 用户嫌建筑和地形色调太近：收艳、黑位抬墨把建筑的深色和颜色一起抹平了，回到 1（A/B 对比见 h3_art_design/map-readability-2026-12-05）
+constexpr float vividStrength = 1.0f;
 constexpr float paperStrength = 1.0f;
 constexpr float frameStrength = 1.0f;
+
+/// 大地图画面实验参数（2026-12-05，地面、装饰、建筑的区分度 A/B 对比）：环境变量 VCMI_MAP_TUNE="名=值,名=值"。
+/// 名字可以是主着色器、长投影预处理着色器里任一 constant float 常量（buildingFog、groundDetail、buildingFootShadow 等），也可以是上面的
+/// bloomStrength、gradeStrength、vividStrength、paperStrength、frameStrength，外加 time：着色器时间定格在这一秒，
+/// 几张对比图里的云、雾、水纹停在同一刻；timeScale：着色器时钟放慢（录慢放再按原速拼视频）。不设这个变量时一切照旧
+const std::map<std::string, float> & mapTuneOverrides()
+{
+	static const std::map<std::string, float> overrides = []()
+	{
+		std::map<std::string, float> result;
+		const char * text = std::getenv("VCMI_MAP_TUNE");
+		if(!text)
+			return result;
+		std::stringstream stream(text);
+		std::string item;
+		while(std::getline(stream, item, ','))
+		{
+			const auto equals = item.find('=');
+			if(equals == std::string::npos)
+				continue;
+			const std::string name = boost::algorithm::trim_copy(item.substr(0, equals));
+			try
+			{
+				result[name] = std::stof(item.substr(equals + 1));
+			}
+			catch(const std::exception &)
+			{
+				logGlobal->warn("VCMI_MAP_TUNE: cannot read value of '%s'", name);
+			}
+		}
+		for(const auto & [name, value] : result)
+			logGlobal->info("VCMI_MAP_TUNE: %s = %f", name, value);
+		return result;
+	}();
+	return overrides;
+}
+
+float tunedValue(const std::string & name, float fallback)
+{
+	const auto & overrides = mapTuneOverrides();
+	const auto found = overrides.find(name);
+	return found == overrides.end() ? fallback : found->second;
+}
+
+/// 按实验参数改写着色器源码里 “constant float 名 = 值;” 的值；源码里没有的名字跳过
+std::string tunedShaderSource(const char * source)
+{
+	std::string text(source);
+	for(const auto & [name, value] : mapTuneOverrides())
+	{
+		const std::string key = "constant float " + name + " = ";
+		const auto begin = text.find(key);
+		if(begin == std::string::npos)
+			continue;
+		const auto valueBegin = begin + key.size();
+		const auto valueEnd = text.find(';', valueBegin);
+		text.replace(valueBegin, valueEnd - valueBegin, std::to_string(value));
+	}
+	return text;
+}
 
 /// 悬停描边在画布上的半径（原版像素）：细边、光晕。地图缓存给画布四周留的边要比光晕宽
 constexpr float highlightLineRadius = 1.5f;
 constexpr float highlightGlowRadius = 4.0f;
 
-/// 着色器声明的取样器数：SDL 的主纹理加本类绑定的十四张（含离岸距离图、摇摆层、风场遮罩、起伏层、光照图、
-/// 地形分布层、材质图集、地形场）。Metal 每个阶段最多 16 个取样器，离岸距离图因此兼存雾云场，没有另占一个
-constexpr Uint32 shaderSamplerCount = 15;
+/// 着色器声明的取样器数：SDL 的主纹理加本类绑定的十五张（含离岸距离图、摇摆层、风场遮罩、起伏层、光照图、
+/// 地形分布层、材质图集、地形场、河道纹理）。Metal 每个阶段最多 16 个取样器，已经用满：离岸距离图兼存雾云场，
+/// 河道纹理兼存河道坐标场和河带贴图（2026-12-06）
+constexpr Uint32 shaderSamplerCount = 16;
+
+/// 河带贴图上下边离河中线多少图块，与 river-concepts 的 tools/strip.py 的 HALF_SPAN 一致：
+/// 每图块多少像素 = 河带高 / (2 × riverStripHalfSpan)，一周期多少图块 = 河带宽 / 每图块像素数
+constexpr float riverStripHalfSpan = 0.8f;
+/// 河带左右各多存几列环绕的内容：线性取样到首尾两列时取到对面的像素，接缝处不出硬边
+constexpr int riverStripWrap = 2;
+/// 河水流动（2026-12-09）：水纹每秒顺流走多少图块（VCMI_MAP_TUNE 的 riverFlowSpeed 可临时改）。
+/// 平缓的河：缩放 32 时每秒约 8 点，比阵风（每秒 1.3 图块）慢得多
+constexpr float riverFlowSpeed = 0.25f;
 
 /// 一格材质在地图上铺多大（图块）：图集一格 768 像素、内容 752 像素，铺 4.8 个图块（约 157 像素一块，比缓存的 96 像素细，
 /// 草丛、石子与树、英雄的比例才对）
@@ -2283,6 +3620,8 @@ bool MapLayerCompositor::ensureShaderResources(SDL_Renderer * renderer)
 		terrainField.dirty = true;
 		materialAtlas = nullptr;
 		materialsDirty = true;
+		riverTexture = nullptr;
+		riverDirty = true;
 		maskLevels = {};
 		maskLevelsSourceSize = Point();
 		shadowShader = nullptr;
@@ -2331,8 +3670,9 @@ bool MapLayerCompositor::ensureShaderResources(SDL_Renderer * renderer)
 
 	SDL_GPUShaderCreateInfo shaderInfo;
 	SDL_zero(shaderInfo);
-	shaderInfo.code = reinterpret_cast<const Uint8 *>(waterShaderSource);
-	shaderInfo.code_size = std::strlen(waterShaderSource);
+	const std::string mainShaderSource = tunedShaderSource(waterShaderSource);
+	shaderInfo.code = reinterpret_cast<const Uint8 *>(mainShaderSource.c_str());
+	shaderInfo.code_size = mainShaderSource.size();
 	shaderInfo.entrypoint = "main0";
 	shaderInfo.format = SDL_GPU_SHADERFORMAT_MSL;
 	shaderInfo.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
@@ -2340,8 +3680,9 @@ bool MapLayerCompositor::ensureShaderResources(SDL_Renderer * renderer)
 	shaderInfo.num_uniform_buffers = 1;
 	shader = SDL_CreateGPUShader(device, &shaderInfo);
 
-	shaderInfo.code = reinterpret_cast<const Uint8 *>(shadowShaderSource);
-	shaderInfo.code_size = std::strlen(shadowShaderSource);
+	const std::string tunedShadowSource = tunedShaderSource(shadowShaderSource);
+	shaderInfo.code = reinterpret_cast<const Uint8 *>(tunedShadowSource.c_str());
+	shaderInfo.code_size = tunedShadowSource.size();
 	shaderInfo.num_samplers = shadowSamplerCount;
 	shadowShader = SDL_CreateGPUShader(device, &shaderInfo);
 
@@ -2729,6 +4070,7 @@ bool MapLayerCompositor::shaderReady(SDL_Renderer * renderer, const Inputs & inp
 		&& ensureFieldTexture(renderer, depthField, {128, 0, 0, 255}, "sea depth")
 		&& ensureFieldTexture(renderer, terrainField, {255, 0, 0, 0}, "terrain")
 		&& ensureMaterialAtlas(renderer)
+		&& ensureRiverTexture(renderer)
 		&& inputs.splat
 		&& ensureRenderState(renderer, inputs);
 }
@@ -2954,10 +4296,10 @@ void MapLayerCompositor::drawPost(SDL_Renderer * renderer, const Inputs & inputs
 	uniforms.world[1] = static_cast<float>(inputs.worldOrigin.y);
 	uniforms.world[2] = farHeight;
 	uniforms.world[3] = sun.night;
-	uniforms.tune[0] = bloomStrength;
-	uniforms.tune[1] = gradeStrength;
-	uniforms.tune[2] = paperStrength;
-	uniforms.tune[3] = frameStrength;
+	uniforms.tune[0] = tunedValue("bloomStrength", bloomStrength);
+	uniforms.tune[1] = tunedValue("gradeStrength", gradeStrength);
+	uniforms.tune[2] = tunedValue("paperStrength", paperStrength);
+	uniforms.tune[3] = tunedValue("frameStrength", frameStrength);
 
 	SDL_SetTextureBlendMode(frameTexture, SDL_BLENDMODE_NONE);
 	SDL_SetGPURenderStateFragmentUniforms(postState, 0, &uniforms, sizeof(uniforms));
@@ -3042,6 +4384,142 @@ void MapLayerCompositor::setTerrainField(const std::vector<uint8_t> & rgba, cons
 	particles.setTerrainField(rgba, size);
 }
 
+void MapLayerCompositor::setRiverField(const std::vector<uint8_t> & rgba, const std::vector<uint8_t> & second, const Point & size, int texelsPerTile, float acrossTiles)
+{
+	riverField.rgba = rgba;
+	riverSecond = second;
+	riverField.size = size;
+	riverTexelsPerTile = texelsPerTile;
+	riverAcrossTiles = acrossTiles;
+	riverDirty = true;
+}
+
+void MapLayerCompositor::setRiverStrip(const std::vector<uint8_t> & png, const std::vector<uint8_t> & flowPng)
+{
+	riverStripPng = png;
+	riverFlowPng = flowPng;
+	riverDirty = true;
+}
+
+bool MapLayerCompositor::ensureRiverTexture(SDL_Renderer * renderer)
+{
+	if(riverTexture && !riverDirty)
+		return true;
+	riverDirty = false;
+
+	const bool hasField = riverTexelsPerTile > 0 && riverField.size.x > 0 && riverField.size.y > 0
+		&& riverField.rgba.size() == static_cast<size_t>(riverField.size.x) * riverField.size.y * 4;
+
+	// 河带很小（几百 × 几十像素），当场解码
+	SDL_Surface * strip = nullptr;
+	if(hasField && !riverStripPng.empty())
+	{
+		SDL_Surface * raw = IMG_Load_IO(SDL_IOFromConstMem(riverStripPng.data(), riverStripPng.size()), true);
+		if(raw)
+		{
+			strip = SDL_ConvertSurface(raw, SDL_PIXELFORMAT_RGBA32);
+			SDL_DestroySurface(raw);
+		}
+		if(!strip)
+			logGlobal->error("Failed to decode the adventure map river strip: %s - rivers keep their tile art", SDL_GetError());
+	}
+	// 水纹层（河水流动）：必须与河带同尺寸，否则河照旧静止
+	SDL_Surface * flow = nullptr;
+	if(strip && !riverFlowPng.empty())
+	{
+		SDL_Surface * raw = IMG_Load_IO(SDL_IOFromConstMem(riverFlowPng.data(), riverFlowPng.size()), true);
+		if(raw)
+		{
+			flow = SDL_ConvertSurface(raw, SDL_PIXELFORMAT_RGBA32);
+			SDL_DestroySurface(raw);
+		}
+		if(!flow)
+			logGlobal->error("Failed to decode the adventure map river flow layer: %s - rivers stay still", SDL_GetError());
+		else if(flow->w != strip->w || flow->h != strip->h)
+		{
+			logGlobal->error("River flow layer is %dx%d but the river strip is %dx%d - rivers stay still", flow->w, flow->h, strip->w, strip->h);
+			SDL_DestroySurface(flow);
+			flow = nullptr;
+		}
+	}
+
+	// 纹理布局：坐标场在左上角；第二层（最近的另一条河，有两河挨着时才有）在它右边隔两列；河带在坐标场下面隔两行
+	// （线性取样取不到坐标场），左右各多 riverStripWrap 列环绕的内容；水纹层在河带下面再隔两行，左边、环绕列同河带
+	Point size(1, 1);
+	riverStripSize = Point();
+	riverFlowTop = 0;
+	riverSecondLeft = 0;
+	const bool hasSecond = hasField && riverSecond.size() == riverField.rgba.size();
+	if(strip)
+	{
+		riverStripOrigin = Point(riverStripWrap, riverField.size.y + 2);
+		riverStripSize = Point(strip->w, strip->h);
+		if(hasSecond)
+			riverSecondLeft = riverField.size.x + 2;
+		const int fieldsWidth = hasSecond ? riverSecondLeft + riverField.size.x : riverField.size.x;
+		size = Point(std::max(fieldsWidth, strip->w + 2 * riverStripWrap), riverStripOrigin.y + strip->h);
+		if(flow)
+		{
+			riverFlowTop = riverStripOrigin.y + strip->h + 2;
+			size.y = riverFlowTop + flow->h;
+		}
+	}
+
+	if(riverTexture)
+		SDL_DestroyTexture(riverTexture);
+	riverTexture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, size.x, size.y);
+	// 新纹理可能分到旧纹理的地址，绑着旧纹理的渲染状态必须重建
+	inputsForgotten = true;
+	if(!riverTexture)
+	{
+		logGlobal->error("Failed to create the %dx%d river texture: %s", size.x, size.y, SDL_GetError());
+		if(strip)
+			SDL_DestroySurface(strip);
+		if(flow)
+			SDL_DestroySurface(flow);
+		shaderUnavailable = true;
+		return false;
+	}
+	SDL_SetTextureScaleMode(riverTexture, SDL_SCALEMODE_LINEAR);
+	riverTextureSize = size;
+
+	std::vector<uint8_t> pixels(static_cast<size_t>(size.x) * size.y * 4, 0);
+	if(strip)
+	{
+		for(int y = 0; y < riverField.size.y; ++y)
+		{
+			std::copy_n(riverField.rgba.data() + static_cast<size_t>(y) * riverField.size.x * 4, riverField.size.x * 4,
+				pixels.data() + static_cast<size_t>(y) * size.x * 4);
+			if(riverSecondLeft > 0)
+				std::copy_n(riverSecond.data() + static_cast<size_t>(y) * riverField.size.x * 4, riverField.size.x * 4,
+					pixels.data() + (static_cast<size_t>(y) * size.x + riverSecondLeft) * 4);
+		}
+		// 河带、水纹层都按行拷，左右各多拷 riverStripWrap 列环绕的内容
+		auto copyWrapped = [&](SDL_Surface * surface, int top)
+		{
+			for(int y = 0; y < surface->h; ++y)
+			{
+				const uint8_t * source = static_cast<const uint8_t *>(surface->pixels) + static_cast<size_t>(y) * surface->pitch;
+				uint8_t * row = pixels.data() + (static_cast<size_t>(top + y) * size.x) * 4;
+				for(int x = -riverStripWrap; x < surface->w + riverStripWrap; ++x)
+				{
+					const int from = (x % surface->w + surface->w) % surface->w;
+					std::copy_n(source + from * 4, 4, row + (riverStripWrap + x) * 4);
+				}
+			}
+		};
+		copyWrapped(strip, riverStripOrigin.y);
+		SDL_DestroySurface(strip);
+		if(flow)
+		{
+			copyWrapped(flow, riverFlowTop);
+			SDL_DestroySurface(flow);
+		}
+	}
+	SDL_UpdateTexture(riverTexture, nullptr, pixels.data(), size.x * 4);
+	return true;
+}
+
 void MapLayerCompositor::setDayProgress(int day, std::optional<float> progress)
 {
 	// 新的一天从早上重新算；同一天里只往前走（英雄途中补了行动力，天也不会倒回早上）
@@ -3122,12 +4600,12 @@ bool MapLayerCompositor::ensureMaterialAtlas(SDL_Renderer * renderer)
 
 	SDL_Surface * decoded = takeDecodedMaterials();
 
-	// 图集必须是 4 列 × 8~11 行的正方形格子（第 9、10 行是特殊地面的材质，第 11 行是海面，都可以没有）
+	// 图集必须是 4 列 × 8~12 行的正方形格子（第 9、10 行是特殊地面的材质，第 11、12 行是海面，都可以没有）
 	const int atlasRows = decoded && decoded->w >= materialsPerSet ? decoded->h / (decoded->w / materialsPerSet) : 0;
 	if(decoded && (decoded->w % materialsPerSet != 0 || decoded->w / materialsPerSet * atlasRows != decoded->h
 		|| atlasRows < baseMaterialSets || atlasRows > materialSets))
 	{
-		logGlobal->error("Adventure map terrain materials are %dx%d, expected 4 columns by 8 to 11 rows of square cells - not used", decoded->w, decoded->h);
+		logGlobal->error("Adventure map terrain materials are %dx%d, expected 4 columns by 8 to 12 rows of square cells - not used", decoded->w, decoded->h);
 		SDL_DestroySurface(decoded);
 		decoded = nullptr;
 	}
@@ -3216,7 +4694,12 @@ void MapLayerCompositor::setVegetationField(const std::vector<uint8_t> & rgba, c
 
 float MapLayerCompositor::shaderTime()
 {
-	return static_cast<float>(SDL_GetTicks() % 10000000) / 1000.0f;
+	static const float frozenTime = tunedValue("time", -1.0f);
+	// timeScale：着色器时钟放慢（0.1 即十倍慢放），逐帧截图慢的时候也能录出连贯的风场、水纹动画
+	static const float timeScale = tunedValue("timeScale", 1.0f);
+	if(frozenTime >= 0.0f)
+		return frozenTime;
+	return static_cast<float>(SDL_GetTicks() % 10000000) / 1000.0f * timeScale;
 }
 
 void MapLayerCompositor::startBirdFlock(float x, float y, float directionX, float directionY)
@@ -3271,7 +4754,7 @@ void MapLayerCompositor::forgetInputs()
 
 bool MapLayerCompositor::ensureRenderState(SDL_Renderer * renderer, const Inputs & inputs)
 {
-	const std::array<SDL_Texture *, 13> wanted = {inputs.ground, inputs.objects, inputs.sway, inputs.waterMask, inputs.windMask, maskLevels[2], maskLevels[3], depthField.texture, inputs.relief, lightMap, inputs.splat, materialAtlas, terrainField.texture};
+	const std::array<SDL_Texture *, 14> wanted = {inputs.ground, inputs.objects, inputs.sway, inputs.waterMask, inputs.windMask, maskLevels[2], maskLevels[3], depthField.texture, inputs.relief, lightMap, inputs.splat, materialAtlas, terrainField.texture, riverTexture};
 
 	// 缓存画布重建后，新纹理可能恰好分到旧纹理的地址，单比指针不可靠，所以还要看 forgetInputs() 的标记
 	const bool forgotten = inputsForgotten.exchange(false);
@@ -3288,7 +4771,7 @@ bool MapLayerCompositor::ensureRenderState(SDL_Renderer * renderer, const Inputs
 
 	// 顺序与着色器的 texture(1)~texture(11) 一一对应；离岸距离图按地图坐标取样、不环绕，用夹边采样器。
 	// 覆盖层不在这里：粒子要夹在物件和迷雾之间，覆盖层在粒子之后另画（见 composeWithShader）
-	const std::array<SDL_Texture *, 14> textures = {inputs.ground, inputs.objects, inputs.waterMask, noise, maskLevels[2], maskLevels[3], depthField.texture, inputs.sway, inputs.windMask, inputs.relief, lightMap, inputs.splat, materialAtlas, terrainField.texture};
+	const std::array<SDL_Texture *, 15> textures = {inputs.ground, inputs.objects, inputs.waterMask, noise, maskLevels[2], maskLevels[3], depthField.texture, inputs.sway, inputs.windMask, inputs.relief, lightMap, inputs.splat, materialAtlas, terrainField.texture, riverTexture};
 	// 绑定数与纹理数一致（2026-11-17 曾只改了纹理表、绑定数还是 11：后三张没绑上，循环还写出了数组）
 	std::array<SDL_GPUTextureSamplerBinding, std::tuple_size_v<decltype(textures)>> bindings = {};
 	static_assert(std::tuple_size_v<decltype(textures)> + 1 == shaderSamplerCount, "纹理数要与着色器声明的取样器数（含 SDL 的主纹理）一致");
@@ -3296,8 +4779,8 @@ bool MapLayerCompositor::ensureRenderState(SDL_Renderer * renderer, const Inputs
 	for(size_t i = 0; i < textures.size(); ++i)
 	{
 		bindings[i].texture = textures[i] ? gpuTextureOf(textures[i]) : nullptr;
-		// 离岸距离图、地形场按地图坐标取样、不环绕；材质图集在格子里自己环绕（四周有环绕的边），也用夹边
-		const bool clamped = textures[i] == depthField.texture || textures[i] == terrainField.texture || textures[i] == materialAtlas;
+		// 离岸距离图、地形场按地图坐标取样、不环绕；材质图集在格子里自己环绕（四周有环绕的边），河道纹理里的河带也自带环绕列，都用夹边
+		const bool clamped = textures[i] == depthField.texture || textures[i] == terrainField.texture || textures[i] == materialAtlas || textures[i] == riverTexture;
 		bindings[i].sampler = clamped ? clampSampler : sampler;
 		if(!bindings[i].texture)
 		{
@@ -3490,8 +4973,8 @@ void MapLayerCompositor::composeWithShader(SDL_Renderer * renderer, const Inputs
 	uniforms.atmos[0] = 0.36f; // 雾（贴地的雾气，地下也有）
 	uniforms.atmos[1] = underground ? 0.0f : 0.85f; // 云（云层、山腰云海与云影都是天上的，地下没有）
 	// 画进离屏图、之后经后处理统一调色时（renderFrame 传 emissionKeepingBlend），建筑先做反调色；直接画到窗口上时不调色，也就不反
-	uniforms.atmos[2] = overlayBlend == emissionKeepingBlend ? gradeStrength : 0.0f;
-	uniforms.atmos[3] = vividStrength;
+	uniforms.atmos[2] = overlayBlend == emissionKeepingBlend ? tunedValue("gradeStrength", gradeStrength) : 0.0f;
+	uniforms.atmos[3] = tunedValue("vividStrength", vividStrength);
 
 	// 地表材质：按屏幕上一个图块多大淡入（缩得太小时退回图块原画）
 	float materialStrength = 0.0f;
@@ -3505,6 +4988,31 @@ void MapLayerCompositor::composeWithShader(SDL_Renderer * renderer, const Inputs
 	uniforms.terrain[1] = materialCellTiles;
 	uniforms.terrain[2] = static_cast<float>(std::max(1, terrainField.size.x));
 	uniforms.terrain[3] = static_cast<float>(std::max(1, terrainField.size.y));
+
+	// 留白勾水纹的河：坐标场、河带都有时才画（见 ensureRiverTexture）
+	const bool riverReady = riverStripSize.x > 0 && riverStripSize.y > 0;
+	const float riverStripPixelsPerTile = riverReady ? static_cast<float>(riverStripSize.y) / (2.0f * riverStripHalfSpan) : 1.0f;
+	uniforms.river[0] = riverReady ? static_cast<float>(riverTexelsPerTile) : 0.0f;
+	uniforms.river[1] = riverReady ? static_cast<float>(riverStripSize.x) / riverStripPixelsPerTile : 1.0f;
+	uniforms.river[2] = riverStripHalfSpan;
+	uniforms.river[3] = riverAcrossTiles;
+	uniforms.riverTex[0] = static_cast<float>(std::max(1, riverTextureSize.x));
+	uniforms.riverTex[1] = static_cast<float>(std::max(1, riverTextureSize.y));
+	uniforms.riverTex[2] = static_cast<float>(riverReady ? riverField.size.x : 1);
+	uniforms.riverTex[3] = static_cast<float>(riverReady ? riverField.size.y : 1);
+	uniforms.riverStrip[0] = static_cast<float>(riverStripOrigin.x);
+	uniforms.riverStrip[1] = static_cast<float>(riverStripOrigin.y);
+	uniforms.riverStrip[2] = static_cast<float>(std::max(1, riverStripSize.x));
+	uniforms.riverStrip[3] = static_cast<float>(std::max(1, riverStripSize.y));
+	// 河水流动：顺流走过的距离按一周期取模（着色器时间十几分钟后就上千秒，在 CPU 上按双精度算再交给着色器）
+	const bool riverFlowReady = riverReady && riverFlowTop > 0;
+	const double riverPeriod = std::max(1e-3, static_cast<double>(uniforms.river[1]));
+	const float riverSpeed = tunedValue("riverFlowSpeed", riverFlowSpeed);
+	uniforms.riverFlow[0] = riverFlowReady ? static_cast<float>(std::fmod(static_cast<double>(now) * riverSpeed, riverPeriod)) : 0.0f;
+	uniforms.riverFlow[1] = static_cast<float>(riverFlowTop);
+	// 流动细节（细碎水纹、白沫、两岸慢）按流速自己算位移；速度调成 0 时仍要读水纹层的水面掩码，所以至少给一个很小的正数
+	uniforms.riverFlow[2] = riverFlowReady ? std::max(riverSpeed, 1e-4f) : 0.0f;
+	uniforms.riverFlow[3] = riverReady ? static_cast<float>(riverSecondLeft) : 0.0f;
 	uniforms.atlas[0] = static_cast<float>(std::max(1, materialAtlasSize.x));
 	uniforms.atlas[1] = static_cast<float>(std::max(1, materialAtlasSize.y));
 	uniforms.atlas[2] = static_cast<float>(std::max(1, materialCell));
@@ -3609,6 +5117,12 @@ void MapLayerCompositor::composeWithShader(SDL_Renderer * renderer, const Inputs
 	uniforms.printBox[1] = printCount ? printTop - printReach : 1.0f;
 	uniforms.printBox[2] = printCount ? printRight + printReach : 0.0f;
 	uniforms.printBox[3] = printCount ? printBottom + printReach : 0.0f;
+
+	// 野怪的警戒圈
+	uniforms.guard[0] = static_cast<float>(effects.guardZone.x);
+	uniforms.guard[1] = static_cast<float>(effects.guardZone.y);
+	uniforms.guard[2] = static_cast<float>(effects.guardZone.cells);
+	uniforms.guard[3] = std::clamp(effects.guardZone.strength, 0.0f, 1.0f);
 
 	SDL_SetGPURenderStateFragmentUniforms(state, 0, &uniforms, sizeof(uniforms));
 	SDL_SetGPURenderState(renderer, state);
@@ -3760,6 +5274,10 @@ void MapLayerCompositor::release()
 		SDL_DestroyTexture(materialAtlas);
 	materialAtlas = nullptr;
 	materialsDirty = true;
+	if(riverTexture)
+		SDL_DestroyTexture(riverTexture);
+	riverTexture = nullptr;
+	riverDirty = true;
 	clampSampler = nullptr;
 
 	particles.release();

@@ -138,6 +138,14 @@ public:
 	/// 按 MSK 把模板的格子范围只扩不缩，新增的格只“可见”（参与绘制与遮挡排序），不挡路、不可访问，玩法不变。
 	/// 读档与读 JSON 模板时调用，旧存档、vmap 地图里的模板也跟着变大；没有 MSK 时什么也不做。
 	void growToMask();
+	/// 模组可以按物件顶替占格（修仙重新设计的建筑，大小和原版 H3 的占格对不上）：
+	/// config/footprints/<动画名>.json 的 "mask" 写新的挡路格和入口格，字符和 vmap 模板的 mask 相同
+	/// （行从上到下、每行右端对锚点格；B 挡路，A 入口，V 或 0 不挡路）。
+	/// 文件里没写到的格都不挡路；哪些格可见不由它定：顶替后原范围和 mask 范围内的格全部可见，再由 growToMask 按 MSK 扩。
+	/// 原来能访问的物件，mask 里必须有入口格，否则整份文件不生效。
+	/// 只在新建模板时调用（读原版模板表、h3m 地图、JSON 模板）。读存档时不调用：存档里的模板和地图各格的
+	/// 挡路记录是一起存下来的，旧存档保持旧占格，新开的局才用新占格。没有这个文件时什么也不做。
+	void applyFootprintOverride();
 	void readMap(CBinaryReader & reader);
 	void readJson(const JsonNode & node, bool withTerrain = true);
 	void writeJson(JsonNode & node, bool withTerrain = true) const;

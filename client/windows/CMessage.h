@@ -12,6 +12,7 @@
 #include "render/EFont.h"
 #include "render/Colors.h"
 #include "../../lib/GameConstants.h"
+#include "../../lib/Rect.h"
 #include "../../lib/filesystem/ResourcePath.h"
 
 struct SDL_Surface;
@@ -23,7 +24,7 @@ class Canvas;
 /// 通用信息弹窗（CInfoWindow、CSelWindow、右键说明文字）的外观。
 /// 模组提供 config/widgets/infoWindow.json 时启用（custom = true），否则各项保持原版：
 /// 棕色底纹 DIBOXBCK、玩家色边框 DIALGBOX、白字黄色高亮、原版按钮。
-/// 城镇界面开着时另读 config/widgets/townInfoWindow.json（同样的格式，宗门里的弹窗用青绿金碧，大地图上仍是宣纸卷轴）。
+/// 城镇界面开着时另读 config/widgets/townInfoWindow.json（同样的格式）。
 struct InfoWindowStyle
 {
 	bool custom = false;
@@ -40,12 +41,34 @@ struct InfoWindowStyle
 	ColorRGBA textColor = Colors::WHITE;
 	/// 正文里 {} 括起来的字
 	ColorRGBA highlightColor = Colors::YELLOW;
+	/// 纸芯从内容区往外多铺的像素（布局 "backgroundBleed"）：边框块里侧只画半透明的暗边、泥金线时，底下要有纸
+	int backgroundBleed = 0;
+	/// 骑缝题签（布局 "header"：{"image", "y", "padding", "color", "spaced"}）：正文开头独占一行的 {标题} 提到窗口上沿正中的牌上。
+	/// image 是同一块牌由窄到宽的几帧，取装得下标题的最窄一帧；y 是牌顶离内容区上沿的像素（负数在窗外），
+	/// padding 是字两侧至少留的空，spaced 为真时汉字之间加一个空格宽的字距
+	std::vector<std::shared_ptr<IImage>> headerPlates;
+	int headerY = 0;
+	int headerPadding = 0;
+	bool headerSpaced = false;
+	ColorRGBA headerColor = Colors::YELLOW;
+	/// 组件图标的垫板（布局 "component"：{"fill", "border", "pad"}）：图标四边外扩 pad 像素垫一块 fill 色、描一道 border 色
+	std::optional<ColorRGBA> componentFill;
+	ColorRGBA componentBorder = Colors::METALLIC_GOLD;
+	int componentPad = 0;
+	/// 可选组件的选中框颜色（布局 "selectionColor"），不给时用原版亮黄
+	std::optional<ColorRGBA> selectionColor;
+	/// 没有按钮、只带一张图的右键小框改成左图右文（布局 "sidePopup"）
+	bool sidePopup = false;
 	/// 按钮动画替换表：原版名（大写、不带扩展名）→ 模组动画
 	std::map<std::string, AnimationPath> buttons;
 	/// 边框 8 块（custom 且布局给了 border 才有）
 	std::vector<std::shared_ptr<IImage>> pieces;
 
 	AnimationPath replaceButton(const AnimationPath & original) const;
+	/// 装得下这个标题的最窄一块题签牌的序号，没有题签布局或标题太长时 -1
+	int headerPlateFor(const std::string & title) const;
+	/// 边框、题签从内容区最多伸出去多少像素（原版 10）：右键小框贴着屏幕边时按它留边
+	int screenMargin(bool withHeader) const;
 };
 
 /// Class which draws formatted text messages and generates chat windows
@@ -71,6 +94,8 @@ public:
 	/// 画信息弹窗边框：x、y、w、h 是内容区（窗口 pos），边框按外观里的边距画在外面
 	static void drawInfoWindowBorder(PlayerColor playerColor, Canvas & to, int x, int y, int w, int h);
 	static void drawInfoWindowBorder(const InfoWindowStyle & style, PlayerColor playerColor, Canvas & to, int x, int y, int w, int h);
+	/// 画骑缝题签：content 是内容区（窗口 pos），plate 是牌的序号（见 InfoWindowStyle::headerPlateFor）
+	static void drawInfoWindowHeader(const InfoWindowStyle & style, Canvas & to, const Rect & content, int plate, const std::string & title);
 
 	static void drawIWindow(CInfoWindow * ret, std::string text, PlayerColor player);
 

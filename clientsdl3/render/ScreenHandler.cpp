@@ -1071,6 +1071,16 @@ void ScreenHandler::setMapTerrainMaterials(const std::vector<uint8_t> & png)
 	mapCompositor->setTerrainMaterials(png);
 }
 
+void ScreenHandler::setMapRiverField(const std::vector<uint8_t> & rgba, const std::vector<uint8_t> & second, const Point & size, int texelsPerTile, float acrossTiles)
+{
+	mapCompositor->setRiverField(rgba, second, size, texelsPerTile, acrossTiles);
+}
+
+void ScreenHandler::setMapRiverStrip(const std::vector<uint8_t> & png, const std::vector<uint8_t> & flowPng)
+{
+	mapCompositor->setRiverStrip(png, flowPng);
+}
+
 void ScreenHandler::setMapDayProgress(int day, std::optional<float> dayProgress)
 {
 	mapCompositor->setDayProgress(day, dayProgress);

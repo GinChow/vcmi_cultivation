@@ -108,6 +108,12 @@ public:
 	/// 设置地表材质图集（PNG 文件内容，含义见 IScreenHandler::setMapTerrainMaterials），在渲染线程上按需解码。须在渲染线程上调用
 	void setTerrainMaterials(const std::vector<uint8_t> & png);
 
+	/// 设置河道坐标场与第二层（含义见 IScreenHandler::setMapRiverField）。须在渲染线程上调用
+	void setRiverField(const std::vector<uint8_t> & rgba, const std::vector<uint8_t> & second, const Point & size, int texelsPerTile, float acrossTiles);
+
+	/// 设置河带贴图与水纹层（PNG 文件内容，含义见 IScreenHandler::setMapRiverStrip），在渲染线程上按需解码。须在渲染线程上调用
+	void setRiverStrip(const std::vector<uint8_t> & png, const std::vector<uint8_t> & flowPng);
+
 	/// 本方这一天的进度（含义见 IScreenHandler::setMapDayProgress），设置 video.mapSunClock 为 turn 时推动太阳。须在渲染线程上调用
 	void setDayProgress(int day, std::optional<float> dayProgress);
 
@@ -121,10 +127,10 @@ public:
 	/// 局部光分格：可见窗口均分成这么多 × 这么多格，与着色器的 lightGridSize 一致
 	static constexpr int lightGridSize = 16;
 
-	/// 地表材质图集的布局：至多 11 行（材质组：0~7 与 TerrainId 一致，8 阴煞地、9 灵气草甸是特殊地面的材质，2026-11-19；
-	/// 10 是海面的笔触与白浪，只用第 0 格，2026-11-21）× 4 列（子材质），每格是正方形，四周 8 像素是环绕的内容。
-	/// 只有前 8 行的旧图集照样能用，那时特殊地面保留贴图；没有第 10 行时海面照旧取水面图块原画的明暗
-	static constexpr int materialSets = 11;
+	/// 地表材质图集的布局：至多 12 行（材质组：0~7 与 TerrainId 一致，8 阴煞地、9 灵气草甸是特殊地面的材质，2026-11-19；
+	/// 10、11 两行是海面的四张浪纹，不按格排，见着色器 seaTexel，2026-12-07）× 4 列（子材质），每格是正方形，四周 8 像素是环绕的内容。
+	/// 只有前 8 行的旧图集照样能用，那时特殊地面保留贴图；没有海面两行时海面照旧取水面图块原画的明暗
+	static constexpr int materialSets = 12;
 	static constexpr int baseMaterialSets = 8;
 	static constexpr int materialsPerSet = 4;
 
@@ -167,8 +173,8 @@ private:
 	SDL_Texture * lightMap = nullptr;
 	Point reliefLevelsSourceSize;
 
-	/// state 创建时绑定的纹理（七张缓存、两级遮罩小图、离岸距离图、光照图、材质图集、地形场）；任一张换了就要重建 state
-	std::array<SDL_Texture *, 13> boundTextures = {};
+	/// state 创建时绑定的纹理（七张缓存、两级遮罩小图、离岸距离图、光照图、材质图集、地形场、河道纹理）；任一张换了就要重建 state
+	std::array<SDL_Texture *, 14> boundTextures = {};
 
 	/// 地表材质图集：PNG 内容由地图缓存给，渲染线程上建成纹理；同时算出每格的平均颜色（六边形随机铺贴保持方差要用）。
 	/// 拿到 PNG 时就在后台线程解码（2026-11-30）：3072×8448 的图要解近 0.4 秒，原来在进图第一次合成时现解，
@@ -241,6 +247,24 @@ private:
 
 	/// 建好或更新场的纹理；还没收到数据时用 1×1 的 fallback
 	bool ensureFieldTexture(SDL_Renderer * renderer, TileField & field, const std::array<uint8_t, 4> & fallback, const char * name);
+
+	/// 留白勾水纹的河（2026-12-06）：河道坐标场（每图块 riverTexelsPerTile 个纹素）与河带贴图合成一张纹理
+	/// （Metal 每阶段最多 16 个取样器，只剩一个）。坐标场在左上角，河带在它下面隔两行、左右各多存 riverStripWrap 列环绕的内容
+	TileField riverField;
+	std::vector<uint8_t> riverSecond; ///< 坐标场第二层（最近的另一条河，2026-12-09），与 riverField 同尺寸；为空表示没有两河挨着的地方
+	int riverSecondLeft = 0;          ///< 第二层在纹理里的左边（像素，上边为 0，紧挨坐标场右边隔两列）；为 0 表示没有第二层
+	int riverTexelsPerTile = 0;
+	float riverAcrossTiles = 1.0f;
+	std::vector<uint8_t> riverStripPng;
+	bool riverDirty = true;
+	SDL_Texture * riverTexture = nullptr;
+	Point riverTextureSize;
+	Point riverStripOrigin; ///< 河带左上角在纹理里的位置（不含环绕列）
+	Point riverStripSize;   ///< 河带的像素尺寸（不含环绕列）；为 0 表示没有河带
+	std::vector<uint8_t> riverFlowPng; ///< 水纹层（河水流动，2026-12-09）PNG 文件内容，与河带同尺寸
+	int riverFlowTop = 0;   ///< 水纹层在纹理里的上边（像素，左边与环绕列同河带）；为 0 表示没有水纹层，河静止
+	/// 坐标场、河带都有时才画新河；否则建一张 1×1 的空纹理占住取样器，着色器照旧画原来的河
+	bool ensureRiverTexture(SDL_Renderer * renderer);
 
 	/// 水墨云海迷雾：云雾着色器、它的渲染状态（绑云雾场与噪声；主纹理是覆盖层，每次绘制由 SDL 绑定）
 	SDL_GPUShader * fogShader = nullptr;

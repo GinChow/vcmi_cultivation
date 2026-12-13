@@ -77,13 +77,15 @@ struct ArmyTooltipLayout
 };
 
 /// 勾了“信息栏拖兵”（gameTweaks.infoBarCreatureManagement）时的驻军格 CGarrisonInt。JSON：
-/// "garrison": {"x", "y", "layout": "oneRow"|"twoRows"|"reversedTwoRows", "interval", "count": {文字样式}}
+/// "garrison": {"x", "y", "layout": "oneRow"|"twoRows"|"reversedTwoRows", "interval", "count": {文字样式},
+///              "secondRow": {"x","y"}（twoRows 第二行第一格相对第一行第一格，不写时按原版）}
 struct GarrisonLayout
 {
 	Point position;                                   ///< 原版 (0,73)
 	CGarrisonInt::ESlotsLayout layout;                ///< 原版 reversedTwoRows（上 3 下 4）
 	int interval = 4;                                 ///< 格距，原版 4（小图标 32 宽，格心距 36）
 	std::optional<WidgetLayout::TextStyle> count;     ///< 不写时 CGarrisonInt 按原版画兵数
+	std::optional<Point> secondRow;                   ///< twoRows 第二行起点，不写时按原版
 
 	static GarrisonLayout original();
 	static GarrisonLayout read(const JsonNode & node, const GarrisonLayout & fallback);
@@ -242,10 +244,19 @@ class CreatureTooltip : public CIntObject
 {
 	std::shared_ptr<CAnimImage> creatureImage;
 	std::shared_ptr<CTextBox> tooltipTextbox;
+	/// 头像垫板（见 setPlate），没设时为空
+	std::optional<ColorRGBA> plateFill;
+	ColorRGBA plateBorder;
+	int platePad = 0;
 
 	void show(Canvas & to) override;
+	void showAll(Canvas & to) override;
 public:
 	CreatureTooltip(Point pos, const CGCreature * creature);
+	/// 头像四边外扩 pad 像素垫一块 fill 色、描一道 border 色
+	void setPlate(const ColorRGBA & fill, const ColorRGBA & border, int pad);
+	/// 正文底边的屏幕坐标；正文长到要滚动条时没有（框不能再收矮）
+	std::optional<int> textBottom() const;
 	/// 野怪右键框换成卷轴样式时用：正文换成卷轴的字色（原版写死白字，宣纸底上看不清）
 	void setTextColor(const ColorRGBA & color, const ColorRGBA & highlight);
 };

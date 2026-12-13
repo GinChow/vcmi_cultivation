@@ -7,6 +7,7 @@ set(vcmiclientcommon_SRCS
 	adventureMap/AdventureOptions.cpp
 	adventureMap/CInGameConsole.cpp
 	adventureMap/CInfoBar.cpp
+	adventureMap/MapFloatingTexts.cpp
 	adventureMap/CList.cpp
 	adventureMap/CMinimap.cpp
 	adventureMap/CResDataBar.cpp
@@ -218,6 +219,7 @@ set(vcmiclientcommon_HEADERS
 	adventureMap/AdventureOptions.h
 	adventureMap/CInGameConsole.h
 	adventureMap/CInfoBar.h
+	adventureMap/MapFloatingTexts.h
 	adventureMap/CList.h
 	adventureMap/CMinimap.h
 	adventureMap/CResDataBar.h

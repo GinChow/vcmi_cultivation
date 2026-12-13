@@ -280,9 +280,17 @@ void MapView::onViewMapActivated()
 		controller->setTileSize(Point(32, 32));
 }
 
-void MapView::onObjectHovered(const CGObjectInstance * object, MapHighlight::Tone tone)
+void MapView::onObjectHovered(const CGObjectInstance * object, MapHighlight::Tone tone, const int3 & battleTile)
 {
-	tilesCache->setHoveredObject(object ? object->id.getNum() : -1, tone);
+	tilesCache->setHoveredObject(object ? object->id.getNum() : -1, tone, battleTile);
+}
+
+std::optional<Rect> MapView::getTileScreenArea(const int3 & tile) const
+{
+	if(tile.z != model->getLevel())
+		return std::nullopt;
+
+	return model->getTargetTileArea(tile) + pos.topLeft();
 }
 
 void MapView::exportScreenshot()

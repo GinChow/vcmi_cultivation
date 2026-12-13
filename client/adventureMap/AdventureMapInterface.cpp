@@ -17,6 +17,7 @@
 #include "CList.h"
 #include "CInfoBar.h"
 #include "MapAudioPlayer.h"
+#include "MapFloatingTexts.h"
 #include "TurnTimerWidget.h"
 #include "AdventureMapWidget.h"
 #include "AdventureMapShortcuts.h"
@@ -60,6 +61,7 @@ std::shared_ptr<AdventureMapInterface> adventureInt;
 
 AdventureMapInterface::AdventureMapInterface():
 	mapAudio(new MapAudioPlayer()),
+	floatingTexts(std::make_unique<MapFloatingTexts>()),
 	spellBeingCasted(nullptr),
 	scrollingWasActive(false),
 	scrollingWasBlocked(false),
@@ -81,6 +83,8 @@ AdventureMapInterface::AdventureMapInterface():
 	
 	addUsedEvents(KEYBOARD | TIME);
 }
+
+AdventureMapInterface::~AdventureMapInterface() = default;
 
 void AdventureMapInterface::onMapViewMoved(const Rect & visibleArea, int mapLevel)
 {
@@ -133,6 +137,30 @@ void AdventureMapInterface::showInfoBoxMessage(const std::vector<Component> & co
 	widget->getInfoBar()->pushComponents(components, message, timer);
 }
 
+bool AdventureMapInterface::showPickupFloatingText(const std::vector<Component> & components)
+{
+	if(!MapFloatingTexts::canShow(components) || !shortcuts->optionInMapView())
+		return false;
+
+	const CGHeroInstance * hero = GAME->interface()->localState->getCurrentHero();
+	if(!hero)
+		return false;
+
+	const int3 heroTile = hero->visitablePos();
+	const auto tileArea = widget->getMapView()->getTileScreenArea(heroTile);
+	if(!tileArea || !tileArea->intersectionTest(terrainAreaPixels()))
+		return false;
+
+	floatingTexts->addResources(heroTile, components);
+	return true;
+}
+
+void AdventureMapInterface::renderFloatingTexts(Canvas & to)
+{
+	if(shortcuts->optionInMapView())
+		floatingTexts->render(to, *widget->getMapView());
+}
+
 void AdventureMapInterface::activate()
 {
 	CIntObject::activate();
@@ -167,6 +195,7 @@ void AdventureMapInterface::deactivate()
 void AdventureMapInterface::showAll(Canvas & to)
 {
 	CIntObject::showAll(to);
+	renderFloatingTexts(to);
 	dim(to);
 	GAME->interface()->cingconsole->show(to);
 }
@@ -174,6 +203,7 @@ void AdventureMapInterface::showAll(Canvas & to)
 void AdventureMapInterface::show(Canvas & to)
 {
 	CIntObject::show(to);
+	renderFloatingTexts(to);
 	dim(to);
 	GAME->interface()->cingconsole->show(to);
 }
@@ -212,6 +242,17 @@ void AdventureMapInterface::tick(uint32_t msPassed)
 	// we want animations to be active during enemy turn but map itself to be non-interactive
 	// so call timer update directly on inactive element
 	widget->getMapView()->tick(msPassed);
+
+	floatingTexts->tick(msPassed);
+
+	// 软件渲染下地图每帧只补画变了的图块，飘字挪开后旧位置擦不掉：有飘字时（及飘完后的一帧）整张重画。
+	// GPU 合成时地图区每帧重挖透明洞，不需要
+	if(!ENGINE->screenHandler().isGpuRenderingEnabled())
+	{
+		const bool active = !floatingTexts->empty();
+		widget->getMapView()->needFullUpdate = active || floatingTextsWereActive;
+		floatingTextsWereActive = active;
+	}
 }
 
 AdventureMapInterface::KeyboardModifiers AdventureMapInterface::currentKeyboardModifiers()
@@ -487,6 +528,7 @@ void AdventureMapInterface::onCurrentPlayerChanged(PlayerColor playerID)
 
 	currentPlayerID = playerID;
 	widget->setPlayerColor(playerID);
+	floatingTexts->clear();
 }
 
 void AdventureMapInterface::onPlayerTurnStarted(PlayerColor playerID)
@@ -723,7 +765,16 @@ void AdventureMapInterface::onTileHovered(const int3 &targetPosition)
 			highlightTone = GAME->interface()->cb->getPlayerRelations(GAME->interface()->playerID, highlighted->tempOwner) == PlayerRelations::ENEMIES
 				? MapHighlight::Tone::ENEMY : MapHighlight::Tone::OWN;
 	}
-	widget->getMapView()->onObjectHovered(highlighted, highlightTone);
+	// 走过去会和野怪打起来的格子（2026-12-11）：地图缓存据此在地上晕出警戒圈、给野怪描边
+	int3 battleTile(-1, -1, -1);
+	const CGHeroInstance * hoveringHero = GAME->interface()->localState->getCurrentHero();
+	if(hoveringHero && isTargetPositionVisible && !spellBeingCasted && getState() != EAdventureState::DISEMBARKING && !ENGINE->isKeyboardShiftDown())
+	{
+		const CGPathNode * node = GAME->interface()->getPathsInfo(hoveringHero)->getPathInfo(targetPosition, EPathfindingLayer::AUTO);
+		if(node && node->reachable() && node->action == EPathNodeAction::BATTLE)
+			battleTile = targetPosition;
+	}
+	widget->getMapView()->onObjectHovered(highlighted, highlightTone, battleTile);
 
 	if(spellBeingCasted)
 	{

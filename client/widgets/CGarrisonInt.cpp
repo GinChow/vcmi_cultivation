@@ -586,7 +586,8 @@ void CGarrisonInt::createSlots()
 
 			if(layout == ESlotsLayout::TWO_ROWS && j >= 4)
 			{
-				position += Point(-126, 37);
+				// 第二行：布局给了起点就从起点按同样格距排，否则按原版（-126 = 往回 4 格再往右半格，格距 36 时）
+				position += secondRowStart ? *secondRowStart - Point(4 * distance, 0) : Point(-126, 37);
 			}
 			else if(layout == ESlotsLayout::REVERSED_TWO_ROWS)
 			{
@@ -766,7 +767,7 @@ void CGarrisonInt::bulkSplitAndRebalanceStack(const CGarrisonSlot * selected)
 	GAME->interface()->cb->bulkSplitAndRebalanceStack(armedObjs[type]->id, selected->ID);
 }
 
-CGarrisonInt::CGarrisonInt(const Point & position, int inx, const Point & garsOffset, const CArmedInstance * s1, const CArmedInstance * s2, bool _removableUnits, bool smallImgs, ESlotsLayout _layout, std::optional<WidgetLayout::TextStyle> countStyle)
+CGarrisonInt::CGarrisonInt(const Point & position, int inx, const Point & garsOffset, const CArmedInstance * s1, const CArmedInstance * s2, bool _removableUnits, bool smallImgs, ESlotsLayout _layout, std::optional<WidgetLayout::TextStyle> countStyle, std::optional<Point> secondRow)
 	: highlighted(nullptr)
 	, inSplittingMode(false)
 	, interx(inx)
@@ -775,6 +776,7 @@ CGarrisonInt::CGarrisonInt(const Point & position, int inx, const Point & garsOf
 	, removableUnits(_removableUnits)
 	, layout(_layout)
 	, stackCountStyle(std::move(countStyle))
+	, secondRowStart(secondRow)
 {
 	OBJECT_CONSTRUCTION;
 

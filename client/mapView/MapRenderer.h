@@ -25,6 +25,10 @@ struct NeighborTilesInfo;
 enum class EImageBlitMode : uint8_t;
 enum class MapMaskBlend : uint8_t;
 
+/// 模组为图块动画提供的同名辅助动画（如水面遮罩 _MASK、地形分布图 _SPLAT）；没有就返回空路径。
+/// 地图缓存描河道坐标场时也按它判断哪种河有水面遮罩（2026-12-06）
+AnimationPath tileCompanionPath(const AnimationPath & tiles, const std::string & suffix);
+
 class MapTileStorage
 {
 	using TerrainAnimation = std::array<std::shared_ptr<CAnimation>, 4>;
@@ -370,6 +374,9 @@ public:
 class MapRendererPath
 {
 	std::shared_ptr<CAnimation> pathNodes;
+	/// 走到终点会和野怪打起来时，终点画的交剑记号（2026-12-11）：第 0 帧今天走得到，第 1 帧走不到。
+	/// 模组没给 cultmap/path-battle 时为空，照旧画叉
+	std::shared_ptr<CAnimation> battleMarks;
 
 	/// Frame-scoped snapshot of the hero path, refreshed by prepareFrame(). Resolving it costs
 	/// three lookups plus a linear scan, otherwise repeated for every visible tile every frame.

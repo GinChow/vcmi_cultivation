@@ -26,7 +26,8 @@
 #include "../../lib/networkPacks/ArtifactLocation.h"
 
 CArtifactsOfHeroBackpack::CArtifactsOfHeroBackpack(size_t slotsColumnsMax, size_t slotsRowsMax)
-	: slotsColumnsMax(slotsColumnsMax)
+	: slotBackground(ImagePath::builtin("heroWindow/artifactSlotEmpty"))
+	, slotsColumnsMax(slotsColumnsMax)
 	, slotsRowsMax(slotsRowsMax)
 	, backpackPos(0)
 {
@@ -90,7 +91,7 @@ void CArtifactsOfHeroBackpack::initAOHbackpack(size_t slots, bool slider)
 	{
 		const auto pos = Point(slotSizeWithMargin * (artPlaceIdx % slotsColumnsMax),
 			slotSizeWithMargin * (artPlaceIdx / slotsColumnsMax));
-		backpackSlotsBackgrounds.emplace_back(std::make_shared<CPicture>(ImagePath::builtin("heroWindow/artifactSlotEmpty"), pos));
+		backpackSlotsBackgrounds.emplace_back(std::make_shared<CPicture>(slotBackground, pos));
 		artPlace = std::make_shared<CArtPlace>(pos);
 		artPlace->setArtifact(ArtifactID(ArtifactID::NONE));
 		artPlaceIdx++;
@@ -181,6 +182,16 @@ void CArtifactsOfHeroQuickBackpack::setHero(const CGHeroInstance * hero)
 		slotsColumnsMax = ceilf(sqrtf(requiredSlots));
 		slotsRowsMax = calcRows(requiredSlots);
 		initAOHbackpack(requiredSlots, false);
+		if(!fillerBackground.empty())
+		{
+			// 末行空位补格底：和 initAOHbackpack 同样按列排，只是没有法器格
+			OBJECT_CONSTRUCTION;
+			for(size_t idx = requiredSlots; idx < slotsColumnsMax * slotsRowsMax; ++idx)
+			{
+				const auto fillerPos = Point(slotSizeWithMargin * (idx % slotsColumnsMax), slotSizeWithMargin * (idx / slotsColumnsMax));
+				backpackSlotsBackgrounds.emplace_back(std::make_shared<CPicture>(fillerBackground, fillerPos));
+			}
+		}
 		setClickPressedArtPlacesCallback(std::bind(&CArtifactsOfHeroBase::clickPressedArtPlace, this, _1, _2));
 		auto artPlace = backpack.begin();
 		for(auto & art : filteredArts)
@@ -188,6 +199,13 @@ void CArtifactsOfHeroQuickBackpack::setHero(const CGHeroInstance * hero)
 		for(auto & art : filteredScrolls)
 			setSlotData(*artPlace++, curHero->getArtPos(art.second));
 	}
+}
+
+void CArtifactsOfHeroQuickBackpack::setSlotImages(const ImagePath & slot, const ImagePath & filler)
+{
+	if(!slot.empty())
+		slotBackground = slot;
+	fillerBackground = filler;
 }
 
 ArtifactPosition CArtifactsOfHeroQuickBackpack::getFilterSlot()

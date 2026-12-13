@@ -17,6 +17,7 @@
 
 class ObjectInstanceID;
 class CGHeroInstance;
+class CGObjectInstance;
 
 class IImage;
 class CAnimation;
@@ -148,6 +149,11 @@ class MapViewCache
 	void sendTerrainField(const std::shared_ptr<IMapRendererContext> & context);
 	bool terrainMaterialsSent = false;
 
+	/// 留白勾水纹的河（2026-12-06）：分层时给屏幕处理器一张当前地图层的河道坐标场（沿每条河平滑后的中线，
+	/// 每个纹素离中线多远、顺着河走了多远），以及模组提供的河带贴图（只给一次）。合成器据此把河带沿河铺开
+	void sendRiverField(const std::shared_ptr<IMapRendererContext> & context);
+	bool riverStripSent = false;
+
 	/// 昼夜（2026-11-18）：把本方这一天的进度（见 IMapRendererContext::dayProgress）交给屏幕处理器推动太阳。
 	/// 要查每个英雄的行动力上限，所以每 0.25 秒才算一次，太阳本身在合成器里平滑地走
 	void sendDayProgress(const std::shared_ptr<IMapRendererContext> & context);
@@ -190,14 +196,25 @@ class MapViewCache
 	/// 鼠标悬停的物件（2026-11-18）：编号（-1 为没有）与描边颜色，由冒险地图界面在 GUI 线程上设置
 	std::atomic<int> hoveredObject{-1};
 	std::atomic<uint8_t> hoveredTone{0};
+	/// 鼠标指着的、英雄走过去会开打的图块（2026-12-11），x、y、z 各占 12、12、8 位；-1 为没有
+	std::atomic<int> hoveredBattleTile{-1};
 	/// 悬停物件单独画成的画布（透明底，四周留 highlightMargin 像素给光晕），上一次画的是哪件、什么时候画的、什么时候移上去的
 	std::unique_ptr<Canvas> highlightCanvas;
 	Point highlightCanvasSize;
 	int highlightDrawnObject = -1;
 	std::chrono::steady_clock::time_point highlightDrawnAt;
 	std::chrono::steady_clock::time_point highlightSince;
-	/// 把悬停的物件画进 highlightCanvas，填好 objectEffects.highlight
-	void updateHighlight(const std::shared_ptr<IMapRendererContext> & context, std::chrono::steady_clock::time_point now);
+	/// 把悬停的物件画进 highlightCanvas，填好 objectEffects.highlight。guardian 是该提示警戒圈的野怪（可为空）：
+	/// 鼠标指着它守的格子时描它；鼠标没指着别的东西、只是路线终点在它的警戒圈里时也描它
+	void updateHighlight(const std::shared_ptr<IMapRendererContext> & context, const CGObjectInstance * guardian, std::chrono::steady_clock::time_point now);
+
+	/// 野怪的警戒圈（2026-12-11）：鼠标指到、或当前英雄的路线终点落在会触发战斗的格子上时，返回会打起来的那只野怪，没有则为空。
+	/// 只看本方回合、看得见的野怪
+	const CGObjectInstance * findGuardian(const std::shared_ptr<IMapRendererContext> & context) const;
+	/// 填好 objectEffects.guardZone：哪些格要在地上晕朱砂（走不进去的、迷雾里的、水陆不同的不算），并淡入淡出
+	void updateGuardZone(const std::shared_ptr<IMapRendererContext> & context, const CGObjectInstance * guardian, float dt);
+	int guardZoneObject = -1;
+	int guardZoneLevel = 0;
 	/// 去重：大物件占好几个图块，每个图块的物件表里都有它。litStamp[物件编号] 等于 litFrame 就是这一帧已经看过。
 	/// 缩到全图时一帧要看几千个图块，线性查找去重要两毫秒（2026-11-18 实测），所以用按编号的标记
 	std::vector<uint32_t> litStamp;
@@ -302,7 +319,8 @@ public:
 	void noteHeroStep(const int3 & tile);
 
 	/// 鼠标悬停在哪件物件上（-1 为没有），描边用什么颜色（2026-11-18）。下一帧画描边
-	void setHoveredObject(int objectID, MapHighlight::Tone tone);
+	/// battleTile：鼠标指着的、英雄走过去会开打的图块，没有时为 (-1, -1, -1)
+	void setHoveredObject(int objectID, MapHighlight::Tone tone, const int3 & battleTile);
 
 	/// updates internal terrain cache according to provided time delta
 	/// True when update() already ran this frame and the view still shows the same tiles. A scroll

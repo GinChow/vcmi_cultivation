@@ -19,6 +19,8 @@
 #include "../adventureMap/AdventureMapInterface.h"
 
 #include "../../lib/callback/CCallback.h"
+#include "../../lib/filesystem/Filesystem.h"
+#include "../../lib/json/JsonNode.h"
 #include "../../lib/mapObjects/CGHeroInstance.h"
 #include "../../lib/mapObjects/MapObjectDrawOrder.h"
 #include "../../lib/mapObjects/ObjectTemplate.h"
@@ -30,6 +32,33 @@ static const CGObjectInstance * getMapObject(ObjectInstanceID id)
 {
 	//FIXME: remove mh access
 	return GAME->map().getMap()->getObject(id);
+}
+
+int MapRendererContextState::imageShift(const CGObjectInstance * object)
+{
+	if(!object || object->ID != Obj::MONSTER || !object->appearance)
+		return 0;
+
+	// 每件野怪每帧要问好几次，JSON 只读一次；建地图时会从几个线程同时问
+	static std::mutex mutex;
+	static std::unordered_map<std::string, int> shifts;
+
+	const std::string & name = object->appearance->animationFile.getName();
+	std::lock_guard lock(mutex);
+	if(const auto it = shifts.find(name); it != shifts.end())
+		return it->second;
+
+	int shift = 0;
+	const JsonPath path = object->appearance->animationFile.addPrefix("SPRITES/").toType<EResType::JSON>();
+	if(CResourceHandler::get()->existsResource(path))
+		shift = std::clamp(static_cast<int>(JsonNode(path)["mapShiftX"].Integer()), 0, 32);
+	return shifts.emplace(name, shift).first->second;
+}
+
+/// 物件的图画不画到这一格上：模板里可见的格，加上图往右挪过的野怪伸进去的那一列
+static bool isDrawnAt(const CGObjectInstance * object, const int3 & tile)
+{
+	return object->coveringAt(tile) || (MapRendererContextState::imageShift(object) > 0 && object->coveringAt(tile - int3(1, 0, 0)));
 }
 
 MapRendererContextState::MapRendererContextState()
@@ -77,7 +106,7 @@ void MapRendererContextState::updateVisibleObjects(const int3 & tile)
 	{
 		const auto * object = getMapObject(objectID);
 
-		if(object && object->coveringAt(tile))
+		if(object && isDrawnAt(object, tile))
 			visible.push_back(objectID);
 	}
 
@@ -102,7 +131,7 @@ void MapRendererContextState::stampObject(const CGObjectInstance * obj, bool ord
 	if(!obj)
 		return;
 
-	for(int fx = 0; fx < obj->getWidth(); ++fx)
+	for(int fx = imageShift(obj) > 0 ? -1 : 0; fx < obj->getWidth(); ++fx)
 	{
 		for(int fy = 0; fy < obj->getHeight(); ++fy)
 		{
@@ -134,7 +163,7 @@ void MapRendererContextState::stampObject(const CGObjectInstance * obj, bool ord
 
 			ordered.insert(MapObjectDrawOrder::findInsertPosition(ordered, map, obj, currTile, [&](ObjectInstanceID id) { return map.getObject(id); }), obj->id);
 
-			if(obj->coveringAt(currTile))
+			if(isDrawnAt(obj, currTile))
 				updateVisibleObjects(currTile);
 		}
 	}

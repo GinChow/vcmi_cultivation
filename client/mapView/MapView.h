@@ -10,6 +10,7 @@
 #pragma once
 
 #include "../gui/CIntObject.h"
+#include "../../lib/int3.h"
 #include "render/IScreenHandler.h"
 
 struct ObjectPosInfo;
@@ -102,8 +103,13 @@ public:
 	/// Saves every level of the whole map, fog included but without the hero path and debug overlays, and reports the files in chat
 	void exportScreenshot();
 
-	/// 鼠标悬停在哪件物件上（空为没有），描边用什么颜色（2026-11-18，大地图交互反馈）
-	void onObjectHovered(const CGObjectInstance * object, MapHighlight::Tone tone);
+	/// 鼠标悬停在哪件物件上（空为没有），描边用什么颜色（2026-11-18，大地图交互反馈）。
+	/// battleTile：鼠标指着的、英雄走过去会开打的图块（2026-12-11，见 MapViewCache::updateGuardZone），不会开打时不给
+	void onObjectHovered(const CGObjectInstance * object, MapHighlight::Tone tone, const int3 & battleTile = int3(-1, -1, -1));
+
+	/// 某格此刻在屏幕上的区域（逻辑坐标，随滚动、缩放变化）；不在当前显示的这一层时为空。
+	/// 给贴着地图上某处画的界面元素定位，例如拾取资源时英雄头顶的飘字（2026-12-04）
+	std::optional<Rect> getTileScreenArea(const int3 & tile) const;
 };
 
 /// Main class that represents map view for puzzle map

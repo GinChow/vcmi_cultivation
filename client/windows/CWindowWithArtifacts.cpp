@@ -142,9 +142,7 @@ void CWindowWithArtifacts::showQuickBackpackWindow(const CGHeroInstance * hero, 
 		return;
 
 	ENGINE->windows().createAndPushWindow<CHeroQuickBackpackWindow>(hero, slot);
-	auto backpackWindow = ENGINE->windows().topWindow<CHeroQuickBackpackWindow>();
-	backpackWindow->moveTo(cursorPosition - Point(1, 1));
-	backpackWindow->fitToScreen(15);
+	ENGINE->windows().topWindow<CHeroQuickBackpackWindow>()->placeAt(cursorPosition);
 }
 
 void CWindowWithArtifacts::activate()

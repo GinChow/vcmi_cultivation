@@ -189,7 +189,12 @@ CInfoBar::CVisibleInfo::CVisibleInfo(const InfoBarLayout & layout)
 void CInfoBar::CVisibleInfo::createBackground(const InfoBarLayout::Background & config)
 {
 	if(!config.image.empty())
+	{
 		background = std::make_shared<CPicture>(config.image, config.position);
+		// CPicture 默认接左键（为点图回调），整张卡大小的底图会抢在信息栏前接住点击，
+		// 信息栏收到的 lastActivated 为假，点卡片就切不到王国状态 / 日期
+		background->removeUsedEvents(LCLICK);
+	}
 }
 
 void CInfoBar::CVisibleInfo::show(Canvas & to)

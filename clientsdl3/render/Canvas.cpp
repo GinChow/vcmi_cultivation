@@ -349,6 +349,18 @@ void Canvas::drawTransparent(const Canvas & image, const Point & pos, double tra
 	SDL_SetSurfaceBlendMode(image.surface, oldMode);
 }
 
+void Canvas::drawOverMapHole(const Canvas & image, const Point & pos, uint8_t alpha)
+{
+	if(renderTarget)
+	{
+		// 预乘公式 dst = src + dst·(1 − srcA)，透明度调制只乘 alpha 不乘颜色：洞里 dst 为 0，结果是 (rgb, a·alpha)
+		copyFromCanvas(image, Rect(transformPos(pos), image.renderArea.dimensions()), SDL_BLENDMODE_BLEND_PREMULTIPLIED, alpha);
+		return;
+	}
+
+	drawTransparent(image, pos, alpha / 255.0);
+}
+
 void Canvas::drawScaled(const Canvas & image, const Point & pos, const Point & targetSize, bool smooth)
 {
 	// SDL_BlitSurfaceScaled is a software scaler - expensive on large areas.

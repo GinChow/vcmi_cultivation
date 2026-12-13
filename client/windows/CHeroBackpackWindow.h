@@ -12,6 +12,9 @@
 #include "CWindowWithArtifacts.h"
 
 class CFilledTexture;
+class CPicture;
+class CLabel;
+struct InfoWindowStyle;
 
 class CHeroBackpackWindow : public CStatusbarWindow, public CWindowWithArtifacts
 {
@@ -37,6 +40,8 @@ class CHeroQuickBackpackWindow : public CWindowWithArtifacts
 {
 public:
 	CHeroQuickBackpackWindow(const CGHeroInstance * hero, ArtifactPosition targetSlot);
+	/// 左上角放到点击处，再整个挪进屏幕（外框、题签伸到窗外的部分也算进去）
+	void placeAt(const Point & cursorPosition);
 	void gesture(bool on, const Point & initialPosition, const Point & finalPosition) override;
 	void gesturePanning(const Point & initialPosition, const Point & currentPosition, const Point & lastUpdateDistance) override;
 	void notFocusedClick() override;
@@ -44,6 +49,13 @@ public:
 private:
 	std::shared_ptr<CArtifactsOfHeroQuickBackpack> arts;
 	std::shared_ptr<CFilledTexture> stretchedBackground;
+	/// 模组布局 "quick.tab" 给了、且点开的装备格有名字时才有：顶边题签牌和上面的字
+	std::shared_ptr<CPicture> tab;
+	std::shared_ptr<CLabel> tabLabel;
+	/// 模组布局 "quick.style" 指的外观，没有时为空（原版底纹和玩家色边）
+	const InfoWindowStyle * style;
+	/// 贴进屏幕时离屏幕边的像素：至少 15，自带外框、题签时按它们伸出窗口的距离
+	int screenMargin = 15;
 	const int windowMargin = 5;
 
 	void showAll(Canvas & to) override;

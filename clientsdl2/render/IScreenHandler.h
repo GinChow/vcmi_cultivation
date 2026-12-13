@@ -171,6 +171,8 @@ public:
 	void setMapAtmosphereField(const std::vector<uint8_t> &, const Point &) {}
 	void setMapTerrainField(const std::vector<uint8_t> &, const Point &) {}
 	void setMapTerrainMaterials(const std::vector<uint8_t> &) {}
+	void setMapRiverField(const std::vector<uint8_t> &, const std::vector<uint8_t> &, const Point &, int, float) {}
+	void setMapRiverStrip(const std::vector<uint8_t> &, const std::vector<uint8_t> &) {}
 	void setMapDayProgress(int, std::optional<float>) {}
 	void setMapLights(const std::vector<MapLight> &) {}
 };

@@ -173,6 +173,15 @@ struct MapHighlight
 	float strength = 1.0f;           ///< 刚移上去时淡入
 };
 
+/// 野怪的警戒圈（2026-12-11）：走进野怪四周一圈就会开打，鼠标指到那里、或路线终点落在那里时，合成器在地上晕一层朱砂
+struct MapGuardZone
+{
+	int x = 0;             ///< 野怪那一格的地图坐标（图块）
+	int y = 0;
+	uint16_t cells = 0;    ///< 以野怪为中心的 3×3 里染哪些格：第 (dy + 1) × 3 + (dx + 1) 位
+	float strength = 0.0f; ///< 淡入淡出，0 为不画
+};
+
 /// 地图缓存每帧从看得见的物件收集、交给合成器的东西（2026-11-18）：局部光、宝物闪光、炊烟、脚印、扬尘、悬停描边
 struct MapObjectEffects
 {
@@ -182,6 +191,7 @@ struct MapObjectEffects
 	std::vector<MapFootprint> footprints;
 	std::vector<MapDustSource> dust;
 	MapHighlight highlight;
+	MapGuardZone guardZone;
 };
 
 class IScreenHandler
@@ -316,7 +326,8 @@ public:
 
 	/// 地形场（2026-11-17，2026-11-18 加天气）：rgba 按行存放 size.x × size.y 个地图图块。
 	/// R 的低四位是该图块的地形（TerrainId 0~9：泥地、沙地、草地、雪地、沼泽、碎石、地下、岩浆、水、岩石；0~7 也是地表材质组，15 为模组新增的地形），
-	/// 高四位是盖在这里的特殊地面（2026-11-19：0 没有或没有配材质，1 被诅咒的大地，2 魔法平原；材质组为 7 + 种类）；
+	/// 高四位的低三位是盖在这里的特殊地面（2026-11-19：0 没有或没有配材质，1 被诅咒的大地，2 魔法平原；材质组为 7 + 种类），
+	/// 最高位是小岛标记（2026-12-06：这格是小岛，或离它最近的陆地是小岛，着色器据此给岛边的海换岛边色带与墨笔碎浪）；
 	/// G 热浪多少（沙地、岩浆），B 瘴气多少（沼泽），A 熔岩的红光照到这里多少，三者都向四周晕开一两个图块。
 	/// 换地图或切换地上地下时由地图缓存调用
 	virtual void setMapTerrainField(const std::vector<uint8_t> & rgba, const Point & size) = 0;
@@ -332,6 +343,22 @@ public:
 
 	/// 地表材质图集（2026-11-17）：模组提供的 PNG 文件内容，8 行（材质组）× 4 列（子材质），RGB 颜色、A 高度。只给一次
 	virtual void setMapTerrainMaterials(const std::vector<uint8_t> & png) = 0;
+
+	/// 河道坐标场（2026-12-06，留白勾水纹的河）：rgba 按行存放 size.x × size.y 个纹素，每图块 texelsPerTile × texelsPerTile 个，
+	/// 只描有水面遮罩的河（清水河、泥水河）。R 离河中线的带符号距离（0、255 对应 −acrossTiles、+acrossTiles 图块，
+	/// 顺着河走时左手为负），G、B 顺着河走过的图块数 × 128（16 位，高字节在 G，512 图块一圈），A 河宽系数 ÷ 2（源头渐窄；2026-12-11 起河口放宽成喇叭口会超过 1，所以按 0~2 存；0 为附近没有河）。
+	/// 合成器据此把河带贴图（setMapRiverStrip）沿河铺开，盖掉原来的河图块。换地图层时由地图缓存调用。
+	/// 2026-12-09 起顺流坐标沿水流方向增加（源头 → 入海口 / 汇流处），河带水纹层按它顺流平移。
+	/// second（2026-12-09，可为空）是同尺寸的第二层：每个纹素记最近的另一条河（汇流处、两河挨近处才有，其余 A 为 0），
+	/// 合成器据此在两河交界软过渡（只有一层时交界按纹素硬切，汇流处成一排方块台阶）。两层里同一处的两条河顺流坐标至少差 3 图块
+	virtual void setMapRiverField(const std::vector<uint8_t> & rgba, const std::vector<uint8_t> & second, const Point & size, int texelsPerTile, float acrossTiles) = 0;
+
+	/// 河带贴图（2026-12-06）：模组提供的 PNG 文件内容（DATA/MAPRIVER），一段拉直、首尾无缝的河（RGBA，不预乘），
+	/// 横向顺着河、纵向上下边离河中线各 0.8 图块。没有它就照旧画原来的河。只给一次。
+	/// flowPng（2026-12-09，河水流动）是同尺寸的水纹层（DATA/MAPRIVERFLOW，river-concepts 的 tools/flow.py）：
+	/// RGB = 128 + 水纹（河带减去水面底色，每通道带符号），A = 水面掩码。合成器让水纹顺流平移，沙岸、墨岸、石块不动；
+	/// 为空或尺寸不符时河照旧静止
+	virtual void setMapRiverStrip(const std::vector<uint8_t> & png, const std::vector<uint8_t> & flowPng) = 0;
 
 	/// 云雾场（2026-11-18，水墨云海迷雾）：rgba 按行存放 size.x × size.y 个地图图块，R 云的浓度（在迷雾里为 255，揭开后慢慢降到 0），
 	/// G 正在散开的程度（散到一半最大），B 为 255 表示在冒险法术射程外（云压暗）。分层合成时覆盖层不画原版迷雾，由合成器据此画云。

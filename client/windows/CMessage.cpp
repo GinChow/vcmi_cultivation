@@ -38,6 +38,11 @@ constexpr int TOP_MARGIN = 20;
 constexpr int BOTTOM_MARGIN = 16;
 constexpr int INTERVAL_BETWEEN_BUTTONS = 18;
 constexpr int INTERVAL_BETWEEN_TEXT_AND_BUTTONS = 24;
+/// 左图右文的右键小框：图、字离内容区左右边和彼此的间隔
+constexpr int SIDE_POPUP_MARGIN = 16;
+constexpr int SIDE_POPUP_INTERVAL = 18;
+/// 题签牌两端至少离内容区左右边这么远
+constexpr int HEADER_SIDE_MARGIN = 14;
 
 static std::array<std::shared_ptr<CAnimation>, PlayerColor::PLAYER_LIMIT_I> dialogBorders;
 static std::array<std::vector<std::shared_ptr<IImage>>, PlayerColor::PLAYER_LIMIT_I> piecesOfBox;
@@ -83,6 +88,31 @@ InfoWindowStyle loadInfoWindowStyle(const std::string & file)
 	style.borderOverlap = config["borderOverlap"].Integer();
 	style.textColor = readStyleColor(config["textColor"], style.textColor);
 	style.highlightColor = readStyleColor(config["highlightColor"], style.highlightColor);
+	style.backgroundBleed = config["backgroundBleed"].Integer();
+	style.sidePopup = config["sidePopup"].Bool();
+	if(!config["selectionColor"].isNull())
+		style.selectionColor = readStyleColor(config["selectionColor"], Colors::BRIGHT_YELLOW);
+
+	const JsonNode & component = config["component"];
+	if(component.isStruct())
+	{
+		style.componentFill = readStyleColor(component["fill"], Colors::TRANSPARENCY);
+		style.componentBorder = readStyleColor(component["border"], style.componentBorder);
+		style.componentPad = component["pad"].Integer();
+	}
+
+	const JsonNode & header = config["header"];
+	if(header.isStruct())
+	{
+		auto plates = ENGINE->renderHandler().loadAnimation(AnimationPath::fromJson(header["image"]), EImageBlitMode::COLORKEY);
+		for(int j = 0; j < plates->size(0); j++)
+			style.headerPlates.push_back(plates->getImage(j, 0));
+		style.headerY = header["y"].Integer();
+		style.headerPadding = header["padding"].Integer();
+		style.headerSpaced = header["spaced"].Bool();
+		style.headerColor = readStyleColor(header["color"], style.headerColor);
+	}
+
 	if(config["buttons"].isStruct())
 		for(const auto & [original, replacement] : config["buttons"].Struct())
 			style.buttons[AnimationPath::builtin(original).getName()] = AnimationPath::fromJson(replacement);
@@ -103,6 +133,25 @@ AnimationPath InfoWindowStyle::replaceButton(const AnimationPath & original) con
 {
 	auto it = buttons.find(original.getName());
 	return it == buttons.end() ? original : it->second;
+}
+
+int InfoWindowStyle::headerPlateFor(const std::string & title) const
+{
+	const int needed = ENGINE->renderHandler().loadFont(FONT_MEDIUM)->getStringWidth(title) + 2 * headerPadding;
+	for(size_t i = 0; i < headerPlates.size(); ++i)
+		if(headerPlates[i]->width() >= needed)
+			return static_cast<int>(i);
+	return -1;
+}
+
+int InfoWindowStyle::screenMargin(bool withHeader) const
+{
+	int result = 10;
+	if(custom)
+		result = std::max({result, marginLeft, marginTop, marginRight, marginBottom});
+	if(withHeader)
+		vstd::amax(result, -headerY);
+	return result;
 }
 
 const InfoWindowStyle & CMessage::infoWindowStyle()
@@ -501,9 +550,26 @@ void CMessage::drawIWindow(CInfoWindow * ret, std::string text, PlayerColor play
 		ret->pos.h = windowContentHeight + TOP_MARGIN + BOTTOM_MARGIN;
 	}
 
+	if(ret->sideLayout)
+	{
+		const int textWidth = ret->text->slider ? ret->text->pos.w : ret->text->label->textSize.x;
+		const int contentHeight = std::max(ret->components->pos.h, ret->text->slider ? ret->text->pos.h : ret->text->label->textSize.y);
+		ret->pos.w = 2 * SIDE_POPUP_MARGIN + ret->components->pos.w + SIDE_POPUP_INTERVAL + textWidth;
+		ret->pos.h = std::max(RIGHT_CLICK_POPUP_MIN_SIZE, contentHeight + 2 * TOP_MARGIN);
+	}
+
+	if(ret->headerPlate >= 0)
+		vstd::amax(ret->pos.w, ret->windowStyle->headerPlates.at(ret->headerPlate)->width() + 2 * HEADER_SIDE_MARGIN);
+
 	// STEP 3: MOVE ALL ELEMENTS IN PLACE
 
-	if(ret->buttons.empty() && !ret->components)
+	if(ret->sideLayout)
+	{
+		ret->text->trimToFit();
+		ret->components->moveBy(Point(SIDE_POPUP_MARGIN, (ret->pos.h - ret->components->pos.h) / 2));
+		ret->text->moveBy(Point(SIDE_POPUP_MARGIN + ret->components->pos.w + SIDE_POPUP_INTERVAL, (ret->pos.h - ret->text->pos.h) / 2));
+	}
+	else if(ret->buttons.empty() && !ret->components)
 	{
 		ret->text->trimToFit();
 		ret->text->center(ret->pos.center());
@@ -529,7 +595,7 @@ void CMessage::drawIWindow(CInfoWindow * ret, std::string text, PlayerColor play
 		}
 	}
 
-	ret->backgroundTexture->pos = ret->pos;
+	ret->backgroundTexture->pos = Rect::createAround(ret->pos, ret->windowStyle->backgroundBleed);
 	ret->center();
 }
 
@@ -554,6 +620,16 @@ void CMessage::drawInfoWindowBorder(const InfoWindowStyle & style, PlayerColor p
 		return;
 	}
 	drawBorder(playerColor, to, w + 28, h + 29, x - 14, y - 15);
+}
+
+void CMessage::drawInfoWindowHeader(const InfoWindowStyle & style, Canvas & to, const Rect & content, int plate, const std::string & title)
+{
+	if(plate < 0 || plate >= static_cast<int>(style.headerPlates.size()))
+		return;
+	const auto & image = style.headerPlates[plate];
+	const Point corner(content.x + (content.w - image->width()) / 2, content.y + style.headerY);
+	to.draw(image, corner);
+	to.drawText(corner + image->dimensions() / 2, FONT_MEDIUM, style.headerColor, ETextAlignment::CENTER, title);
 }
 
 void CMessage::drawBorder(PlayerColor playerColor, Canvas & to, int w, int h, int x, int y)

@@ -38,6 +38,7 @@
 #include "../../lib/mapObjects/Quest.h"
 #include "../../lib/mapObjects/MiscObjects.h"
 #include "../../lib/ConditionalWait.h"
+#include "../../lib/texts/TextOperations.h"
 
 CSelWindow::CSelWindow( const std::string & Text, PlayerColor player, int charperline, const std::vector<std::shared_ptr<CSelectableComponent>> & comps, const std::vector<std::pair<AnimationPath, CFunctionList<void()>>> & Buttons, QuestionID questionID)
 {
@@ -56,7 +57,8 @@ CSelWindow::CSelWindow( const std::string & Text, PlayerColor player, int charpe
 		buttons[i]->addCallback(std::bind(&CInfoWindow::close, this)); //each button will close the window apart from call-defined actions
 	}
 
-	text = std::make_shared<CTextBox>(Text, Rect(0, 0, 250, 100), 0, FONT_MEDIUM, ETextAlignment::CENTER, Colors::WHITE);
+	const std::string body = liftHeader(Text);
+	text = std::make_shared<CTextBox>(body, Rect(0, 0, 250, 100), 0, FONT_MEDIUM, ETextAlignment::CENTER, Colors::WHITE);
 
 	if(buttons.size() > 1 && questionID.getNum() >= 0) //cancel button functionality
 		buttons.back()->addCallback([questionID](){GAME->interface()->cb->selectionMade(0, questionID);});
@@ -78,7 +80,7 @@ CSelWindow::CSelWindow( const std::string & Text, PlayerColor player, int charpe
 	}
 
 	applyStyle();
-	CMessage::drawIWindow(this, Text, player);
+	CMessage::drawIWindow(this, body, player);
 }
 
 void CSelWindow::madeChoice()
@@ -115,7 +117,22 @@ CInfoWindow::CInfoWindow(const std::string & Text, PlayerColor player, const TCo
 		buttons.push_back(button);
 	}
 
-	text = std::make_shared<CTextBox>(Text, Rect(0, 0, 250, 100), 0, FONT_MEDIUM, ETextAlignment::CENTER, Colors::WHITE);
+	// 右键小框里唯一的那张图缺素材（如没画图的宗门建筑）时只排字，不留空垫板
+	const bool pictureMissing = style.sidePopup && Buttons.empty() && comps.size() == 1 && !comps.front()->hasPicture();
+	const TCompsInfo shown = pictureMissing ? TCompsInfo() : comps;
+
+	sideLayout = style.sidePopup && Buttons.empty() && shown.size() == 1;
+	// 左图右文时标题留在正文里（高亮色），图下那行和正文重复的名字不要
+	if(sideLayout)
+	{
+		std::string name = shown.front()->getSubtitle(); // 功法名写成“初级”换行“领导术”两行，比对时连起来
+		std::erase_if(name, [](char c){ return c == '\n' || c == ' '; });
+		if(Text.find(name) != std::string::npos)
+			shown.front()->dropSubtitle();
+	}
+
+	const std::string body = sideLayout ? Text : liftHeader(Text);
+	text = std::make_shared<CTextBox>(body, Rect(0, 0, 250, 100), 0, FONT_MEDIUM, sideLayout ? ETextAlignment::TOPLEFT : ETextAlignment::CENTER, Colors::WHITE);
 	if(!text->slider)
 	{
 		int finalWidth = std::min(250, text->label->textSize.x + 32);
@@ -132,11 +149,11 @@ CInfoWindow::CInfoWindow(const std::string & Text, PlayerColor player, const TCo
 		buttons.back()->assignedKey = EShortcut::GLOBAL_CANCEL;
 	}
 
-	if(!comps.empty())
-		components = std::make_shared<CComponentBox>(comps, Rect(0,0,0,0));
+	if(!shown.empty())
+		components = std::make_shared<CComponentBox>(shown, Rect(0,0,0,0));
 
 	applyStyle();
-	CMessage::drawIWindow(this, Text, player);
+	CMessage::drawIWindow(this, body, player);
 }
 
 void CInfoWindow::applyStyle()
@@ -150,12 +167,62 @@ void CInfoWindow::applyStyle()
 	{
 		components->setTextColor(style.textColor);
 		components->setRedrawParentAll(true);
+		if(style.componentFill)
+			components->setPlate(*style.componentFill, style.componentBorder, style.componentPad);
+		if(style.selectionColor)
+			components->setSelectionColor(*style.selectionColor);
 	}
 	for(auto & button : buttons)
 	{
 		button->setBorderColor(std::nullopt); // 原版在按钮外描一圈金边，笔刷按钮不要
 		button->setRedrawParent(true);
 	}
+}
+
+std::string CInfoWindow::liftHeader(const std::string & source)
+{
+	if(windowStyle->headerPlates.empty() || source.empty() || source.front() != '{')
+		return source;
+
+	const size_t close = source.find('}');
+	if(close == std::string::npos)
+		return source;
+	const size_t body = source.find_first_not_of(" \t\r\n", close + 1);
+	const size_t lineEnd = source.find('\n', close + 1);
+	// 标题独占一行、后面还有正文才提；整段就一行高亮字的小框照旧写在纸上
+	if(body == std::string::npos || lineEnd == std::string::npos || lineEnd > body)
+		return source;
+
+	std::string title = source.substr(1, close - 1);
+	if(const size_t bar = title.find('|'); bar != std::string::npos) // {颜色|字}
+		title.erase(0, bar + 1);
+	boost::algorithm::trim(title);
+	if(title.empty() || title.find('\n') != std::string::npos)
+		return source;
+
+	// 题签上的汉字略拉开；夹着数字、字母的不拉，免得“第 10 天”散开
+	const bool allWide = std::ranges::all_of(title, [](char c){ return static_cast<unsigned char>(c) >= 0x80; });
+	std::string spaced;
+	if(windowStyle->headerSpaced && allWide)
+	{
+		for(size_t i = 0; i < title.size();)
+		{
+			const size_t size = TextOperations::getUnicodeCharacterSize(title[i]);
+			spaced += (i ? " " : "") + title.substr(i, size);
+			i += size;
+		}
+	}
+
+	for(const std::string & candidate : {spaced, title})
+	{
+		headerPlate = candidate.empty() ? -1 : windowStyle->headerPlateFor(candidate);
+		if(headerPlate >= 0)
+		{
+			headerText = candidate;
+			return source.substr(body);
+		}
+	}
+	return source;
 }
 
 void CInfoWindow::redraw()
@@ -200,6 +267,7 @@ void CInfoWindow::showAll(Canvas & to)
 {
 	CIntObject::showAll(to);
 	CMessage::drawInfoWindowBorder(*windowStyle, GAME->interface() ? GAME->interface()->playerID : PlayerColor(1), to, pos.x, pos.y, pos.w, pos.h);
+	CMessage::drawInfoWindowHeader(*windowStyle, to, pos, headerPlate, headerText);
 }
 
 CInfoWindow::~CInfoWindow() = default;
@@ -254,7 +322,7 @@ void CRClickPopup::createAndPush(const std::string & txt, const CInfoWindow::TCo
 #ifdef VCMI_MOBILE
 	temp->moveBy({0, -temp->pos.h / 2});
 #endif
-	temp->fitToScreen(10);
+	temp->fitToScreen(temp->windowStyle->screenMargin(temp->headerPlate >= 0));
 
 	ENGINE->windows().createAndPushWindow<CRClickPopupInt>(temp);
 }
@@ -416,19 +484,36 @@ CInfoBoxPopup::CInfoBoxPopup(Point position, const CGCreature * creature)
 	const auto & style = CMessage::infoWindowStyle();
 	if(creaturePopupScroll())
 	{
-		// 窗口大小仍按原版底图 DIBOXBCK 定（兵种头像、文字的位置都按它排），只把底图藏起来、铺卷轴的宣纸底纹
+		// 兵种头像、文字的位置按原版底图 DIBOXBCK 的大小排，只把底图藏起来、铺宣纸底纹；高度最后按正文收
 		background->disable();
 		scrollTexture = std::make_shared<CFilledTexture>(style.background, Rect(0, 0, pos.w, pos.h));
-		scrollTexture->pos = pos;
+		scrollTexture->pos = Rect::createAround(pos, style.backgroundBleed);
 	}
 	auto creatureTooltip = std::make_shared<CreatureTooltip>(Point(9, 10), creature);
-	if(creaturePopupScroll())
-		creatureTooltip->setTextColor(style.textColor, style.highlightColor);
 	tooltip = creatureTooltip;
+	if(creaturePopupScroll())
+	{
+		creatureTooltip->setTextColor(style.textColor, style.highlightColor);
+		if(style.componentFill)
+			creatureTooltip->setPlate(*style.componentFill, style.componentBorder, style.componentPad);
+
+		// 原版底图的高度够放十来行字；只有三四行时把下面空着的一截收掉，仍以指到的格子为中心
+		constexpr int bottomMargin = 22;
+		if(const auto textBottom = creatureTooltip->textBottom())
+		{
+			const int spare = pos.y + pos.h - (*textBottom + bottomMargin);
+			if(spare > 0)
+			{
+				pos.h -= spare;
+				scrollTexture->pos.h -= spare;
+				moveBy(Point(0, spare / 2));
+			}
+		}
+	}
 
 	addUsedEvents(DRAG_POPUP);
 
-	fitToScreen(10);
+	fitToScreen(style.screenMargin(false));
 }
 
 void CInfoBoxPopup::showAll(Canvas & to)

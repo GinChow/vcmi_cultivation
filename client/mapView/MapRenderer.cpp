@@ -202,9 +202,7 @@ void MapRendererTerrain::renderTile(IMapRendererContext & context, Canvas & targ
 	target.draw(image, Point(0, 0));
 }
 
-/// 图块动画名对应的水面遮罩动画（<名称>_MASK），模组没提供时返回空路径
-/// 模组为图块动画提供的同名辅助动画（如水面遮罩 _MASK、地形分布图 _SPLAT）；没有就返回空
-static AnimationPath tileCompanionPath(const AnimationPath & tiles, const std::string & suffix)
+AnimationPath tileCompanionPath(const AnimationPath & tiles, const std::string & suffix)
 {
 	std::string name = tiles.getName();
 	if(boost::starts_with(name, "SPRITES/"))
@@ -1347,9 +1345,15 @@ uint8_t MapRendererOverlay::checksum(IMapRendererContext & context, const int3 &
 	return result;
 }
 
+/// 交剑记号的编号接在 ADAG 的 50 帧后面
+static constexpr size_t battleMarkOffset = 50;
+
 MapRendererPath::MapRendererPath()
 	: pathNodes(ENGINE->renderHandler().loadAnimation(AnimationPath::builtin("ADAG"), EImageBlitMode::SIMPLE))
 {
+	const AnimationPath marks = AnimationPath::builtin("SPRITES/cultmap/path-battle");
+	if(CResourceHandler::get()->existsResource(marks.toType<EResType::JSON>()))
+		battleMarks = ENGINE->renderHandler().loadAnimation(marks, EImageBlitMode::SIMPLE);
 }
 
 size_t MapRendererPath::selectImageReachability(bool reachableToday, size_t imageIndex)
@@ -1403,8 +1407,13 @@ void MapRendererPath::renderTile(IMapRendererContext & context, Canvas & target,
 {
 	size_t imageID = selectImage(context, coordinates);
 
-	if (imageID < pathNodes->size() && settings["adventure"]["showMovePath"].Bool())
+	if(!settings["adventure"]["showMovePath"].Bool())
+		return;
+
+	if(imageID < battleMarkOffset && imageID < pathNodes->size())
 		target.draw(pathNodes->getImage(imageID), Point(0,0));
+	else if(battleMarks && imageID >= battleMarkOffset && imageID - battleMarkOffset < battleMarks->size())
+		target.draw(battleMarks->getImage(imageID - battleMarkOffset), Point(0,0));
 }
 
 void MapRendererPath::prepareFrame(IMapRendererContext & context)
@@ -1445,7 +1454,12 @@ size_t MapRendererPath::selectImage(IMapRendererContext & context, const int3 & 
 
 	bool reachableToday = iter->turns == 0;
 	if(iter == path->nodes.begin())
+	{
+		// 走到终点会和野怪打起来：画交剑，不画叉
+		if(battleMarks && iter->action == EPathNodeAction::BATTLE && GAME->interface()->cb->guardingCreaturePosition(iter->coord).isValid())
+			return battleMarkOffset + (reachableToday ? 0 : 1);
 		return selectImageCross(reachableToday, iter->coord);
+	}
 
 	auto next = iter + 1;
 	auto prev = iter - 1;

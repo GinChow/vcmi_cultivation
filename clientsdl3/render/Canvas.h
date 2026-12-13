@@ -148,6 +148,12 @@ public:
 	/// renders another canvas onto this canvas with transparency
 	void drawTransparent(const Canvas & image, const Point & pos, double transparency);
 
+	/// 把一张直通 alpha、画在透明底上的小图按整体不透明度 alpha 叠进大地图的地图区（大地图飘字用，2026-12-04）。
+	/// GPU 合成时屏幕层在地图上方每帧挖一个全透明的洞，整层再按直通 alpha 叠到地图上：普通混合写进洞里会得到 (rgb·a, a)，
+	/// 合成时颜色又乘一遍 a，淡出时整块发黑。这里按预乘公式写入，洞里得到 (rgb, a·alpha)，合成一次正好。
+	/// 只该画在地图区里（洞外是不透明界面，预乘写法会偏亮）；软件表面没有洞，按普通 alpha 混合
+	void drawOverMapHole(const Canvas & image, const Point & pos, uint8_t alpha);
+
 	/// renders another canvas onto this canvas with scaling
 	/// smooth：放大时线性插值（小地图水墨样式用，格子边晕开），默认最近邻
 	void drawScaled(const Canvas &image, const Point & pos, const Point & targetSize, bool smooth = false);

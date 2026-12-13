@@ -243,7 +243,7 @@ Point MapRendererBaseContext::objectImageOffset(ObjectInstanceID objectID, const
 {
 	const CGObjectInstance * object = getObject(objectID);
 	int3 offsetTiles(object->anchorPos() - coordinates);
-	return Point(offsetTiles) * Point(32, 32);
+	return Point(offsetTiles) * Point(32, 32) + Point(MapRendererContextState::imageShift(object), 0);
 }
 
 double MapRendererBaseContext::objectTransparency(ObjectInstanceID objectID, const int3 & coordinates) const

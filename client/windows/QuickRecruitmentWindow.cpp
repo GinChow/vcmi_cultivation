@@ -98,7 +98,9 @@ void QuickRecruitmentWindow::initWindow(Rect startupPosition)
 		pos.w += 108 * (creaturesAmount - 3);
 		pos.x -= 55 * (creaturesAmount - 3);
 	}
-	backgroundTexture = std::make_shared<CFilledTexture>(useScrollStyle() ? CMessage::dialogStyle().background : ImagePath::builtin("DIBOXBCK.pcx"), Rect(0, 0, pos.w, pos.h));
+	const auto & style = CMessage::dialogStyle();
+	backgroundTexture = std::make_shared<CFilledTexture>(useScrollStyle() ? style.background : ImagePath::builtin("DIBOXBCK.pcx"),
+		useScrollStyle() ? Rect::createAround(Rect(0, 0, pos.w, pos.h), style.backgroundBleed) : Rect(0, 0, pos.w, pos.h));
 	costBackground = std::make_shared<CPicture>(ImagePath::builtin("QuickRecruitmentWindow/costBackground.png"), pos.w/2-113, 335);
 }
 

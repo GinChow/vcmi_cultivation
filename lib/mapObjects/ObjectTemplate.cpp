@@ -12,6 +12,7 @@
 
 #include "../filesystem/Filesystem.h"
 #include "../filesystem/CBinaryReader.h"
+#include "../json/JsonNode.h"
 #include "../GameLibrary.h"
 #include "../GameConstants.h"
 #include "../constants/StringConstants.h"
@@ -45,6 +46,25 @@ static bool isOnVisitableFromTopList(Obj identifier, int type)
 		Obj::CORPSE
 	};
 	return vstd::find_pos(visitableFromTop, identifier) != -1;
+}
+
+/// 模板掩码里一个字符对应的格子标记（vmap 地图、模组物件配置的 "mask"，以及占格顶替文件共用）
+static ui8 maskCharToTile(char ch)
+{
+	enum { VISIBLE = 1, VISITABLE = 2, BLOCKED = 4 }; // 同 ObjectTemplate::EBlockMapBits（它是私有的）
+	switch (ch)
+	{
+	case ' ' : return 0;
+	case '0' : return 0;
+	case 'V' : return VISIBLE;
+	case 'B' : return VISIBLE | BLOCKED;
+	case 'H' : return BLOCKED;
+	case 'A' : return VISIBLE | BLOCKED | VISITABLE;
+	case 'T' : return BLOCKED | VISITABLE;
+	default:
+		logGlobal->error("Unrecognized char %s in template mask", ch);
+		return 0;
+	}
 }
 
 ObjectTemplate::ObjectTemplate():
@@ -125,6 +145,7 @@ void ObjectTemplate::readTxt(CLegacyConfigParser & parser)
 		visitDir = (8|16|32|64|128);
 
 	readMsk();
+	applyFootprintOverride();
 	recalculate();
 }
 
@@ -178,6 +199,68 @@ void ObjectTemplate::growToMask()
 	}
 }
 
+void ObjectTemplate::applyFootprintOverride()
+{
+	if(animationFile.empty())
+		return;
+
+	const JsonPath resID = JsonPath::builtin("config/footprints/" + animationFile.getName());
+	if(!CResourceHandler::get()->existsResource(resID))
+		return;
+
+	const JsonNode node(resID);
+	const JsonVector & mask = node["mask"].Vector();
+
+	// H3 物件最大 8×6 格（与 readMsk、growToMask 一致）
+	const size_t maskHeight = mask.size();
+	size_t maskWidth = 0;
+	for(const auto & line : mask)
+		vstd::amax(maskWidth, line.String().size());
+
+	if(maskHeight == 0 || maskWidth == 0 || maskHeight > 6 || maskWidth > 8)
+	{
+		logMod->error("Footprint override %s: mask must be 1..8 columns by 1..6 rows, ignored", resID.getName());
+		return;
+	}
+
+	// 只取“挡路”“可访问”两位；哪些格可见不由这个文件定
+	std::vector<std::vector<ui8>> flags(maskHeight, std::vector<ui8>(maskWidth, 0));
+	bool newVisitable = false;
+	for(size_t i = 0; i < maskHeight; i++)
+	{
+		const std::string & line = mask[i].String();
+		for(size_t j = 0; j < line.size(); j++)
+		{
+			const ui8 tile = maskCharToTile(line[j]) & (BLOCKED | VISITABLE);
+			flags[maskHeight - 1 - i][line.size() - 1 - j] = tile;
+			newVisitable = newVisitable || (tile & VISITABLE);
+		}
+	}
+
+	bool oldVisitable = false;
+	size_t oldWidth = 0;
+	for(const auto & row : usedTiles)
+	{
+		oldWidth = std::max(oldWidth, row.size());
+		for(const auto & tile : row)
+			oldVisitable = oldVisitable || (tile & VISITABLE);
+	}
+
+	// 原来能访问的物件，顶替后必须还有入口格，否则它在地图上就再也进不去了
+	if(oldVisitable && !newVisitable)
+	{
+		logMod->error("Footprint override %s: object is visitable but mask has no visitable tile (A or T), ignored", resID.getName());
+		return;
+	}
+
+	const size_t newHeight = std::max(usedTiles.size(), maskHeight);
+	const size_t newWidth = std::max(oldWidth, maskWidth);
+	usedTiles.assign(newHeight, std::vector<ui8>(newWidth, VISIBLE));
+	for(size_t y = 0; y < maskHeight; ++y)
+		for(size_t x = 0; x < maskWidth; ++x)
+			usedTiles[y][x] |= flags[y][x];
+}
+
 void ObjectTemplate::readMap(CBinaryReader & reader)
 {
 	animationFile = AnimationPath::builtin(reader.readBaseString());
@@ -227,6 +310,7 @@ void ObjectTemplate::readMap(CBinaryReader & reader)
 
 	reader.skip(16);
 	readMsk();
+	applyFootprintOverride();
 
 	afterLoadFixup();
 	recalculate();
@@ -268,23 +352,6 @@ void ObjectTemplate::readJson(const JsonNode &node, const bool withTerrain)
 		}
 	}
 
-	auto charToTile = [&](const char & ch) -> ui8
-	{
-		switch (ch)
-		{
-		case ' ' : return 0;
-		case '0' : return 0;
-		case 'V' : return VISIBLE;
-		case 'B' : return VISIBLE | BLOCKED;
-		case 'H' : return BLOCKED;
-		case 'A' : return VISIBLE | BLOCKED | VISITABLE;
-		case 'T' : return BLOCKED | VISITABLE;
-		default:
-			logGlobal->error("Unrecognized char %s in template mask", ch);
-			return 0;
-		}
-	};
-
 	const JsonVector & mask = node["mask"].Vector();
 
 	size_t height = mask.size();
@@ -298,11 +365,12 @@ void ObjectTemplate::readJson(const JsonNode &node, const bool withTerrain)
 	{
 		const std::string & line = mask[i].String();
 		for(size_t j = 0; j < line.size(); j++)
-			usedTiles[mask.size() - 1 - i][line.size() - 1 - j] = charToTile(line[j]);
+			usedTiles[mask.size() - 1 - i][line.size() - 1 - j] = maskCharToTile(line[j]);
 	}
 
 	printPriority = static_cast<si32>(node["zIndex"].Float());
 
+	applyFootprintOverride();
 	growToMask();
 	afterLoadFixup();
 	recalculate();

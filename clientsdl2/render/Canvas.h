@@ -108,6 +108,10 @@ public:
 	/// renders another canvas onto this canvas with transparency
 	void drawTransparent(const Canvas & image, const Point & pos, double transparency);
 
+	/// 把一张直通 alpha 的小图按整体不透明度 alpha 叠进大地图的地图区（大地图飘字用）。
+	/// SDL3 后端在 GPU 合成时按预乘公式写进地图区的透明洞；本后端没有 GPU 地图层，等同 drawTransparent
+	void drawOverMapHole(const Canvas & image, const Point & pos, uint8_t alpha);
+
 	/// renders another canvas onto this canvas with scaling
 	/// smooth 只在 SDL3 后端生效（线性插值），本后端始终最近邻
 	void drawScaled(const Canvas &image, const Point & pos, const Point & targetSize, bool smooth = false);

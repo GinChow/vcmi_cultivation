@@ -145,6 +145,11 @@ void Canvas::drawTransparent(const Canvas & image, const Point & pos, double tra
 	SDL_SetSurfaceBlendMode(image.surface, oldMode);
 }
 
+void Canvas::drawOverMapHole(const Canvas & image, const Point & pos, uint8_t alpha)
+{
+	drawTransparent(image, pos, alpha / 255.0);
+}
+
 void Canvas::drawScaled(const Canvas & image, const Point & pos, const Point & targetSize, bool /*smooth*/)
 {
 	SDL_Rect targetRect = CSDL_Ext::toSDL(Rect(transformPos(pos), transformSize(targetSize)));

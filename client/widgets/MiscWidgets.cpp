@@ -347,6 +347,9 @@ GarrisonLayout GarrisonLayout::read(const JsonNode & node, const GarrisonLayout 
 	if(node["layout"].isString() && layouts.count(node["layout"].String()))
 		result.layout = layouts.at(node["layout"].String());
 
+	if(node["secondRow"].isStruct())
+		result.secondRow = WidgetLayout::point(node["secondRow"], Point());
+
 	// 兵数字幕：写了 "count" 才接管，缺的项按所选排法的原版画法补齐
 	if(node["count"].isStruct())
 		result.count = WidgetLayout::TextStyle::read(node["count"], fallback.count.value_or(garrisonCountOriginal(result.layout)));
@@ -571,7 +574,7 @@ CInteractableHeroTooltip::CInteractableHeroTooltip(Point pos, const CGHeroInstan
 
 	OBJECT_CONSTRUCTION;
 	const auto & cfg = layout.garrison;
-	garrison = std::make_shared<CGarrisonInt>(pos + cfg.position, cfg.interval, Point(0, 0), hero, nullptr, true, true, cfg.layout, cfg.count);
+	garrison = std::make_shared<CGarrisonInt>(pos + cfg.position, cfg.interval, Point(0, 0), hero, nullptr, true, true, cfg.layout, cfg.count, cfg.secondRow);
 }
 
 void CInteractableHeroTooltip::init(const InfoAboutHero & hero, const HeroTooltipLayout & layout)
@@ -653,7 +656,7 @@ CInteractableTownTooltip::CInteractableTownTooltip(Point pos, const CGTownInstan
 
 	OBJECT_CONSTRUCTION;
 	const auto & cfg = layout.garrison;
-	garrison = std::make_shared<CGarrisonInt>(pos + cfg.position, cfg.interval, Point(0, 0), town->getUpperArmy(), nullptr, true, true, cfg.layout, cfg.count);
+	garrison = std::make_shared<CGarrisonInt>(pos + cfg.position, cfg.interval, Point(0, 0), town->getUpperArmy(), nullptr, true, true, cfg.layout, cfg.count, cfg.secondRow);
 }
 
 void CInteractableTownTooltip::init(const CGTownInstance * town, const TownTooltipLayout & layout)
@@ -753,6 +756,31 @@ void CreatureTooltip::setTextColor(const ColorRGBA & color, const ColorRGBA & hi
 {
 	tooltipTextbox->label->setColor(color);
 	tooltipTextbox->label->highlightColor = highlight;
+}
+
+void CreatureTooltip::setPlate(const ColorRGBA & fill, const ColorRGBA & border, int pad)
+{
+	plateFill = fill;
+	plateBorder = border;
+	platePad = pad;
+}
+
+std::optional<int> CreatureTooltip::textBottom() const
+{
+	if(tooltipTextbox->slider)
+		return std::nullopt;
+	return tooltipTextbox->label->pos.y + tooltipTextbox->label->textSize.y;
+}
+
+void CreatureTooltip::showAll(Canvas & to)
+{
+	if(plateFill)
+	{
+		const Rect plate = Rect::createAround(creatureImage->pos, platePad);
+		to.drawColorBlended(plate, *plateFill);
+		to.drawBorder(plate, plateBorder);
+	}
+	CIntObject::showAll(to);
 }
 
 void CreatureTooltip::show(Canvas & to)

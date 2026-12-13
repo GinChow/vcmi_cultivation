@@ -220,10 +220,15 @@ std::shared_ptr<CIntObject> AdventureMapWidget::buildMapContainer(const JsonNode
 		auto widget = buildWidget(entry);
 
 		addWidget(entry["name"].String(), widget);
+		// 嵌套容器不满足 exists 条件时返回空指针：和顶层一样只登记名字，不挂进父容器
+		if(!widget)
+			continue;
 		result->ownedChildren.push_back(widget);
 
 		// FIXME: remove cast and replace it with better check
-		if (std::dynamic_pointer_cast<CLabel>(widget) || std::dynamic_pointer_cast<CLabelGroup>(widget))
+		// 状态栏虽是 CLabel，却和别的部件一样按 readTargetArea 取了绝对坐标，不能再按容器位置平移（放进容器时会被挪出屏幕）
+		const bool relativeLabel = std::dynamic_pointer_cast<CLabel>(widget) && !std::dynamic_pointer_cast<CGStatusBar>(widget);
+		if (relativeLabel || std::dynamic_pointer_cast<CLabelGroup>(widget))
 			result->addChild(widget.get(), true);
 		else
 			result->addChild(widget.get(), false);

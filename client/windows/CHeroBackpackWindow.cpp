@@ -38,10 +38,25 @@ static const JsonNode & backpackLayout()
 	return WidgetLayout::cached("config/widgets/gameWindows.json")["backpack"];
 }
 
-/// 储物袋“快取”小窗（长按法器格弹出）改用信息弹窗的宣纸卷轴样式：布局 "quickScroll": true 且模组给了弹窗样式时
-static bool quickBackpackScroll()
+/// 储物袋“快取”小窗（Shift 点或长按装备格弹出）的模组布局：backpack 节里的 "quick"
+/// "style": 外观 JSON 路径（格式同 config/widgets/infoWindow.json：平铺底纹、八块外框、边距），给了就铺这份底纹、外沿画这份外框；
+/// "padding": 格子离窗口四边的像素（不给时按原版：左、上 5，右 7，下 2）；
+/// "slot": 每格底图（换掉修士界面的 heroWindow/artifactSlotEmpty），"filler": 末行空位补的格底（不给就不补）；
+/// "tab": {"image", "y", "text": {"font", "color"}} 顶边正中的题签牌，y 是牌顶离窗口上沿的像素（负数在窗外），
+/// 字写在牌的正中，写什么按点开的装备格查 "slotNames": {"装备格编号": "字"}，查不到就不画题签
+static const JsonNode & quickLayout()
 {
-	return backpackLayout()["quickScroll"].Bool() && CMessage::infoWindowStyle().custom;
+	return backpackLayout()["quick"];
+}
+
+/// 布局 "quick.style" 指的外观；没给或文件不存在时 nullptr（原版 DIBOXBCK 加玩家色边）
+static const InfoWindowStyle * quickStyle()
+{
+	const JsonNode & style = quickLayout()["style"];
+	if(!style.isString())
+		return nullptr;
+	const InfoWindowStyle & loaded = CMessage::namedStyle(style.String());
+	return loaded.custom ? &loaded : nullptr;
 }
 
 CHeroBackpackWindow::CHeroBackpackWindow(const CGHeroInstance * hero, const std::vector<CArtifactsOfHeroPtr> & artsSets)
@@ -154,12 +169,19 @@ void CHeroBackpackWindow::keyPressed(EShortcut key)
 }
 
 CHeroQuickBackpackWindow::CHeroQuickBackpackWindow(const CGHeroInstance * hero, ArtifactPosition targetSlot)
+	: style(quickStyle())
 {
 	OBJECT_CONSTRUCTION;
 
-	stretchedBackground = std::make_shared<CFilledTexture>(quickBackpackScroll() ? CMessage::infoWindowStyle().background : ImagePath::builtin("DIBOXBCK"), Rect(0, 0, 0, 0));
+	const JsonNode & layout = quickLayout();
+	stretchedBackground = std::make_shared<CFilledTexture>(style ? style->background : ImagePath::builtin("DIBOXBCK"), Rect(0, 0, 0, 0));
+	if(style)
+		stretchedBackground->recActions &= ~SHOWALL; // 自带外观时纸芯由 showAll 先画，外框压在纸芯边上，格子和题签再画在外框上
 	arts = std::make_shared<CArtifactsOfHeroQuickBackpack>(targetSlot);
-	arts->moveBy(Point(windowMargin, windowMargin));
+	arts->setSlotImages(WidgetLayout::image(layout["slot"], ImagePath()), WidgetLayout::image(layout["filler"], ImagePath()));
+	const bool padded = layout["padding"].isNumber();
+	const int padding = padded ? static_cast<int>(layout["padding"].Integer()) : windowMargin;
+	arts->moveBy(Point(padding, padding));
 	arts->clickPressedCallback = [this](const CArtPlace & artPlace, const Point & cursorPosition)
 	{
 		if(const auto curHero = arts->getHero())
@@ -169,8 +191,40 @@ CHeroQuickBackpackWindow::CHeroQuickBackpackWindow(const CGHeroInstance * hero, 
 	arts->setHero(hero);
 	addUsedEvents(GESTURE);
 	addUsedEvents(LCLICK);
-	pos.w = stretchedBackground->pos.w = arts->pos.w + 2 * windowMargin;
-	pos.h = stretchedBackground->pos.h = arts->pos.h + windowMargin;
+	if(padded)
+	{
+		// 格距 46 里含 2 像素格缝，最后一列、最后一行后面的缝不算，四边留一样宽
+		const int slotGap = 2;
+		pos.w = stretchedBackground->pos.w = arts->pos.w - slotGap + 2 * padding;
+		pos.h = stretchedBackground->pos.h = arts->pos.h - slotGap + 2 * padding;
+	}
+	else
+	{
+		pos.w = stretchedBackground->pos.w = arts->pos.w + 2 * windowMargin;
+		pos.h = stretchedBackground->pos.h = arts->pos.h + windowMargin;
+	}
+
+	screenMargin = 15;
+	if(style)
+		screenMargin = std::max({screenMargin, style->marginLeft, style->marginTop, style->marginRight, style->marginBottom});
+
+	const JsonNode & tabNode = layout["tab"];
+	const JsonNode & tabText = layout["slotNames"][std::to_string(targetSlot.num)];
+	if(tabNode.isStruct() && tabText.isString() && !tabText.String().empty())
+	{
+		const int tabY = static_cast<int>(tabNode["y"].Integer());
+		tab = std::make_shared<CPicture>(WidgetLayout::image(tabNode["image"], ImagePath()), Point(0, tabY));
+		tab->moveBy(Point((pos.w - tab->pos.w) / 2, 0));
+		tabLabel = WidgetLayout::label(tabNode["text"], Point(pos.w / 2, tabY + tab->pos.h / 2), FONT_MEDIUM, ETextAlignment::CENTER,
+			Colors::YELLOW, tabText.String());
+		screenMargin = std::max(screenMargin, -tabY);
+	}
+}
+
+void CHeroQuickBackpackWindow::placeAt(const Point & cursorPosition)
+{
+	moveTo(cursorPosition - Point(1, 1));
+	fitToScreen(screenMargin);
 }
 
 void CHeroQuickBackpackWindow::gesture(bool on, const Point & initialPosition, const Point & finalPosition)
@@ -201,8 +255,11 @@ void CHeroQuickBackpackWindow::showAll(Canvas & to)
 		close();
 		return;
 	}
-	if(quickBackpackScroll())
-		CMessage::drawInfoWindowBorder(GAME->interface()->playerID, to, pos.x, pos.y, pos.w, pos.h);
+	if(style)
+	{
+		stretchedBackground->showAll(to);
+		CMessage::drawInfoWindowBorder(*style, GAME->interface()->playerID, to, pos.x, pos.y, pos.w, pos.h);
+	}
 	else
 		CMessage::drawBorder(PlayerColor(GAME->interface()->playerID), to, pos.w + 28, pos.h + 29, pos.x - 14, pos.y - 15);
 	CIntObject::showAll(to);

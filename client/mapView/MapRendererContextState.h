@@ -68,6 +68,11 @@ public:
 	void addMovingObject(const CGObjectInstance * object, const int3 & tileFrom, const int3 & tileDest);
 	void removeObject(const CGObjectInstance * object);
 
+	/// 野怪的地图图往右挪多少（原版像素，0～32，2026-12-11）：动画 JSON 里的 "mapShiftX"。
+	/// 野怪的图占 2×2 格、站在右下那格；动作幅度大的妖兽导图时被画布右边挤得偏左，看不清站在哪一格，用它挪回自己那格正中。
+	/// 挪过之后图会伸进右邻一列格子，那一列也要登记这件物件（见 stampObject）
+	static int imageShift(const CGObjectInstance * object);
+
 private:
 	void updateVisibleObjects(const int3 & tile);
 

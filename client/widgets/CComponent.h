@@ -36,6 +36,10 @@ public:
 private:
 	std::vector<std::shared_ptr<CLabel>> lines;
 
+	/// 图标垫板（见 CComponentBox::setPlate），没设时为空
+	std::optional<ColorRGBA> plateFill;
+	ColorRGBA plateBorder;
+
 	size_t getIndex() const;
 	std::vector<AnimationPath> getFileName() const;
 	void setSurface(const AnimationPath & defName, int imgPos);
@@ -61,6 +65,19 @@ public:
 
 	/// 改说明文字颜色（宣纸底弹窗用墨色）
 	void setTextColor(const ColorRGBA & color);
+	/// 图标四边外扩 pad 像素垫一块 fill 色、描一道 border 色；选中框也改画在垫板边上
+	void setPlate(const ColorRGBA & fill, const ColorRGBA & border, int pad);
+	/// 去掉图标下面的说明文字（名字已经写在别处时）
+	void dropSubtitle();
+	/// 图标有没有素材（缺图时大小是 0）
+	bool hasPicture() const;
+
+	void showAll(Canvas & to) override;
+
+protected:
+	/// 垫板（或原版选中框）比图标外扩的像素
+	int platePad = 1;
+	bool hasPlate() const { return plateFill.has_value(); }
 };
 
 /// component that can be selected or deselected
@@ -120,6 +137,8 @@ public:
 
 	/// 改所有组件说明文字和“或”字的颜色
 	void setTextColor(const ColorRGBA & color);
+	/// 给所有组件的图标加垫板
+	void setPlate(const ColorRGBA & fill, const ColorRGBA & border, int pad);
 	/// 组件状态变化时（选中、悬停）连同本框一起交给上层窗口重画
 	void setRedrawParentAll(bool on);
 	/// 改所有可选组件选中框的颜色（宣纸底上原版亮黄框太刺眼）

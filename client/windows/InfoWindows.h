@@ -49,8 +49,13 @@ public:
 	std::vector<std::shared_ptr<CButton>> buttons;
 
 	uint32_t closeTimeLeft = 0; // ms, 0 keeps the window open until a button is pressed
-	/// 构造时按 CMessage::dialogStyle 取定的外观（城镇里是青绿金碧，别处是宣纸卷轴），底纹、边框、字色、按钮都按它
+	/// 构造时按 CMessage::dialogStyle 取定的外观，底纹、边框、字色、按钮都按它
 	const InfoWindowStyle * windowStyle = nullptr;
+	/// 骑缝题签上的字和用哪一块牌（外观没有题签、正文没有单独一行的标题时 -1）
+	std::string headerText;
+	int headerPlate = -1;
+	/// 没有按钮、只带一张图的小框：图在左、字在右（外观 "sidePopup"）
+	bool sideLayout = false;
 
 	void close() override;
 	void showAll(Canvas & to) override;
@@ -69,6 +74,8 @@ public:
 protected:
 	/// 按 windowStyle 套用文字色、高亮色、组件文字色（在 drawIWindow 排版之前调用）
 	void applyStyle();
+	/// 正文开头独占一行的 {标题} 提到骑缝题签上，返回剩下的正文；外观没有题签、没有这样的标题时原样返回
+	std::string liftHeader(const std::string & source);
 
 public:
 	~CInfoWindow();

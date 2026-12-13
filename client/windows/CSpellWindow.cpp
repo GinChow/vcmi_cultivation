@@ -62,7 +62,11 @@ static const std::array schoolTabOrder =
 };
 
 /// 大法术书布局（模组换皮用，如 cultivation-ui 的 config/widgets/gameWindows.json 里的 "spellbook" 节）：
-/// 底部斗法/行旅/灵力/关闭四个可点区与搜索框、状态栏、灵力数字的位置，法术格字色，斗法/行旅标记图。
+/// 底部斗法/行旅/灵力/关闭四个可点区与搜索框、状态栏、灵力数字的位置，法术格字色，斗法/行旅标记图；
+/// "spells"：24 个法术格的排布 {"x","y": 左页第一格, "stepX","stepY": 步长, "rightX": 右页第一列, "w","h": 格子可点的大小,
+/// "name","level","cost": 格里三行字（位置相对格子左上角，字号）}；"schoolHeader"：各系首页题头的位置；
+/// "schoolTab"：系别标签图（SpelTab）的位置，"schoolAreas"：五个系别标签的可点区（风、土、火、水、全）；
+/// "turnLeft"、"turnRight"：翻页钮的位置。
 /// 只用于大法术书（各位置按 800×600 的大书量的）；小法术书和没有布局文件时都按原版。
 static const JsonNode & spellbookLayout(bool isBigSpellbook)
 {
@@ -248,17 +252,22 @@ CSpellWindow::CSpellWindow(const CGHeroInstance * _myHero, CPlayerInterface * _m
 
 	//numbers of spell pages computed
 
-	leftCorner = std::make_shared<CPicture>(ImagePath::builtin("SpelTrnL.bmp"), 97 + offL, 77 + offT);
-	rightCorner = std::make_shared<CPicture>(ImagePath::builtin("SpelTrnR.bmp"), 487 + offR, 72 + offT);
+	const Point turnLeftPos = WidgetLayout::point(layout["turnLeft"], Point(97 + offL, 77 + offT));
+	const Point turnRightPos = WidgetLayout::point(layout["turnRight"], Point(487 + offR, 72 + offT));
+	const Point schoolTabPos = WidgetLayout::point(layout["schoolTab"], Point(524 + offR, 88));
+	const Point schoolHeaderPos = WidgetLayout::point(layout["schoolHeader"], Point(117 + offL, 74 + offT));
 
-	schoolTab = std::make_shared<CAnimImage>(AnimationPath::builtin("SpelTab"), getAnimFrameFromSchool(selectedTab), 0, 524 + offR, 88);
+	leftCorner = std::make_shared<CPicture>(ImagePath::builtin("SpelTrnL.bmp"), turnLeftPos);
+	rightCorner = std::make_shared<CPicture>(ImagePath::builtin("SpelTrnR.bmp"), turnRightPos);
+
+	schoolTab = std::make_shared<CAnimImage>(AnimationPath::builtin("SpelTab"), getAnimFrameFromSchool(selectedTab), 0, schoolTabPos.x, schoolTabPos.y);
 	int customSchoolCount = customSpellSchools.size();
 	int yStart = 93;
 	int yEnd = yStart + (std::min(customSchoolCount, isBigSpellbook ? MAX_CUSTOM_SPELL_SCHOOLS_BIG : MAX_CUSTOM_SPELL_SCHOOLS) - 1) * 62;
 	int denom = std::max(customSchoolCount - 1, 1);
 	for(int i = 0; i < customSchoolCount; i++)
 		schoolTabCustom.push_back(std::make_shared<CAnimImage>(LIBRARY->spellSchoolHandler->getById(customSpellSchools[i])->getSchoolBookmarkPath(), i == 0 ? 0 : 1, 0, isBigSpellbook ? 0 : 15, yStart + ((yEnd - yStart) * i) / denom));
-	schoolPicture = std::make_shared<CAnimImage>(AnimationPath::builtin("Schools"), 0, 0, 117 + offL, 74 + offT);
+	schoolPicture = std::make_shared<CAnimImage>(AnimationPath::builtin("Schools"), 0, 0, schoolHeaderPos.x, schoolHeaderPos.y);
 
 	mana = WidgetLayout::label(layout["mana"], Point(435 + (isBigSpellbook ? 159 : 0), 426 + offB), FONT_SMALL, ETextAlignment::CENTER, jadeTheme ? ColorRGBA(243, 240, 231) : Colors::YELLOW, std::to_string(myHero->mana));
 
@@ -281,17 +290,24 @@ CSpellWindow::CSpellWindow(const CGHeroInstance * _myHero, CPlayerInterface * _m
 	interactiveAreas.push_back(std::make_shared<InteractiveArea>( areaRect("battle", Rect( 221 + (isBigSpellbook ? 43 : 0), 405 + offB, isBigSpellbook ? 60 : 36, 56)), std::bind(&CSpellWindow::fbattleSpellsb, this),    453, this));
 	interactiveAreas.push_back(std::make_shared<InteractiveArea>( areaRect("adventure", Rect( 355 + (isBigSpellbook ? 110 : 0), 405 + offB, isBigSpellbook ? 60 : 36, 56)), std::bind(&CSpellWindow::fadvSpellsb,    this),    452, this));
 	interactiveAreas.push_back(std::make_shared<InteractiveArea>( areaRect("mana", Rect( 418 + (isBigSpellbook ? 142 : 0), 405 + offB, isBigSpellbook ? 60 : 36, 56)), std::bind(&CSpellWindow::fmanaPtsb,      this),    459, this));
-	interactiveAreas.push_back(std::make_shared<InteractiveArea>( schoolRect + Point(0, 0),   std::bind(&CSpellWindow::selectSchool,   this, SpellSchool::AIR), 454, this));
-	interactiveAreas.push_back(std::make_shared<InteractiveArea>( schoolRect + Point(0, 57),  std::bind(&CSpellWindow::selectSchool,   this, SpellSchool::EARTH), 457, this));
-	interactiveAreas.push_back(std::make_shared<InteractiveArea>( schoolRect + Point(0, 116), std::bind(&CSpellWindow::selectSchool,   this, SpellSchool::FIRE), 455, this));
-	interactiveAreas.push_back(std::make_shared<InteractiveArea>( schoolRect + Point(0, 176), std::bind(&CSpellWindow::selectSchool,   this, SpellSchool::WATER), 456, this));
-	interactiveAreas.push_back(std::make_shared<InteractiveArea>( schoolRect + Point(0, 236), std::bind(&CSpellWindow::selectSchool,   this, SpellSchool::ANY), 458, this));
+	auto schoolArea = [&](size_t index, int offset)
+	{
+		const auto & rects = layout["schoolAreas"];
+		if(rects.isVector() && index < rects.Vector().size())
+			return WidgetLayout::rect(rects.Vector()[index], Rect()) + pos.topLeft();
+		return schoolRect + Point(0, offset);
+	};
+	interactiveAreas.push_back(std::make_shared<InteractiveArea>( schoolArea(0, 0),   std::bind(&CSpellWindow::selectSchool,   this, SpellSchool::AIR), 454, this));
+	interactiveAreas.push_back(std::make_shared<InteractiveArea>( schoolArea(1, 57),  std::bind(&CSpellWindow::selectSchool,   this, SpellSchool::EARTH), 457, this));
+	interactiveAreas.push_back(std::make_shared<InteractiveArea>( schoolArea(2, 116), std::bind(&CSpellWindow::selectSchool,   this, SpellSchool::FIRE), 455, this));
+	interactiveAreas.push_back(std::make_shared<InteractiveArea>( schoolArea(3, 176), std::bind(&CSpellWindow::selectSchool,   this, SpellSchool::WATER), 456, this));
+	interactiveAreas.push_back(std::make_shared<InteractiveArea>( schoolArea(4, 236), std::bind(&CSpellWindow::selectSchool,   this, SpellSchool::ANY), 458, this));
 	int iaHeight = customSchoolCount > 1 ? std::min((yEnd - yStart) / denom, 60) : 60;
 	for(int i = 0; i < customSchoolCount; i++)
 		interactiveAreas.push_back(std::make_shared<InteractiveArea>(Rect(schoolTabCustom[i]->pos.topLeft(), Point(80, iaHeight)), std::bind(&CSpellWindow::selectSchool, this, customSpellSchools[i]), LIBRARY->spellSchoolHandler->getById(customSpellSchools[i])->getNameTextID(), this));
 
-	leftCornerArea = std::make_shared<InteractiveArea>( Rect(  97 + offL + pos.x, 77 + offT + pos.y, leftCorner->pos.h,  leftCorner->pos.w  ), std::bind(&CSpellWindow::fLcornerb, this), 450, this);
-	rightCornerArea = std::make_shared<InteractiveArea>( Rect( 487 + offR + pos.x, 72 + offT + pos.y, rightCorner->pos.h, rightCorner->pos.w ), std::bind(&CSpellWindow::fRcornerb, this), 451, this);
+	leftCornerArea = std::make_shared<InteractiveArea>( Rect( turnLeftPos + pos.topLeft(), Point(leftCorner->pos.h, leftCorner->pos.w) ), std::bind(&CSpellWindow::fLcornerb, this), 450, this);
+	rightCornerArea = std::make_shared<InteractiveArea>( Rect( turnRightPos + pos.topLeft(), Point(rightCorner->pos.h, rightCorner->pos.w) ), std::bind(&CSpellWindow::fRcornerb, this), 451, this);
 
 	// 斗法/行旅标记（布局给了才有）：两张图各自带字，按当前模式只显示一张
 	if(layout["modeMarker"].isStruct())
@@ -304,8 +320,19 @@ CSpellWindow::CSpellWindow(const CGHeroInstance * _myHero, CPlayerInterface * _m
 	int xpos = 117 + offL + pos.x;
 	int ypos = 90 + offT + pos.y;
 
+	const auto & grid = layout["spells"];
 	for(int v=0; v<spellsPerPage; ++v)
 	{
+		if(grid.isStruct())
+		{
+			// 换皮布局：左右两页各 3 列 4 行
+			const int cell = v % (spellsPerPage / 2);
+			const int firstX = static_cast<int>(grid[v < spellsPerPage / 2 ? "x" : "rightX"].Integer());
+			const Point cellPos(firstX + static_cast<int>(grid["stepX"].Integer()) * (cell % 3), static_cast<int>(grid["y"].Integer()) + static_cast<int>(grid["stepY"].Integer()) * (cell / 3));
+			spellAreas[v] = std::make_shared<SpellArea>(Rect(cellPos + pos.topLeft(), Point(grid["w"].Integer(), grid["h"].Integer())), this);
+			continue;
+		}
+
 		spellAreas[v] = std::make_shared<SpellArea>( Rect(xpos, ypos, 65, 78), this);
 
 		if(v == (spellsPerPage / 2) - 1) //to right page
@@ -639,7 +666,7 @@ void CSpellWindow::setSchoolImages(SpellSchool school)
 	}
 	else
 	{
-		schoolTabAnyDisabled = std::make_shared<CPicture>(ImagePath::builtin("SpelTabNone.png"), 524 + offR, 88);
+		schoolTabAnyDisabled = std::make_shared<CPicture>(ImagePath::builtin("SpelTabNone.png"), WidgetLayout::point(spellbookLayout(isBigSpellbook)["schoolTab"], Point(524 + offR, 88)));
 		schoolTab->visible = false;
 	}
 
@@ -658,7 +685,7 @@ void CSpellWindow::setSchoolImages(SpellSchool school)
 	
 	schoolPictureCustom.reset();
 	if(!isLegacySpellSchool(school) && currentPage == 0) // on later pages the header would cover spells
-		schoolPictureCustom = std::make_shared<CPicture>(LIBRARY->spellSchoolHandler->getById(school)->getSchoolHeaderPath(), 117 + offL, 74 + offT);
+		schoolPictureCustom = std::make_shared<CPicture>(LIBRARY->spellSchoolHandler->getById(school)->getSchoolHeaderPath(), WidgetLayout::point(spellbookLayout(isBigSpellbook)["schoolHeader"], Point(117 + offL, 74 + offT)));
 }
 
 void CSpellWindow::setCurrentPage(int value)
@@ -759,9 +786,10 @@ CSpellWindow::SpellArea::SpellArea(Rect pos, CSpellWindow * owner)
 	image = std::make_shared<CAnimImage>(AnimationPath::builtin("Spells"), 0, 0);
 	image->visible = false;
 
-	name = std::make_shared<CLabel>(39, 70, FONT_TINY, ETextAlignment::CENTER);
-	level = std::make_shared<CLabel>(39, 82, FONT_TINY, ETextAlignment::CENTER);
-	cost = std::make_shared<CLabel>(39, 94, FONT_TINY, ETextAlignment::CENTER);
+	const auto & layout = spellbookLayout(owner->isBigSpellbook)["spells"];
+	name = WidgetLayout::label(layout["name"], Point(39, 70), FONT_TINY, ETextAlignment::CENTER, Colors::WHITE);
+	level = WidgetLayout::label(layout["level"], Point(39, 82), FONT_TINY, ETextAlignment::CENTER, Colors::WHITE);
+	cost = WidgetLayout::label(layout["cost"], Point(39, 94), FONT_TINY, ETextAlignment::CENTER, Colors::WHITE);
 
 	for(auto l : {name, level, cost})
 		l->setAutoRedraw(false);

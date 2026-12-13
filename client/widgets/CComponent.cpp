@@ -135,6 +135,35 @@ void CComponent::setTextColor(const ColorRGBA & color)
 		line->setColor(color);
 }
 
+void CComponent::setPlate(const ColorRGBA & fill, const ColorRGBA & border, int pad)
+{
+	plateFill = fill;
+	plateBorder = border;
+	platePad = pad;
+}
+
+void CComponent::dropSubtitle()
+{
+	lines.clear();
+	pos = image->pos;
+}
+
+bool CComponent::hasPicture() const
+{
+	return image->pos.w > 1 && image->pos.h > 1;
+}
+
+void CComponent::showAll(Canvas & to)
+{
+	if(plateFill && hasPicture())
+	{
+		const Rect plate = Rect::createAround(image->pos, platePad);
+		to.drawColorBlended(plate, *plateFill);
+		to.drawBorder(plate, plateBorder);
+	}
+	CIntObject::showAll(to);
+}
+
 std::vector<AnimationPath> CComponent::getFileName() const
 {
 	static const std::array<std::string, 4>  primSkillsArr = {"PSKIL32",        "PSKIL32",        "PSKIL42",        "PSKILL"};
@@ -437,7 +466,7 @@ void CSelectableComponent::showAll(Canvas & to)
 	CComponent::showAll(to);
 	if(selected)
 	{
-		to.drawBorder(Rect::createAround(image->pos, 1), selectionColor);
+		to.drawBorder(Rect::createAround(image->pos, platePad), selectionColor, hasPlate() ? 2 : 1);
 	}
 }
 
@@ -643,6 +672,12 @@ void CComponentBox::setSelectionColor(const ColorRGBA & color)
 	for(auto & comp : components)
 		if(auto selectable = std::dynamic_pointer_cast<CSelectableComponent>(comp))
 			selectable->selectionColor = color;
+}
+
+void CComponentBox::setPlate(const ColorRGBA & fill, const ColorRGBA & border, int pad)
+{
+	for(auto & comp : components)
+		comp->setPlate(fill, border, pad);
 }
 
 void CComponentBox::setRedrawParentAll(bool on)
