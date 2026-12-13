@@ -214,6 +214,8 @@ public:
 
 	/// Changes position on map to center selected location
 	void centerOnTile(int3 on);
+	/// 屏幕上这一点压着大地图浮件（水墨武侠界面地图铺满整屏，浮件下面的地图不接事件）
+	bool isHudAt(const Point & position) const;
 	void centerOnObject(const CGObjectInstance *obj);
 
 	/// tile the map view is currently centered on

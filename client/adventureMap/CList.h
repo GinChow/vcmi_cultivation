@@ -13,6 +13,8 @@
 #include "../../lib/FunctionList.h"
 #include "../../lib/filesystem/ResourcePath.h"
 
+#include "InkHud.h"
+
 class CGHeroInstance;
 class CGTownInstance;
 
@@ -20,6 +22,25 @@ class CListBox;
 class CButton;
 class CAnimImage;
 class IImage;
+
+/// 名册项换样式（水墨武侠大地图，概念图 01）：布局 JSON 名册控件的 "itemStyle"，不写时按原版。
+/// 英雄项：垫底图 + 圆头像 + 框；城镇项：垫底图 + 城镇图 + 框 + 大殿阶 + 城名。坐标都相对项左上角
+struct ListItemStyle
+{
+	Point size;               ///< 一项（点击区）的尺寸
+	Rect face;                ///< 头像 / 城镇图的位置
+	std::string faceDir;      ///< 圆形头像目录（InkHud::loadRoundFace / loadRoundTown），没有圆图时取原版头像铺满裁切
+	InkHud::Sprite under;     ///< 头像底下垫的图
+	InkHud::Sprite frame;     ///< 盖在头像上的框
+	std::vector<InkHud::Sprite> levelUnder; ///< 城镇项按大殿阶（0 村～3 都城）换垫底格，写了时代替 under
+	InkHud::Sprite selection; ///< 选中时盖的框
+	InkHud::Sprite empty;     ///< 空位
+	std::optional<WidgetLayout::TextStyle> name;  ///< 城镇名
+	std::optional<WidgetLayout::TextStyle> level; ///< 城镇大殿阶（“四阶”）
+
+	/// node 不是对象时返回空（按原版）
+	static std::shared_ptr<const ListItemStyle> fromJson(const JsonNode & node);
+};
 
 /// Base UI Element for hero\town lists
 class CList : public Scrollable
@@ -73,8 +94,10 @@ private:
 
 protected:
 	std::shared_ptr<CListBox> listBox;
+	/// 换样式时不为空；此时名册不涂黑底（浮在地图上）
+	std::shared_ptr<const ListItemStyle> itemStyle;
 
-	CList(int size, Rect widgetDimensions);
+	CList(int size, Rect widgetDimensions, std::shared_ptr<const ListItemStyle> style = nullptr);
 
 	void createList(Point firstItemPosition, Point itemPositionDelta, size_t listAmount);
 
@@ -92,6 +115,8 @@ public:
 
 	/// return index of currently selected element
 	int getSelectedIndex();
+	/// 名册项样式（布局 "itemStyle"），按原版时为空
+	const ListItemStyle * getItemStyle() const { return itemStyle.get(); }
 
 	void setScrollUpButton(std::shared_ptr<CButton> button);
 	void setScrollDownButton(std::shared_ptr<CButton> button);
@@ -117,8 +142,9 @@ class CHeroList	: public CList
 		std::shared_ptr<CAnimImage> movement;
 		std::shared_ptr<CAnimImage> mana;
 		std::shared_ptr<CPicture> portrait;
+		std::shared_ptr<CPicture> styled;
 	public:
-		CEmptyHeroItem();
+		explicit CEmptyHeroItem(const ListItemStyle * style = nullptr);
 	};
 
 	class CHeroItem : public CListItem
@@ -126,6 +152,8 @@ class CHeroList	: public CList
 		std::shared_ptr<CAnimImage> movement;
 		std::shared_ptr<CAnimImage> mana;
 		std::shared_ptr<CAnimImage> portrait;
+		/// 换样式时的各层（垫底、圆头像、框）
+		std::vector<std::shared_ptr<CIntObject>> styled;
 	public:
 		const CGHeroInstance * const hero;
 
@@ -143,7 +171,7 @@ class CHeroList	: public CList
 
 	std::shared_ptr<CIntObject> createItem(size_t index);
 public:
-	CHeroList(int visibleItemsCount, Rect widgetPosition, Point firstItemOffset, Point itemOffsetDelta, size_t initialItemsCount);
+	CHeroList(int visibleItemsCount, Rect widgetPosition, Point firstItemOffset, Point itemOffsetDelta, size_t initialItemsCount, std::shared_ptr<const ListItemStyle> style = nullptr);
 
 	/// Select specific hero and scroll if needed
 	void select(const CGHeroInstance * hero = nullptr);
@@ -161,6 +189,9 @@ class CTownList	: public CList
 	class CTownItem : public CListItem
 	{
 		std::shared_ptr<CAnimImage> picture;
+		/// 换样式时的各层（垫底、城镇图、框、大殿阶、城名）
+		std::vector<std::shared_ptr<CIntObject>> styled;
+		void buildStyled();
 	public:
 		const CGTownInstance * const town;
 
@@ -179,7 +210,7 @@ class CTownList	: public CList
 
 	std::shared_ptr<CIntObject> createItem(size_t index) override;
 public:
-	CTownList(int visibleItemsCount, Rect widgetPosition, Point firstItemOffset, Point itemOffsetDelta, size_t initialItemsCount);
+	CTownList(int visibleItemsCount, Rect widgetPosition, Point firstItemOffset, Point itemOffsetDelta, size_t initialItemsCount, std::shared_ptr<const ListItemStyle> style = nullptr);
 
 	/// Select specific town and scroll if needed
 	void select(const CGTownInstance * town = nullptr);

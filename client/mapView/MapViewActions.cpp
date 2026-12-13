@@ -72,6 +72,14 @@ void MapViewActions::clickCancel(const Point & cursorPosition)
 	dragDistance = Point(0,0);
 }
 
+bool MapViewActions::receiveEvent(const Point & position, int eventType) const
+{
+	if(!CIntObject::receiveEvent(position, eventType))
+		return false;
+	// 水墨武侠大地图铺满整屏，修士卡、麾下栏、功能键等浮件压在地图上：浮件接事件的地方地图不再接
+	return !(adventureInt && adventureInt->isHudAt(position));
+}
+
 void MapViewActions::showPopupWindow(const Point & cursorPosition)
 {
 	int3 tile = model->getTileAtPoint(cursorPosition - pos.topLeft());

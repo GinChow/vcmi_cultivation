@@ -88,9 +88,23 @@ EFonts font(const JsonNode & node, EFonts fallback)
 	static const std::map<std::string, EFonts> names = {
 		{"big", FONT_BIG}, {"medium", FONT_MEDIUM}, {"small", FONT_SMALL}, {"tiny", FONT_TINY}, {"calisto", FONT_CALLI},
 		// 原版只给制作群、英名录用的两个字槽；水墨武侠界面把 CREDITS 换成毛笔字（模组 fonts.json），当大号题字用（2026-12-14）
-		{"credits", FONT_CREDITS}, {"highScore", FONT_HIGH_SCORE}};
+		{"credits", FONT_CREDITS}, {"highScore", FONT_HIGH_SCORE},
+		// 原版没用到的两个字槽 TIMES08R、VERD10B：模组 fonts.json 换成小号、大号毛笔字，给大地图浮件的题字与修士名用
+		{"brushTitle", FONT_TIMES}, {"brushName", FONT_VERD}};
 	auto it = names.find(node.String());
 	return it == names.end() ? fallback : it->second;
+}
+
+std::string chineseNumber(int value)
+{
+	static const std::array<std::string, 10> digits = {"零", "一", "二", "三", "四", "五", "六", "七", "八", "九"};
+	if(value < 0 || value >= 100)
+		return std::to_string(value);
+	if(value < 10)
+		return digits[value];
+	const int tens = value / 10;
+	const int ones = value % 10;
+	return (tens > 1 ? digits[tens] : std::string()) + "十" + (ones ? digits[ones] : std::string());
 }
 
 ETextAlignment alignment(const JsonNode & node, ETextAlignment fallback)

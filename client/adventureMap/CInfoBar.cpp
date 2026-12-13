@@ -103,6 +103,7 @@ WidgetLayout::TextStyle originalText(const Point & position, EFonts font, ETextA
 std::shared_ptr<const InfoBarLayout> InfoBarLayout::fromJson(const JsonNode & config)
 {
 	auto result = std::make_shared<InfoBarLayout>();
+	result->transient = config["transient"].Bool();
 
 	// 原版写死的值
 	result->offset = Point(8, 12);
@@ -517,6 +518,28 @@ CInfoBar::CInfoBar(const Rect & position, std::shared_ptr<const InfoBarLayout> l
 	pos.h = position.h;
 	listener(std::bind(&CInfoBar::OnInfoBarCreatureManagementChanged, this));
 	reset();
+}
+
+bool CInfoBar::hiddenNow() const
+{
+	return layout->transient && (state == EState::EMPTY || state == EState::HERO || state == EState::TOWN || state == EState::GAME);
+}
+
+void CInfoBar::show(Canvas & to)
+{
+	if(!hiddenNow())
+		CIntObject::show(to);
+}
+
+void CInfoBar::showAll(Canvas & to)
+{
+	if(!hiddenNow())
+		CIntObject::showAll(to);
+}
+
+bool CInfoBar::receiveEvent(const Point & position, int eventType) const
+{
+	return !hiddenNow() && CIntObject::receiveEvent(position, eventType);
 }
 
 void CInfoBar::OnInfoBarCreatureManagementChanged()

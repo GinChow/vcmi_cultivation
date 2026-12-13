@@ -15,6 +15,7 @@
 #include "CList.h"
 #include "CMinimap.h"
 #include "CResDataBar.h"
+#include "InkHud.h"
 #include "AdventureState.h"
 
 #include "../GameEngine.h"
@@ -61,6 +62,9 @@ AdventureMapWidget::AdventureMapWidget( std::shared_ptr<AdventureMapShortcuts> s
 	REGISTER_BUILDER("adventureStatusBar",          &AdventureMapWidget::buildStatusBar           );
 	REGISTER_BUILDER("adventurePlayerTexture",      &AdventureMapWidget::buildTexturePlayerColored);
 	REGISTER_BUILDER("adventureResourceAdditional", &AdventureMapWidget::buildResourceAdditional  );
+	REGISTER_BUILDER("adventureHeroCard",           &AdventureMapWidget::buildHeroCard            );
+	REGISTER_BUILDER("adventureArmyBar",            &AdventureMapWidget::buildArmyBar             );
+	REGISTER_BUILDER("adventureQuestTracker",       &AdventureMapWidget::buildQuestTracker        );
 
 	for (const auto & entry : shortcuts->getShortcuts())
 		addShortcut(entry.shortcut, entry.callback);
@@ -185,6 +189,9 @@ std::shared_ptr<CIntObject> AdventureMapWidget::buildMapButton(const JsonNode & 
 
 	loadButtonBorderColor(button, input["borderColor"]);
 	loadButtonHotkey(button, input["hotkey"]);
+	// 水墨大地图的圆章键悬停换朱环（第 4 帧），原版地图键不悬停
+	if(input["hoverable"].Bool())
+		button->setHoverable(true);
 
 	return button;
 }
@@ -224,6 +231,8 @@ std::shared_ptr<CIntObject> AdventureMapWidget::buildMapContainer(const JsonNode
 		if(!widget)
 			continue;
 		result->ownedChildren.push_back(widget);
+		if(input["blocksMap"].Bool())
+			mapBlockers.push_back(widget);
 
 		// FIXME: remove cast and replace it with better check
 		// 状态栏虽是 CLabel，却和别的部件一样按 readTargetArea 取了绝对坐标，不能再按容器位置平移（放进容器时会被挪出屏幕）
@@ -255,7 +264,8 @@ std::shared_ptr<CIntObject> AdventureMapWidget::buildMapHeroList(const JsonNode 
 	Point itemOffset(input["itemsOffset"]["x"].Integer(), input["itemsOffset"]["y"].Integer());
 	int itemsCount = input["itemsCount"].Integer();
 
-	auto result = std::make_shared<CHeroList>(itemsCount, area, item.topLeft() - area.topLeft(), itemOffset, GAME->interface()->localState->getWanderingHeroes().size());
+	// "itemStyle"：名册项换水墨样式（圆头像），不写时按原版
+	auto result = std::make_shared<CHeroList>(itemsCount, area, item.topLeft() - area.topLeft(), itemOffset, GAME->interface()->localState->getWanderingHeroes().size(), ListItemStyle::fromJson(input["itemStyle"]));
 
 	// 可选底图（贴在名册左上角，不平铺），不写时按原版整块涂黑
 	if(input["background"].isString())
@@ -291,7 +301,8 @@ std::shared_ptr<CIntObject> AdventureMapWidget::buildMapTownList(const JsonNode 
 	Point itemOffset(input["itemsOffset"]["x"].Integer(), input["itemsOffset"]["y"].Integer());
 	int itemsCount = input["itemsCount"].Integer();
 
-	auto result = std::make_shared<CTownList>(itemsCount, area, item.topLeft() - area.topLeft(), itemOffset, GAME->interface()->localState->getOwnedTowns().size());
+	// "itemStyle"：名册项换水墨样式（城镇图 + 大殿阶 + 城名），不写时按原版
+	auto result = std::make_shared<CTownList>(itemsCount, area, item.topLeft() - area.topLeft(), itemOffset, GAME->interface()->localState->getOwnedTowns().size(), ListItemStyle::fromJson(input["itemStyle"]));
 
 	// 可选底图（贴在名册左上角，不平铺），不写时按原版整块涂黑
 	if(input["background"].isString())
@@ -307,6 +318,44 @@ std::shared_ptr<CIntObject> AdventureMapWidget::buildMapTownList(const JsonNode 
 
 	townList = result;
 	return result;
+}
+
+std::shared_ptr<CIntObject> AdventureMapWidget::buildHeroCard(const JsonNode & input)
+{
+	auto result = std::make_shared<CInkHeroCard>(readTargetArea(input["area"]), input["layout"]);
+	inkWidgets.push_back(result);
+	return result;
+}
+
+std::shared_ptr<CIntObject> AdventureMapWidget::buildArmyBar(const JsonNode & input)
+{
+	auto result = std::make_shared<CInkArmyBar>(readTargetArea(input["area"]), input["layout"]);
+	inkWidgets.push_back(result);
+	return result;
+}
+
+std::shared_ptr<CIntObject> AdventureMapWidget::buildQuestTracker(const JsonNode & input)
+{
+	auto result = std::make_shared<CInkQuestTracker>(readTargetArea(input["area"]), input["layout"]);
+	inkWidgets.push_back(result);
+	return result;
+}
+
+void AdventureMapWidget::refreshInkHud()
+{
+	for(const auto & widget : inkWidgets)
+		widget->refresh();
+}
+
+bool AdventureMapWidget::blocksMapAt(const Point & position) const
+{
+	for(const auto & weak : mapBlockers)
+	{
+		auto blocker = weak.lock();
+		if(blocker && blocker->isActive() && blocker->receiveEvent(position, AEventsReceiver::LCLICK))
+			return true;
+	}
+	return false;
 }
 
 std::shared_ptr<CIntObject> AdventureMapWidget::buildMinimap(const JsonNode & input)
@@ -334,6 +383,10 @@ std::shared_ptr<CIntObject> AdventureMapWidget::buildResourceDateBar(const JsonN
 	}
 
 	result->setDatePosition(Point(input["date"]["x"].Integer(), input["date"]["y"].Integer()));
+	// "style"：字体字色、千分位、四季日期、日进（见 ResDataBarStyle）；"fillWidth": true 时栏宽取 area（日期可贴右缘）
+	result->setStyle(ResDataBarStyle::fromJson(input["style"]));
+	if(input["fillWidth"].Bool())
+		result->setWidth(area.w);
 
 	return result;
 }

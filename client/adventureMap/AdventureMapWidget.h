@@ -18,6 +18,7 @@ class MapView;
 class CInfoBar;
 class IImage;
 class AdventureMapShortcuts;
+class IInkHudWidget;
 enum class EAdventureState;
 
 /// Internal class of AdventureMapInterface that contains actual UI elements
@@ -38,6 +39,11 @@ class AdventureMapWidget : public InterfaceObjectConfigurable
 	std::shared_ptr<CInfoBar> infoBar;
 
 	std::shared_ptr<AdventureMapShortcuts> shortcuts;
+
+	/// 水墨武侠浮件（修士卡、麾下栏、行旅栏）：选中对象或游戏状态变了要重建
+	std::vector<std::shared_ptr<IInkHudWidget>> inkWidgets;
+	/// 压在地图上的浮件（布局里容器写 "blocksMap": true 的子控件）：它们接事件的地方地图不再接点击、悬停、滚轮
+	std::vector<std::weak_ptr<CIntObject>> mapBlockers;
 
 	/// Default image name for the "other" map layer button, read from widget config
 	std::string defaultLayerOtherImage;
@@ -61,6 +67,9 @@ class AdventureMapWidget : public InterfaceObjectConfigurable
 	std::shared_ptr<CIntObject> buildStatusBar(const JsonNode & input);
 	std::shared_ptr<CIntObject> buildTexturePlayerColored(const JsonNode &);
 	std::shared_ptr<CIntObject> buildResourceAdditional(const JsonNode &);
+	std::shared_ptr<CIntObject> buildHeroCard(const JsonNode & input);
+	std::shared_ptr<CIntObject> buildArmyBar(const JsonNode & input);
+	std::shared_ptr<CIntObject> buildQuestTracker(const JsonNode & input);
 
 	void setPlayerChildren(CIntObject * widget, const PlayerColor & player);
 	void updateActiveStateChildren(CIntObject * widget);
@@ -80,6 +89,11 @@ public:
 
 	void onMapViewMoved(const Rect & visibleArea, int mapLevel);
 	void updateActiveState();
+
+	/// 重建水墨武侠浮件（选中变化、英雄或城镇变化、新回合时调）
+	void refreshInkHud();
+	/// 屏幕上这一点是不是压着一个浮件（地图铺满整屏时，浮件下面的地图不接事件）
+	bool blocksMapAt(const Point & position) const;
 };
 
 /// Small helper class that provides ownership for shared_ptr's of child elements

@@ -86,6 +86,11 @@ AdventureMapInterface::AdventureMapInterface():
 
 AdventureMapInterface::~AdventureMapInterface() = default;
 
+bool AdventureMapInterface::isHudAt(const Point & position) const
+{
+	return widget && widget->blocksMapAt(position);
+}
+
 void AdventureMapInterface::onMapViewMoved(const Rect & visibleArea, int mapLevel)
 {
 	mapViewCenter = int3(visibleArea.center().x, visibleArea.center().y, mapLevel);
@@ -117,6 +122,7 @@ void AdventureMapInterface::onHeroMovementStarted(const CGHeroInstance * hero)
 void AdventureMapInterface::onHeroChanged(const CGHeroInstance *h)
 {
 	widget->getHeroList()->updateElement(h);
+	widget->refreshInkHud();
 
 	if (h && h == GAME->interface()->localState->getCurrentHero() && !widget->getInfoBar()->showingComponents())
 		widget->getInfoBar()->showSelection();
@@ -127,6 +133,7 @@ void AdventureMapInterface::onHeroChanged(const CGHeroInstance *h)
 void AdventureMapInterface::onTownChanged(const CGTownInstance * town)
 {
 	widget->getTownList()->updateElement(town);
+	widget->refreshInkHud();
 
 	if (town && town == GAME->interface()->localState->getCurrentTown() && !widget->getInfoBar()->showingComponents())
 		widget->getInfoBar()->showSelection();
@@ -450,6 +457,7 @@ void AdventureMapInterface::onSelectionChanged(const CArmedInstance *sel)
 	widget->updateActiveState();
 	widget->getHeroList()->redraw();
 	widget->getTownList()->redraw();
+	widget->refreshInkHud();
 }
 
 void AdventureMapInterface::onTownOrderChanged()
@@ -549,6 +557,7 @@ void AdventureMapInterface::onPlayerTurnStarted(PlayerColor playerID)
 
 	widget->getHeroList()->updateWidget();
 	widget->getTownList()->updateWidget();
+	widget->refreshInkHud();
 
 	const CGHeroInstance * heroToSelect = nullptr;
 

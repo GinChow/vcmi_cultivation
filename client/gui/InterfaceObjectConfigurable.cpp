@@ -11,6 +11,7 @@
 #include "StdInc.h"
 
 #include "InterfaceObjectConfigurable.h"
+#include "../widgets/WidgetLayout.h"
 
 #include "../CPlayerInterface.h"
 #include "../GameEngine.h"
@@ -284,6 +285,10 @@ EFonts InterfaceObjectConfigurable::readFont(const JsonNode & config) const
 			return EFonts::FONT_TINY;
 		if(config.String() == "calisto")
 			return EFonts::FONT_CALLI;
+		// 模组加的毛笔字槽等其余名字照 WidgetLayout::font
+		const auto font = WidgetLayout::font(config, static_cast<EFonts>(-1));
+		if(font != static_cast<EFonts>(-1))
+			return font;
 	}
 	logGlobal->debug("Unknown font attribute");
 	return EFonts::FONT_MEDIUM;

@@ -62,17 +62,9 @@ static const JsonNode & resultLayout()
 	return BattleTheme::config()["result"];
 }
 
-/// 汉字数字（0～99），回合数、修士等级用；更大的数照写阿拉伯数字
 static std::string chineseNumber(int value)
 {
-	static const std::array<std::string, 10> digits = {"零", "一", "二", "三", "四", "五", "六", "七", "八", "九"};
-	if(value < 0 || value >= 100)
-		return std::to_string(value);
-	if(value < 10)
-		return digits[value];
-	const int tens = value / 10;
-	const int ones = value % 10;
-	return (tens > 1 ? digits[tens] : std::string()) + "十" + (ones ? digits[ones] : std::string());
+	return WidgetLayout::chineseNumber(value);
 }
 
 /// 按布局建标签：节点 "hidden": true 时不建（返回空）

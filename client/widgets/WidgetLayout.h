@@ -47,8 +47,10 @@ int windowOptions(const JsonNode & node, int options);
 Point point(const JsonNode & node, const Point & fallback);
 /// {"x", "y", "w", "h"}
 Rect rect(const JsonNode & node, const Rect & fallback);
-/// "big" / "medium" / "small" / "tiny" / "calisto"
+/// "big" / "medium" / "small" / "tiny" / "calisto" / "credits" / "highScore" / "brushTitle" / "brushName"
 EFonts font(const JsonNode & node, EFonts fallback);
+/// 汉字数字（0～99，如“十二”），境界层数、大殿阶数、回合数用；更大的数照写阿拉伯数字
+std::string chineseNumber(int value);
 /// "left"（左上角定位）/ "center"（中心点定位）/ "right"（右上角定位）/ "centerLeft" / "centerRight" /
 /// "topCenter" / "bottomLeft" / "bottomCenter" / "bottomRight"
 ETextAlignment alignment(const JsonNode & node, ETextAlignment fallback);

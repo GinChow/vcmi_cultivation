@@ -11,6 +11,7 @@ set(vcmiclientcommon_SRCS
 	adventureMap/CList.cpp
 	adventureMap/CMinimap.cpp
 	adventureMap/CResDataBar.cpp
+	adventureMap/InkHud.cpp
 	adventureMap/MapAudioPlayer.cpp
 	adventureMap/TurnTimerWidget.cpp
 
@@ -223,6 +224,7 @@ set(vcmiclientcommon_HEADERS
 	adventureMap/CList.h
 	adventureMap/CMinimap.h
 	adventureMap/CResDataBar.h
+	adventureMap/InkHud.h
 	adventureMap/MapAudioPlayer.h
 	adventureMap/TurnTimerWidget.h
 

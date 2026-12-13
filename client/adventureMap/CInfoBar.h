@@ -56,6 +56,9 @@ struct InfoBarLayout
 	};
 
 	Point offset;                      ///< 内容相对信息栏左上角的偏移，原版 (8,12)
+	/// 只在有事要报时露面（新一天、敌方回合、拾取提示）：选中英雄/城镇与王国概况时不画、不接事件。
+	/// 水墨武侠大地图用：英雄与城镇由修士卡、麾下栏显示（"transient": true）
+	bool transient = false;
 
 	Background emptyBackground;        ///< 原版无
 	Background heroBackground;         ///< 原版 ADSTATHR
@@ -231,11 +234,18 @@ private:
 	void showPopupWindow(const Point & cursorPosition) override;
 	void hover(bool on) override;
 
+	/// transient 布局下当前状态不露面
+	bool hiddenNow() const;
+
 	void playNewDaySound();
 	void setTimer(uint32_t msToTrigger);
 public:
 	/// 尺寸取 pos（布局 JSON 的 "area"）；layout 为空时按原版布局
 	explicit CInfoBar(const Rect & pos, std::shared_ptr<const InfoBarLayout> layout = nullptr);
+
+	void show(Canvas & to) override;
+	void showAll(Canvas & to) override;
+	bool receiveEvent(const Point & position, int eventType) const override;
 
 	/// show new day/week animation
 	void showDate();

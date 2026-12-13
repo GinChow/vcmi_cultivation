@@ -15,6 +15,7 @@
 
 #include "../widgets/Images.h"
 #include "../widgets/Buttons.h"
+#include "../widgets/TextControls.h"
 #include "../widgets/ObjectLists.h"
 #include "../widgets/RadialMenu.h"
 #include "../windows/InfoWindows.h"
@@ -83,9 +84,31 @@ void CList::CListItem::onSelect(bool on)
 	redraw();
 }
 
-CList::CList(int Size, Rect widgetDimensions)
+std::shared_ptr<const ListItemStyle> ListItemStyle::fromJson(const JsonNode & node)
+{
+	if(!node.isStruct())
+		return nullptr;
+	auto style = std::make_shared<ListItemStyle>();
+	style->size = WidgetLayout::point(node["size"], Point());
+	style->face = WidgetLayout::rect(node["face"], Rect(Point(), style->size));
+	style->faceDir = node["faceDir"].String();
+	style->under = InkHud::Sprite::read(node["under"]);
+	style->frame = InkHud::Sprite::read(node["frame"]);
+	for(const auto & entry : node["levelUnder"].Vector())
+		style->levelUnder.push_back(InkHud::Sprite::read(entry));
+	style->selection = InkHud::Sprite::read(node["selection"]);
+	style->empty = InkHud::Sprite::read(node["empty"]);
+	if(node["name"].isStruct())
+		style->name = WidgetLayout::TextStyle::read(node["name"], WidgetLayout::TextStyle{Point(), FONT_TINY, ETextAlignment::TOPCENTER, Colors::WHITE, 0});
+	if(node["level"].isStruct())
+		style->level = WidgetLayout::TextStyle::read(node["level"], WidgetLayout::TextStyle{Point(), FONT_TINY, ETextAlignment::BOTTOMRIGHT, Colors::WHITE, 0});
+	return style;
+}
+
+CList::CList(int Size, Rect widgetDimensions, std::shared_ptr<const ListItemStyle> style)
 	: Scrollable(0, widgetDimensions.topLeft(), Orientation::VERTICAL),
 	size(Size),
+	itemStyle(std::move(style)),
 	selected(nullptr)
 {
 	pos.w = widgetDimensions.w;
@@ -96,7 +119,7 @@ void CList::showAll(Canvas & to)
 {
 	if(background)
 		to.draw(background, pos.topLeft());
-	else
+	else if(!itemStyle)
 		to.drawColor(pos, Colors::BLACK);
 	CIntObject::showAll(to);
 }
@@ -240,9 +263,16 @@ void CList::selectPrev()
 		selectIndex(index-1);
 }
 
-CHeroList::CEmptyHeroItem::CEmptyHeroItem()
+CHeroList::CEmptyHeroItem::CEmptyHeroItem(const ListItemStyle * style)
 {
 	OBJECT_CONSTRUCTION;
+	if(style)
+	{
+		styled = style->empty.create();
+		pos.w = style->size.x;
+		pos.h = style->size.y;
+		return;
+	}
 	movement = std::make_shared<CAnimImage>(AnimationPath::builtin("IMOBIL"), 0, 0, 0, 1);
 	portrait = std::make_shared<CPicture>(ImagePath::builtin("HPSXXX"), movement->pos.w + 1, 0);
 	mana = std::make_shared<CAnimImage>(AnimationPath::builtin("IMANA"), 0, 0, movement->pos.w + portrait->pos.w + 2, 1 );
@@ -256,6 +286,22 @@ CHeroList::CHeroItem::CHeroItem(CHeroList *owner, const CGHeroInstance * Hero)
 	hero(Hero)
 {
 	OBJECT_CONSTRUCTION;
+	if(const ListItemStyle * style = owner->getItemStyle())
+	{
+		// 水墨样式：垫底 + 圆头像（没有圆图时原版大头像铺满裁切）+ 框；行动力、灵力在修士卡上看
+		pos.w = style->size.x;
+		pos.h = style->size.y;
+		if(auto under = style->under.create())
+			styled.push_back(under);
+		auto face = InkHud::loadRoundFace(style->faceDir, hero);
+		if(!face)
+			face = ENGINE->renderHandler().loadImage(AnimationPath::builtin("PortraitsLarge"), hero->getIconIndex(), 0, EImageBlitMode::COLORKEY);
+		styled.push_back(std::make_shared<CCoverImage>(face, style->face));
+		if(auto frame = style->frame.create())
+			styled.push_back(frame);
+		addUsedEvents(GESTURE | KEYBOARD);
+		return;
+	}
 	movement = std::make_shared<CAnimImage>(AnimationPath::builtin("IMOBIL"), 0, 0, 0, 1);
 	portrait = std::make_shared<CAnimImage>(AnimationPath::builtin("PortraitsSmall"), hero->getIconIndex(), 0, movement->pos.w + 1);
 	mana = std::make_shared<CAnimImage>(AnimationPath::builtin("IMANA"), 0, 0, movement->pos.w + portrait->pos.w + 2, 1);
@@ -270,6 +316,11 @@ CHeroList::CHeroItem::CHeroItem(CHeroList *owner, const CGHeroInstance * Hero)
 
 void CHeroList::CHeroItem::update()
 {
+	if(!movement)
+	{
+		redraw();
+		return;
+	}
 	movement->setFrame(std::min<size_t>(movement->size()-1, hero->movementPointsRemaining() / 100));
 	mana->setFrame(std::min<size_t>(mana->size()-1, hero->mana / 5));
 	redraw();
@@ -277,6 +328,8 @@ void CHeroList::CHeroItem::update()
 
 std::shared_ptr<CIntObject> CHeroList::CHeroItem::genSelection()
 {
+	if(const ListItemStyle * style = owner->getItemStyle())
+		return style->selection.create();
 	return std::make_shared<CPicture>(ImagePath::builtin("HPSYYY"), movement->pos.w + 1, 0);
 }
 
@@ -392,11 +445,11 @@ std::shared_ptr<CIntObject> CHeroList::createItem(size_t index)
 {
 	if (GAME->interface()->localState->getWanderingHeroes().size() > index)
 		return std::make_shared<CHeroItem>(this, GAME->interface()->localState->getWanderingHero(index));
-	return std::make_shared<CEmptyHeroItem>();
+	return std::make_shared<CEmptyHeroItem>(getItemStyle());
 }
 
-CHeroList::CHeroList(int visibleItemsCount, Rect widgetPosition, Point firstItemOffset, Point itemOffsetDelta, size_t initialItemsCount)
-	: CList(visibleItemsCount, widgetPosition)
+CHeroList::CHeroList(int visibleItemsCount, Rect widgetPosition, Point firstItemOffset, Point itemOffsetDelta, size_t initialItemsCount, std::shared_ptr<const ListItemStyle> style)
+	: CList(visibleItemsCount, widgetPosition, std::move(style))
 {
 	createList(firstItemOffset, itemOffsetDelta, initialItemsCount);
 }
@@ -445,6 +498,16 @@ std::shared_ptr<CIntObject> CTownList::createItem(size_t index)
 {
 	if (GAME->interface()->localState->getOwnedTowns().size() > index)
 		return std::make_shared<CTownItem>(this, GAME->interface()->localState->getOwnedTown(index));
+	if(const ListItemStyle * style = getItemStyle())
+	{
+		// 水墨样式的空位：有空位图就画，没有就留空（不画原版空城框）
+		if(auto picture = style->empty.create())
+			return picture;
+		auto empty = std::make_shared<CIntObject>();
+		empty->pos.w = style->size.x;
+		empty->pos.h = style->size.y;
+		return empty;
+	}
 	return std::make_shared<CAnimImage>(AnimationPath::builtin("ITPA"), 0);
 }
 
@@ -453,6 +516,14 @@ CTownList::CTownItem::CTownItem(CTownList *owner, const CGTownInstance *Town):
 	town(Town)
 {
 	OBJECT_CONSTRUCTION;
+	if(const ListItemStyle * style = owner->getItemStyle())
+	{
+		pos.w = style->size.x;
+		pos.h = style->size.y;
+		buildStyled();
+		addUsedEvents(GESTURE | KEYBOARD);
+		return;
+	}
 	picture = std::make_shared<CAnimImage>(AnimationPath::builtin("ITPA"), 0);
 	pos = picture->pos;
 	update();
@@ -460,13 +531,45 @@ CTownList::CTownItem::CTownItem(CTownList *owner, const CGTownInstance *Town):
 	addUsedEvents(GESTURE | KEYBOARD);
 }
 
+void CTownList::CTownItem::buildStyled()
+{
+	const ListItemStyle & style = *owner->getItemStyle();
+	OBJECT_CONSTRUCTION;
+	styled.clear();
+	const InkHud::Sprite & underSprite = style.levelUnder.empty() ? style.under
+		: style.levelUnder[std::clamp<int>(town->hallLevel(), 0, static_cast<int>(style.levelUnder.size()) - 1)];
+	if(auto under = underSprite.create())
+		styled.push_back(under);
+	auto face = InkHud::loadRoundTown(style.faceDir, town);
+	if(!face)
+	{
+		const bool capped = town->built >= GAME->interface()->cb->getSettings().getInteger(EGameSettings::TOWNS_BUILDINGS_PER_TURN_CAP);
+		face = ENGINE->renderHandler().loadImage(AnimationPath::builtin("ITPT"), town->getTown()->clientInfo.icons[town->hasFort()][capped], 0, EImageBlitMode::COLORKEY);
+	}
+	styled.push_back(std::make_shared<CCoverImage>(face, style.face));
+	if(auto frame = style.frame.create())
+		styled.push_back(frame);
+	if(style.level)
+		styled.push_back(style.level->create(WidgetLayout::chineseNumber(std::max(0, town->hallLevel()) + 1) + LIBRARY->generaltexth->translate("vcmi.inkHud.tier")));
+	if(style.name)
+		styled.push_back(style.name->create(GAME->translator().translate(town->getNameTextID())));
+}
+
 std::shared_ptr<CIntObject> CTownList::CTownItem::genSelection()
 {
+	if(const ListItemStyle * style = owner->getItemStyle())
+		return style->selection.create();
 	return std::make_shared<CAnimImage>(AnimationPath::builtin("ITPA"), 1);
 }
 
 void CTownList::CTownItem::update()
 {
+	if(owner->getItemStyle())
+	{
+		buildStyled();
+		redraw();
+		return;
+	}
 	size_t iconIndex = town->getTown()->clientInfo.icons[town->hasFort()][town->built >= GAME->interface()->cb->getSettings().getInteger(EGameSettings::TOWNS_BUILDINGS_PER_TURN_CAP)];
 
 	picture->setFrame(iconIndex + 2);
@@ -590,8 +693,8 @@ std::string CTownList::CTownItem::getHoverText()
 	return town->getObjectName().toString(&GAME->translator());
 }
 
-CTownList::CTownList(int visibleItemsCount, Rect widgetPosition, Point firstItemOffset, Point itemOffsetDelta, size_t initialItemsCount)
-	: CList(visibleItemsCount, widgetPosition)
+CTownList::CTownList(int visibleItemsCount, Rect widgetPosition, Point firstItemOffset, Point itemOffsetDelta, size_t initialItemsCount, std::shared_ptr<const ListItemStyle> style)
+	: CList(visibleItemsCount, widgetPosition, std::move(style))
 {
 	createList(firstItemOffset, itemOffsetDelta, initialItemsCount);
 }

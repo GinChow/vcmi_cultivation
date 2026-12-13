@@ -45,6 +45,8 @@ public:
 	void mouseDragged(const Point & cursorPosition, const Point & lastUpdateDistance) override;
 	void mouseDraggedPopup(const Point & cursorPosition, const Point & lastUpdateDistance) override;
 	void wheelScrolled(int distance) override;
+	/// 压着大地图浮件的地方不接事件（AdventureMapInterface::isHudAt）
+	bool receiveEvent(const Point & position, int eventType) const override;
 	
 	bool dragActive;
 };

@@ -216,6 +216,10 @@ CMinimap::CMinimap(const Rect & position, std::shared_ptr<const MinimapStyle> st
 
 	aiShield = std::make_shared<CPicture>(ImagePath::builtin("AIShield"), -offset);
 	aiShield->disable();
+	// aiShield 只当“整块方框”用（铺底色、裁剪、纸纹定位），不画图：尺寸跟布局给的方框走，
+	// 不跟 AIShield 图走，否则小地图比原图小时底色会铺出框外（水墨大地图 134 方框，2026-12-14）
+	aiShield->pos.w = position.w;
+	aiShield->pos.h = position.h;
 }
 
 int3 CMinimap::pixelToTile(const Point & cursorPos) const
