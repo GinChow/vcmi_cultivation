@@ -31,7 +31,11 @@
 #include "../widgets/Buttons.h"
 #include "../widgets/Slider.h"
 #include "../widgets/WidgetLayout.h"
+#include "../adventureMap/InkHud.h"
+#include "CSpellWindow.h"
 #include "../../lib/entities/hero/CHeroClass.h"
+#include "render/IFont.h"
+#include "render/IImage.h"
 #include "render/IRenderHandler.h"
 
 #include "../../lib/CConfigHandler.h"
@@ -44,6 +48,16 @@
 #include "../../lib/networkPacks/ArtifactLocation.h"
 #include "../../lib/texts/CGeneralTextHandler.h"
 #include "../../lib/json/JsonNode.h"
+#include "../../lib/IGameSettings.h"
+#include "../../lib/bonuses/BonusList.h"
+#include "../../lib/entities/artifact/CArtifact.h"
+#include "../../lib/mapObjects/army/CArmedInstance.h"
+#include "../../lib/texts/MetaString.h"
+
+namespace
+{
+const JsonNode & heroLayout();
+}
 
 void CHeroSwitcher::clickPressed(const Point & cursorPosition)
 {
@@ -60,13 +74,41 @@ void CHeroSwitcher::clickPressed(const Point & cursorPosition)
 	}
 }
 
-CHeroSwitcher::CHeroSwitcher(CHeroWindow * owner_, Point pos_, const CGHeroInstance * hero_)
+CHeroSwitcher::CHeroSwitcher(CHeroWindow * owner_, Point pos_, const CGHeroInstance * hero_, bool selected)
 	: CIntObject(LCLICK),
 	owner(owner_),
 	hero(hero_)
 {
 	OBJECT_CONSTRUCTION;
 	pos += pos_;
+
+	// 水墨版：布局 "ink"."heroList" {"size","faceDir","under","ring","ringSelected"（{image,x,y}，相对头像左上角）,"badge","level"{x,y,font,color},
+	// "name"{"y","font","color","selectedColor"}}——圆头像（模组没给圆脸时方头像缩进圆里）、环、等级章、头像下的名字
+	const JsonNode & style = heroLayout()["ink"]["heroList"];
+	if(style.isStruct())
+	{
+		const int size = static_cast<int>(style["size"].Integer());
+		pos.w = pos.h = size;
+		if(auto under = InkHud::Sprite::read(style["under"]).create())
+			inkParts.push_back(under);
+		if(auto round = InkHud::loadRoundFace(style["faceDir"].String(), hero))
+			inkParts.push_back(std::make_shared<CCoverImage>(round, Rect(0, 0, size, size)));
+		else
+		{
+			const int inner = size * 82 / 100;
+			inkParts.push_back(std::make_shared<CCoverImage>(ENGINE->renderHandler().loadImage(AnimationPath::builtin("PortraitsSmall"), hero->getIconIndex(), 0, EImageBlitMode::COLORKEY),
+				Rect((size - inner) / 2, (size - inner) / 2, inner, inner), true));
+		}
+		if(auto ring = InkHud::Sprite::read(selected ? style["ringSelected"] : style["ring"]).create())
+			inkParts.push_back(ring);
+		if(auto badge = InkHud::Sprite::read(style["badge"]).create())
+			inkParts.push_back(badge);
+		inkParts.push_back(WidgetLayout::label(style["level"], Point(size, size), FONT_TINY, ETextAlignment::CENTER, Colors::WHITE, std::to_string(hero->level)));
+		const JsonNode & nameNode = style["name"];
+		inkParts.push_back(std::make_shared<CLabel>(size / 2, static_cast<int>(nameNode["y"].Integer()), WidgetLayout::font(nameNode["font"], FONT_TINY), ETextAlignment::TOPCENTER,
+			WidgetLayout::color(selected ? nameNode["selectedColor"] : nameNode["color"], Colors::WHITE), GAME->translator().translate(hero->getNameTextID())));
+		return;
+	}
 
 	image = std::make_shared<CAnimImage>(AnimationPath::builtin("PortraitsSmall"), hero->getIconIndex());
 	pos.w = image->pos.w;
@@ -121,6 +163,7 @@ CHeroWindow::CHeroWindow(const CGHeroInstance * hero)
 	OBJECT_CONSTRUCTION;
 	curHero = hero;
 	const JsonNode & layout = heroLayout();
+	ink = layout["ink"].isStruct();
 
 	// 修士全身立绘：布局 "figure" {"x", "y", "default": 图, "classes": {职业: 图}, "overlay": {"x", "y", "image"}}。
 	// 职业键可写全名（"core:knight"）或不带模组前缀（"knight"）；没有对应职业时用 "default"。
@@ -186,12 +229,17 @@ CHeroWindow::CHeroWindow(const CGHeroInstance * hero)
 	const Point listStep = WidgetLayout::point(listLayout["step"], Point(0, 54));
 	const int listMax = listLayout["max"].isNull() ? 8 : listLayout["max"].Integer();
 	for(int i=0; i < std::min<int>(GAME->interface()->cb->howManyHeroes(false), listMax); i++)
-		heroList.push_back(std::make_shared<CHeroSwitcher>(this, listOrigin + listStep * i, GAME->interface()->cb->getHeroBySerial(i, false)));
+	{
+		const CGHeroInstance * listed = GAME->interface()->cb->getHeroBySerial(i, false);
+		heroList.push_back(std::make_shared<CHeroSwitcher>(this, listOrigin + listStep * i, listed, listed == hero));
+	}
 
 	//areas
 	const Point portraitPos = WidgetLayout::point(layout["portrait"], Point(18, 18));
 	portraitArea = std::make_shared<LRClickableAreaWText>(Rect(portraitPos, Point(58, 64)));
 	portraitImage = std::make_shared<CAnimImage>(AnimationPath::builtin("PortraitsLarge"), 0, 0, portraitPos.x + 1, portraitPos.y + 1);
+	if(ink)
+		portraitImage->disable(); // 水墨版画圆头像（buildInk）
 
 	portraitWikiArea = std::make_shared<LRClickableArea>(Rect(portraitPos, Point(58, 64)), [this]()
 	{
@@ -238,6 +286,9 @@ CHeroWindow::CHeroWindow(const CGHeroInstance * hero)
 	expArea = std::make_shared<LRClickableAreaWText>(WidgetLayout::rect(layout["experience"]["area"], Rect(18, 228, 136, 42)), LIBRARY->generaltexth->translate("core.heroscrn.9"));
 	morale = std::make_shared<MoraleLuckBox>(true, WidgetLayout::rect(layout["morale"], Rect(175, 179, 53, 45)));
 	luck = std::make_shared<MoraleLuckBox>(false, WidgetLayout::rect(layout["luck"], Rect(233, 179, 53, 45)));
+	// 布局 "morale" / "luck" 的 "image"：换道心、气运图（如水墨版朱印，7 帧）
+	morale->customImage = WidgetLayout::animation(layout["morale"]["image"], AnimationPath());
+	luck->customImage = WidgetLayout::animation(layout["luck"]["image"], AnimationPath());
 	spellPointsArea = std::make_shared<LRClickableAreaWText>(WidgetLayout::rect(layout["mana"]["area"], Rect(162,228, 136, 42)), LIBRARY->generaltexth->translate("core.heroscrn.22"));
 
 	expValue = WidgetLayout::label(layout["experience"]["value"], Point(68, 252), FONT_SMALL, ETextAlignment::TOPLEFT, Colors::WHITE);
@@ -260,7 +311,13 @@ CHeroWindow::CHeroWindow(const CGHeroInstance * hero)
 	const Point secValueOffset = WidgetLayout::point(secLayout["value"], Point(50, 4));
 	const Point secNameOffset = WidgetLayout::point(secLayout["name"], Point(50, 24));
 	const ColorRGBA secColor = WidgetLayout::color(secLayout["color"], Colors::WHITE);
-	for(int i = 0; i < std::min<size_t>(hero->secSkills.size(), 8u); ++i)
+	// 水墨版 8 格都建（空格写“未悟”），名与级的字体、对齐可由布局 "name"/"value" 的 "font"、"alignment" 改
+	const size_t secCount = ink ? 8u : std::min<size_t>(hero->secSkills.size(), 8u);
+	const EFonts secNameFont = WidgetLayout::font(secLayout["name"]["font"], FONT_SMALL);
+	const EFonts secValueFont = WidgetLayout::font(secLayout["value"]["font"], FONT_SMALL);
+	const ETextAlignment secNameAlign = WidgetLayout::alignment(secLayout["name"]["alignment"], ETextAlignment::TOPLEFT);
+	const ETextAlignment secValueAlign = WidgetLayout::alignment(secLayout["value"]["alignment"], ETextAlignment::TOPLEFT);
+	for(int i = 0; i < secCount; ++i)
 	{
 		bool isSmallBox = (secSkillSlider && i%2 == 1);
 		Point slot(i%2 == 0  ?  18  :  162,  276 + 48 * (i/2));
@@ -272,8 +329,8 @@ CHeroWindow::CHeroWindow(const CGHeroInstance * hero)
 		const Point valuePos = slot + secValueOffset;
 		const Point namePos = slot + secNameOffset;
 
-		secSkillValues.push_back(std::make_shared<CLabel>(valuePos.x, valuePos.y, FONT_SMALL, ETextAlignment::TOPLEFT, secColor, "", width));
-		secSkillNames.push_back(std::make_shared<CLabel>(namePos.x, namePos.y, FONT_SMALL, ETextAlignment::TOPLEFT, secColor, "", width));
+		secSkillValues.push_back(std::make_shared<CLabel>(valuePos.x, valuePos.y, secValueFont, secValueAlign, secColor, "", width));
+		secSkillNames.push_back(std::make_shared<CLabel>(namePos.x, namePos.y, secNameFont, secNameAlign, secColor, "", width));
 	}
 
 	// various texts：布局 "labels" 是数组时整组替换（空数组 = 不要这些字，比如字已经画在底图上）
@@ -292,6 +349,22 @@ CHeroWindow::CHeroWindow(const CGHeroInstance * hero)
 	labels.push_back(std::make_shared<CLabel>(69, 183, FONT_SMALL, ETextAlignment::TOPLEFT, Colors::YELLOW, LIBRARY->generaltexth->translate("core.jktext.5")));
 	labels.push_back(std::make_shared<CLabel>(69, 232, FONT_SMALL, ETextAlignment::TOPLEFT, Colors::YELLOW, LIBRARY->generaltexth->translate("core.jktext.6")));
 	labels.push_back(std::make_shared<CLabel>(213, 232, FONT_SMALL, ETextAlignment::TOPLEFT, Colors::YELLOW, LIBRARY->generaltexth->translate("core.jktext.7")));
+	}
+
+	if(ink)
+	{
+		// 功法玉册（开法术书）、储物袋区右上的“打开储物袋”：布局 "ink"."spellbook" / "backpackOpen" {"x","y","image"}
+		const JsonNode & book = layout["ink"]["spellbook"];
+		if(book.isStruct())
+			inkSpellbook = std::make_shared<CButton>(WidgetLayout::point(book, Point()), AnimationPath::fromJson(book["image"]),
+				CButton::tooltip(LIBRARY->generaltexth->translate("vcmi.inkHero.spellbook")), [this]()
+				{
+					ENGINE->windows().createAndPushWindow<CSpellWindow>(curHero, GAME->interface(), false);
+				});
+		const JsonNode & bag = layout["ink"]["backpackOpen"];
+		if(bag.isStruct())
+			inkBackpack = std::make_shared<CButton>(WidgetLayout::point(bag, Point()), AnimationPath::fromJson(bag["image"]),
+				CButton::tooltipLocalized("vcmi.heroWindow.openBackpack"), [this](){ createBackpackWindow(); });
 	}
 
 	addUsedEvents(KEYBOARD);
@@ -349,6 +422,8 @@ void CHeroWindow::updateArtifacts()
 			const JsonNode & garrLayout = heroLayout()["garrison"];
 			const int garrInterval = garrLayout["interval"].isNull() ? 8 : garrLayout["interval"].Integer();
 			garr = std::make_shared<CGarrisonInt>(WidgetLayout::point(garrLayout, Point(15, 485)), garrInterval, Point(), curHero, nullptr, removableTroops);
+			if(garrLayout["ink"].isStruct())
+				garr->setInkStyle(garrLayout["ink"]);
 			auto split = std::make_shared<CButton>(buttonPos("split", Point(539, 519)), buttonImage("split", AnimationPath::builtin("hsbtns9.def")), CButton::tooltip(LIBRARY->generaltexth->allTexts[256], helpBox), [this](){ garr->splitClick(); }, EShortcut::HERO_ARMY_SPLIT);
 			garr->addSplitBtn(split);
 		}
@@ -367,8 +442,8 @@ void CHeroWindow::updateArtifacts()
 		int serial = GAME->interface()->cb->getHeroSerial(curHero, false);
 
 		listSelection.reset();
-		// getHeroSerial 从 1 开始数（未驻守的修士里第几个）
-		if(serial >= 1 && serial <= heroList.size())
+		// getHeroSerial 从 1 开始数（未驻守的修士里第几个）；水墨版选中的头像自带亮环，不另画选中框
+		if(!ink && serial >= 1 && serial <= heroList.size())
 		{
 			// 选中框：布局 "heroList" 的 "selection" 图和相对头像的 "selectionOffset"
 			const JsonNode & listLayout = heroLayout()["heroList"];
@@ -392,11 +467,17 @@ void CHeroWindow::updateArtifacts()
 	for(size_t g=0; g < secSkills.size(); ++g)
 	{
 		int offset = secSkillSlider ? secSkillSlider->getValue() * 2 : 0;
+		const JsonNode & secLayout = heroLayout()["secondarySkills"];
 		if(curHero->secSkills.size() < g + offset + 1)
 		{
-			secSkillNames[g]->setText("");
+			// 水墨版空格写“未悟”（布局 "emptyColor"），其余格照样清空
+			secSkillNames[g]->setText(ink ? LIBRARY->generaltexth->translate("vcmi.inkHero.noSkill") : "");
+			if(ink)
+				secSkillNames[g]->setColor(WidgetLayout::color(secLayout["emptyColor"], Colors::WHITE));
 			secSkillValues[g]->setText("");
 			secSkills[g]->setSkill(SecondarySkill::NONE);
+			if(ink)
+				continue;
 			break;
 		}
 		SecondarySkill skill = curHero->secSkills[g + offset].first;
@@ -407,15 +488,38 @@ void CHeroWindow::updateArtifacts()
 		secSkillNames[g]->setText(skillName);
 		secSkillValues[g]->setText(skillValue);
 		secSkills[g]->setSkill(skill, level);
+		if(ink)
+		{
+			// 级字按初 / 中 / 高分色：布局 "levelColors"[3]
+			secSkillNames[g]->setColor(WidgetLayout::color(secLayout["color"], Colors::WHITE));
+			const JsonNode & levelColors = secLayout["levelColors"];
+			if(level >= 1 && level <= static_cast<int>(levelColors.Vector().size()))
+				secSkillValues[g]->setColor(WidgetLayout::color(levelColors.Vector()[level - 1], Colors::WHITE));
+		}
 	}
 
-	std::ostringstream expstr;
-	expstr << curHero->exp;
-	expValue->setText(expstr.str());
+	if(ink)
+	{
+		// 水墨版：“当前 / 下一级所需”与“当前 / 上限”，斜杠后半段用布局 "ink"."dimColor" 压暗
+		const std::string dim = heroLayout()["ink"]["dimColor"].String();
+		const auto nextExp = LIBRARY->heroh->reqExp(curHero->level + 1);
+		expValue->setText(std::to_string(curHero->exp) + "{" + dim + "|/" + std::to_string(nextExp) + "}");
+		manaValue->setText(std::to_string(curHero->mana) + "{" + dim + "|/" + std::to_string(curHero->manaLimit()) + "}");
+		MetaString realm = MetaString::createFromTextID("vcmi.inkHero.realm");
+		realm.replaceRawString(InkHud::heroRealmText(curHero));
+		realm.replaceRawString(WidgetLayout::chineseNumber(curHero->level));
+		title->setText(realm.toString(&GAME->translator()));
+	}
+	else
+	{
+		std::ostringstream expstr;
+		expstr << curHero->exp;
+		expValue->setText(expstr.str());
 
-	std::ostringstream manastr;
-	manastr << curHero->mana << '/' << curHero->manaLimit();
-	manaValue->setText(manastr.str());
+		std::ostringstream manastr;
+		manastr << curHero->mana << '/' << curHero->manaLimit();
+		manaValue->setText(manastr.str());
+	}
 
 	expArea->text = curHero->getExperienceDescription().toString(&GAME->translator());
 
@@ -462,7 +566,182 @@ void CHeroWindow::updateArtifacts()
 	morale->set(curHero);
 	luck->set(curHero);
 
+	if(inkSpellbook)
+		inkSpellbook->block(!curHero->hasSpellbook());
+	buildInk();
+
 	redraw();
+}
+
+namespace
+{
+std::string inkHeroText(const std::string & key)
+{
+	return LIBRARY->generaltexth->translate("vcmi.inkHero." + key);
+}
+
+int inkTextWidth(EFonts font, const std::string & text)
+{
+	return static_cast<int>(ENGINE->renderHandler().loadFont(font)->getStringWidth(text));
+}
+
+std::string artifactClassKey(EArtifactClass value)
+{
+	switch(value)
+	{
+		case EArtifactClass::ART_TREASURE: return "treasure";
+		case EArtifactClass::ART_MINOR: return "minor";
+		case EArtifactClass::ART_MAJOR: return "major";
+		case EArtifactClass::ART_RELIC: return "relic";
+		default: return "special";
+	}
+}
+}
+
+/// 水墨版附加件，布局 "ink"：
+/// "portrait"{"x","y","size","faceDir","ring","badge"（{image,x,y}）,"level"{x,y,font,color}}；"school"{"x","y","w","h","image","font","color"}；
+/// "primary"{"names"[4]{x,y},"font","color","bonus"[4]{x,y},"bonusBack"{"image","dx","dy"},"bonusFont","bonusColor","minusColor"}；
+/// "specialty"{"caption"{x,y,font,color},"desc"{"gap","dy","font","color","maxWidth"}}；
+/// "morale"/"luck"{"name"{x,y,font,color},"value"{x,y,font,"color","minusColor","zeroColor"}}；
+/// "experience"/"mana"{"x","y","fill"}（条按比例裁）；"artifactNames"{"font","colors"{品级},"slots"[{"slot","x","y"}]}；
+/// "skillsCount"、"backpackCount"、"heroCount"{x,y,font,color}
+void CHeroWindow::buildInk()
+{
+	if(!ink)
+		return;
+	OBJECT_CONSTRUCTION;
+	inkParts.clear();
+	const JsonNode & config = heroLayout()["ink"];
+	// 布局里没写的字不建（静态字多半已画在底图上）
+	auto addLabel = [this](const JsonNode & node, EFonts font, const ColorRGBA & color, const std::string & text)
+	{
+		if(!node.isNull())
+			inkParts.push_back(WidgetLayout::label(node, Point(), font, ETextAlignment::TOPLEFT, color, text));
+	};
+
+	// 大头像：圆脸（没有时方头像缩进圆里）、环、等级章
+	const JsonNode & portrait = config["portrait"];
+	const int size = static_cast<int>(portrait["size"].Integer());
+	const Point portraitAt = WidgetLayout::point(portrait, Point());
+	if(auto under = InkHud::Sprite::read(portrait["under"]).create())
+		inkParts.push_back(under);
+	if(auto round = InkHud::loadRoundFace(portrait["faceDir"].String(), curHero))
+		inkParts.push_back(std::make_shared<CCoverImage>(round, Rect(portraitAt, Point(size, size))));
+	else
+	{
+		const int inner = size * 82 / 100;
+		inkParts.push_back(std::make_shared<CCoverImage>(ENGINE->renderHandler().loadImage(AnimationPath::builtin("PortraitsLarge"), curHero->getIconIndex(), 0, EImageBlitMode::COLORKEY),
+			Rect(portraitAt + Point((size - inner) / 2, (size - inner) / 2), Point(inner, inner)), true));
+	}
+	if(auto ring = InkHud::Sprite::read(portrait["ring"]).create())
+		inkParts.push_back(ring);
+	if(auto badge = InkHud::Sprite::read(portrait["badge"]).create())
+		inkParts.push_back(badge);
+	inkParts.push_back(WidgetLayout::label(portrait["level"], Point(), FONT_TINY, ETextAlignment::CENTER, Colors::WHITE, std::to_string(curHero->level)));
+
+	// 流派签
+	const JsonNode & school = config["school"];
+	if(auto tag = InkHud::Sprite::read(school).create())
+		inkParts.push_back(tag);
+	const Point schoolAt = WidgetLayout::point(school, Point());
+	inkParts.push_back(std::make_shared<CLabel>(schoolAt.x + static_cast<int>(school["w"].Integer()) / 2, schoolAt.y + static_cast<int>(school["h"].Integer()) / 2,
+		WidgetLayout::font(school["font"], FONT_SMALL), ETextAlignment::CENTER, WidgetLayout::color(school["color"], Colors::WHITE), InkHud::heroSchoolText(curHero)));
+
+	// 主属性名与法器 / 临时加成（总值减基值）
+	const JsonNode & primary = config["primary"];
+	for(int v = 0; v < GameConstants::PRIMARY_SKILLS; ++v)
+	{
+		if(v < static_cast<int>(primary["names"].Vector().size()))
+			addLabel(primary["names"].Vector()[v], WidgetLayout::font(primary["font"], FONT_MEDIUM), WidgetLayout::color(primary["color"], Colors::WHITE),
+				inkHeroText("primary." + std::to_string(v)));
+		const int bonus = curHero->getPrimSkillLevel(PrimarySkill(v)) - curHero->getBasePrimarySkillValue(PrimarySkill(v));
+		if(bonus == 0 || v >= static_cast<int>(primary["bonus"].Vector().size()))
+			continue;
+		const Point at = WidgetLayout::point(primary["bonus"].Vector()[v], Point());
+		const JsonNode & back = primary["bonusBack"];
+		if(!back["image"].isNull())
+			inkParts.push_back(std::make_shared<CPicture>(ImagePath::fromJson(back["image"]), at + Point(static_cast<int>(back["dx"].Integer()), static_cast<int>(back["dy"].Integer()))));
+		inkParts.push_back(std::make_shared<CLabel>(at.x, at.y, WidgetLayout::font(primary["bonusFont"], FONT_SMALL), ETextAlignment::CENTER,
+			WidgetLayout::color(bonus > 0 ? primary["bonusColor"] : primary["minusColor"], Colors::WHITE), (bonus > 0 ? "+" : "−") + std::to_string(std::abs(bonus))));
+	}
+
+	// 专精：小字“专精”，名后跟一句短说明（没有短说明时不写）
+	const JsonNode & spec = config["specialty"];
+	addLabel(spec["caption"], FONT_TINY, Colors::WHITE, inkHeroText("specialty"));
+	const std::string specText = curHero->getHeroType()->getSpecialtyTooltipTranslated();
+	if(!specText.empty())
+	{
+		const JsonNode & nameNode = heroLayout()["specialty"]["name"];
+		const Point nameAt = WidgetLayout::point(nameNode, Point());
+		const JsonNode & desc = spec["desc"];
+		const int x = nameAt.x + inkTextWidth(WidgetLayout::font(nameNode["font"], FONT_SMALL), curHero->getHeroType()->getSpecialtyNameTranslated()) + static_cast<int>(desc["gap"].Integer());
+		const int maxWidth = desc["maxWidth"].isNull() ? 0 : std::max(20, static_cast<int>(desc["maxWidth"].Integer()) - (x - nameAt.x));
+		inkParts.push_back(std::make_shared<CLabel>(x, nameAt.y + static_cast<int>(desc["dy"].Integer()), WidgetLayout::font(desc["font"], FONT_TINY), ETextAlignment::TOPLEFT,
+			WidgetLayout::color(desc["color"], Colors::WHITE), specText, maxWidth));
+	}
+
+	// 道心、气运：名与“坚定 +2”这样的一句
+	for(bool isMorale : {true, false})
+	{
+		const JsonNode & node = config[isMorale ? "morale" : "luck"];
+		const std::string key = isMorale ? "morale" : "luck";
+		addLabel(node["name"], FONT_TINY, Colors::WHITE, inkHeroText(key));
+		TConstBonusListPtr modifiers = std::make_shared<const BonusList>();
+		const int value = std::clamp(isMorale ? curHero->moraleValAndBonusList(modifiers) : curHero->luckValAndBonusList(modifiers), -3, 3);
+		std::string text = inkHeroText(key + "." + std::to_string(value));
+		if(value != 0)
+			text += " " + std::string(value > 0 ? "+" : "−") + std::to_string(std::abs(value));
+		const JsonNode & valueNode = node["value"];
+		inkParts.push_back(WidgetLayout::label(valueNode, Point(), FONT_SMALL, ETextAlignment::TOPLEFT,
+			WidgetLayout::color(value > 0 ? valueNode["color"] : (value < 0 ? valueNode["minusColor"] : valueNode["zeroColor"]), Colors::WHITE), text));
+	}
+
+	// 修为、灵力条：填充图按比例裁
+	auto bar = [this](const JsonNode & node, double ratio)
+	{
+		const ImagePath fillPath = ImagePath::fromJson(node["fill"]);
+		if(fillPath.empty() || ratio <= 0)
+			return;
+		auto fill = ENGINE->renderHandler().loadImage(fillPath, EImageBlitMode::COLORKEY);
+		const Point fillSize = fill->dimensions();
+		const int width = std::clamp(static_cast<int>(std::lround(fillSize.x * std::min(1.0, ratio))), 1, fillSize.x);
+		const Point at = WidgetLayout::point(node, Point());
+		inkParts.push_back(std::make_shared<CPicture>(fill, Rect(0, 0, width, fillSize.y), at.x, at.y));
+	};
+	const auto nextExp = LIBRARY->heroh->reqExp(curHero->level + 1);
+	bar(config["experience"], nextExp > 0 ? static_cast<double>(curHero->exp) / nextExp : 1.0);
+	bar(config["mana"], curHero->manaLimit() > 0 ? static_cast<double>(curHero->mana) / curHero->manaLimit() : 0.0);
+
+	// 身上法器名（按品级分色）
+	const JsonNode & names = config["artifactNames"];
+	for(const JsonNode & entry : names["slots"].Vector())
+	{
+		const auto * art = curHero->getArt(ArtifactPosition(static_cast<int>(entry["slot"].Integer())));
+		if(!art)
+			continue;
+		inkParts.push_back(std::make_shared<CLabel>(static_cast<int>(entry["x"].Integer()), static_cast<int>(entry["y"].Integer()), WidgetLayout::font(names["font"], FONT_TINY),
+			ETextAlignment::TOPCENTER, WidgetLayout::color(names["colors"][artifactClassKey(art->getType()->aClass)], Colors::WHITE), art->getType()->getNameTranslated(), 76));
+	}
+
+	// 计数：功法 已悟 / 上限，储物袋 件数 / 容量，麾下修士 人数 / 上限
+	const auto & engineSettings = *LIBRARY->engineSettings();
+	auto count = [](int have, int cap){ return cap > 0 ? std::to_string(have) + " / " + std::to_string(cap) : std::to_string(have); };
+	addLabel(config["skillsCount"], FONT_SMALL, Colors::WHITE,
+		count(static_cast<int>(curHero->secSkills.size()), engineSettings.getInteger(EGameSettings::HEROES_SKILL_PER_HERO)));
+	addLabel(config["backpackCount"], FONT_SMALL, Colors::WHITE,
+		count(static_cast<int>(curHero->artifactsInBackpack.size()), engineSettings.getInteger(EGameSettings::HEROES_BACKPACK_CAP)));
+	// 麾下修士数："afterList" 时跟在头像列表最后一枚后面（x 为离它的距离）
+	const JsonNode & heroCount = config["heroCount"];
+	if(!heroCount.isNull())
+	{
+		MetaString heroes = MetaString::createFromTextID("vcmi.inkHero.heroCount");
+		heroes.replaceRawString(count(GAME->interface()->cb->howManyHeroes(false), engineSettings.getInteger(EGameSettings::HEROES_PER_PLAYER_ON_MAP_CAP)));
+		Point at = WidgetLayout::point(heroCount, Point());
+		if(heroCount["afterList"].Bool() && !heroList.empty())
+			at.x += heroList.back()->pos.x + heroList.back()->pos.w - pos.x;
+		inkParts.push_back(std::make_shared<CLabel>(at.x, at.y, WidgetLayout::font(heroCount["font"], FONT_SMALL), ETextAlignment::TOPLEFT,
+			WidgetLayout::color(heroCount["color"], Colors::WHITE), heroes.toString(&GAME->translator())));
+	}
 }
 
 void CHeroWindow::dismissCurrent()

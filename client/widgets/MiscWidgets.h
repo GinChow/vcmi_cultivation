@@ -334,6 +334,8 @@ class MoraleLuckBox : public LRClickableAreaWTextComp
 public:
 	bool morale; //true if morale, false if luck
 	bool small;
+	/// 换掉原版 IMRL / ILCK 图（7 帧，按 -3～+3 取帧），贴框左上角、不写数字；空时照原版（居中 + 数字）
+	AnimationPath customImage;
 
 	void set(const AFactionMember *node);
 

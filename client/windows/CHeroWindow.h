@@ -37,11 +37,13 @@ class CHeroSwitcher : public CIntObject
 {
 	const CGHeroInstance * hero;
 	std::shared_ptr<CAnimImage> image;
+	/// 水墨版（布局 "ink"."heroList"）：圆头像、环、等级章、名字
+	std::vector<std::shared_ptr<CIntObject>> inkParts;
 	CHeroWindow * owner;
 public:
 	void clickPressed(const Point & cursorPosition) override;
 
-	CHeroSwitcher(CHeroWindow * owner_, Point pos_, const CGHeroInstance * hero_);
+	CHeroSwitcher(CHeroWindow * owner_, Point pos_, const CGHeroInstance * hero_, bool selected = false);
 };
 
 class CHeroWindow : public CStatusbarWindow, public IGarrisonHolder, public CWindowWithArtifacts
@@ -97,6 +99,14 @@ class CHeroWindow : public CStatusbarWindow, public IGarrisonHolder, public CWin
 	std::shared_ptr<CArtifactsOfHeroMain> arts;
 
 	std::vector<std::shared_ptr<CLabel>> labels;
+
+	/// 水墨武侠修士整屏（概念图 03，布局 "ink" 是对象时）：圆头像、流派签与境界、主属性名与加成、专精说明、
+	/// 道心气运字、修为灵力条、身上法器名、功法与储物袋计数、麾下修士数；随修士与法器变化在 buildInk() 里整组重建
+	bool ink = false;
+	std::vector<std::shared_ptr<CIntObject>> inkParts;
+	std::shared_ptr<CButton> inkSpellbook;
+	std::shared_ptr<CButton> inkBackpack;
+	void buildInk();
 
 public:
 	const CGHeroInstance * curHero;

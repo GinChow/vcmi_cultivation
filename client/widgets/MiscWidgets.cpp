@@ -857,7 +857,10 @@ void MoraleLuckBox::set(const AFactionMember * node)
 	else
 		imageName = morale ? "IMRL42" : "ILCK42";
 
-	image = std::make_shared<CAnimImage>(AnimationPath::builtin(imageName), std::clamp(*component.value + 3, 0, 6));
+	image = std::make_shared<CAnimImage>(customImage.empty() ? AnimationPath::builtin(imageName) : customImage, std::clamp(*component.value + 3, 0, 6));
+	// 换了图（水墨版朱印）时贴框左上角、不写数字：旁边的字由窗口自己写；框可以比图宽，悬停区连字一起
+	if(!customImage.empty())
+		return;
 	image->moveBy(Point(pos.w/2 - image->pos.w/2, pos.h/2 - image->pos.h/2)); //center icon
 	if(settings["general"]["enableUiEnhancements"].Bool())
 		label = std::make_shared<CLabel>((image->pos.topLeft() - pos.topLeft()).x + (small ? 28 : 40), (image->pos.topLeft() - pos.topLeft()).y + (small ? 20 : 38), EFonts::FONT_TINY, ETextAlignment::BOTTOMRIGHT, Colors::WHITE, std::to_string(modifierList->totalValue()));
