@@ -188,6 +188,18 @@ class CStackWindow : public CWindowObject
 	std::shared_ptr<CWindowSection> bonusesSection;
 	std::shared_ptr<CWindowSection> buttonsSection;
 
+	/// 水墨武侠版（概念图 37）：gameWindows.json "creature"."ink" 为节点时启用（统领、带经验或兵种法宝的窗口仍用原版段落），
+	/// 各键见 CCreatureWindow.cpp 的 inkCreatureLayout
+	bool ink = false;
+	size_t inkTraitPage = 0;
+	std::vector<std::shared_ptr<CIntObject>> inkParts;
+	std::vector<std::shared_ptr<CIntObject>> inkTraits;
+	std::shared_ptr<bool> inkAlive = std::make_shared<bool>(true);
+	void initInk();
+	void buildInkTraits();
+	size_t inkTraitsPerPage() const;
+	void wheelScrolled(int distance) override;
+
 	std::shared_ptr<CCommanderSkillIcon> selectedIcon;
 	si32 selectedSkill;
 

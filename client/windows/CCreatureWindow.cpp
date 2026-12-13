@@ -23,6 +23,11 @@
 #include "../widgets/GraphicalPrimitiveCanvas.h"
 #include "../widgets/Images.h"
 #include "../widgets/TextControls.h"
+#include "../adventureMap/InkHud.h"
+#include "render/IFont.h"
+#include "render/IImage.h"
+#include "render/IRenderHandler.h"
+#include "InkTownWidgets.h"
 #include "../widgets/ObjectLists.h"
 #include "../widgets/WidgetLayout.h"
 #include "CMessage.h"
@@ -922,7 +927,10 @@ CStackWindow::CStackWindow(CPlayerInterface * askedInterface, const CCommanderIn
 	init();
 }
 
-CStackWindow::~CStackWindow() = default;
+CStackWindow::~CStackWindow()
+{
+	*inkAlive = false;
+}
 
 void CStackWindow::initCommanderLevelUpData(CPlayerInterface * askedInterface, const CCommanderInstance * commander, const std::vector<ui32> & skills, bool moreLevels, QuestionID question)
 {
@@ -982,9 +990,522 @@ void CStackWindow::close()
 	CWindowObject::close();
 }
 
+/// 兵种详情水墨布局：gameWindows.json "creature"."ink"（概念图 37，窗口内逻辑像素）。
+/// "background"、"popupBackground"（右键浮窗，无按钮行）、"close"、"title"、"subtitle"{"dx","y"}；"stage"、"anim"{"x","y","w","h","clipX","clipY","wideShift"}、"count"、"caption"；
+/// "stats"{"x","y","step","label","value"{"x","dy"},"bonus"{"dx","color","minusColor"},"note"{"x","dy"}}；"moraleLuck"{"y","x"[2],"size","images"[2],"char","name","value","desc"}；
+/// "line"、"traits"{"title","x"[2],"y","step","icon","name"{"dx","dy"},"desc"{"dx","dy","w"},"pager"}、"status"{"title","x","y","step","icon"{"w","h"},"name","rounds"}；
+/// "buttons"{"dismiss","upgrade"{"x","y","step","image","font","color"},"ok","wiki"}
+static const JsonNode & inkCreatureLayout()
+{
+	return creatureLayout()["ink"];
+}
+
+static std::string inkCreatureText(const std::string & key)
+{
+	return LIBRARY->generaltexth->translate("vcmi.inkCreature." + key);
+}
+
+static std::shared_ptr<CLabel> inkCreatureLabel(const JsonNode & node, const std::string & text, ETextAlignment alignment = ETextAlignment::TOPLEFT, EFonts fallback = FONT_SMALL,
+	const Point & offset = Point(), int maxWidth = 0, const JsonNode & colorNode = JsonNode())
+{
+	const Point at = WidgetLayout::point(node, Point()) + offset;
+	return std::make_shared<CLabel>(at.x, at.y, WidgetLayout::font(node["font"], fallback), alignment,
+		WidgetLayout::color(colorNode.isNull() ? node["color"] : colorNode, Colors::WHITE), text, maxWidth);
+}
+
+static int inkTextWidth(const JsonNode & node, const std::string & text, EFonts fallback)
+{
+	return static_cast<int>(ENGINE->renderHandler().loadFont(WidgetLayout::font(node["font"], fallback))->getStringWidth(text));
+}
+
+/// 道心 / 气运：数值，与“不受影响”（亡魂、机关等）
+static std::pair<int, bool> inkMoraleLuck(const AFactionMember * node, bool morale)
+{
+	if(!node)
+		return {0, false};
+	TConstBonusListPtr modifiers = std::make_shared<const BonusList>();
+	const int value = morale ? node->moraleValAndBonusList(modifiers) : node->luckValAndBonusList(modifiers);
+	if(morale && (node->unaffectedByMorale() || node->getBonusBearer()->hasBonusOfType(BonusType::NO_MORALE)))
+		return {0, true};
+	if(!morale && node->getBonusBearer()->hasBonusOfType(BonusType::NO_LUCK))
+		return {0, true};
+	return {value, false};
+}
+
+/// 道心 / 气运的一句话：按游戏设置里的骰子算出百分比
+static std::string inkMoraleLuckLine(int value, bool unaffected, bool morale)
+{
+	if(unaffected)
+		return inkCreatureText(morale ? "moraleUnaffected" : "luckUnaffected");
+	if(value == 0)
+		return inkCreatureText("neutral");
+	const auto & settings = LIBRARY->engineSettings();
+	const auto chances = settings->getVector(morale ? (value > 0 ? EGameSettings::COMBAT_GOOD_MORALE_CHANCE : EGameSettings::COMBAT_BAD_MORALE_CHANCE)
+		: (value > 0 ? EGameSettings::COMBAT_GOOD_LUCK_CHANCE : EGameSettings::COMBAT_BAD_LUCK_CHANCE));
+	const int dice = settings->getInteger(morale ? EGameSettings::COMBAT_MORALE_DICE_SIZE : EGameSettings::COMBAT_LUCK_DICE_SIZE);
+	if(chances.empty() || dice <= 0)
+		return inkCreatureText("neutral");
+	const int index = std::min<int>(std::abs(value), static_cast<int>(chances.size())) - 1;
+	const int percent = static_cast<int>(std::lround(chances[index] * 100.0 / dice));
+	MetaString line = MetaString::createFromRawString(inkCreatureText(std::string(morale ? "morale" : "luck") + (value > 0 ? "Up" : "Down")));
+	line.replaceNumber(percent);
+	return line.toString(&GAME->translator());
+}
+
+/// 特性文案拆成名与说明：“{名}说明” 或 “名\n说明”
+static std::pair<std::string, std::string> inkSplitTrait(const std::string & text)
+{
+	std::string name;
+	std::string rest = text;
+	if(!rest.empty() && rest.front() == '{')
+	{
+		const auto close = rest.find('}');
+		if(close != std::string::npos)
+		{
+			name = rest.substr(1, close - 1);
+			rest = rest.substr(close + 1);
+		}
+	}
+	else if(const auto newline = rest.find('\n'); newline != std::string::npos)
+	{
+		name = rest.substr(0, newline);
+		rest = rest.substr(newline + 1);
+	}
+	// 去掉开头的换行、空格、冒号（全角冒号按整个字符比，别按字节拆坏汉字）
+	const std::string fullColon = "：";
+	while(!rest.empty())
+	{
+		if(rest.front() == '\n' || rest.front() == ' ' || rest.front() == ':')
+			rest.erase(rest.begin());
+		else if(rest.compare(0, fullColon.size(), fullColon) == 0)
+			rest.erase(0, fullColon.size());
+		else
+			break;
+	}
+	std::replace(rest.begin(), rest.end(), '\n', ' ');
+	if(name.empty())
+		std::swap(name, rest);
+	return {name, rest};
+}
+
+size_t CStackWindow::inkTraitsPerPage() const
+{
+	// 战斗里右栏是身上状态，特性只占左栏；战斗外两栏都排特性
+	const JsonNode & traits = inkCreatureLayout()["traits"];
+	const size_t perColumn = static_cast<size_t>(traits[info->popupWindow ? "popupRows" : "rows"].Integer());
+	return info->stack ? perColumn : perColumn * 2;
+}
+
+void CStackWindow::wheelScrolled(int distance)
+{
+	if(!ink)
+		return;
+	const size_t perPage = inkTraitsPerPage();
+	const size_t pages = perPage ? (activeBonuses.size() + perPage - 1) / perPage : 1;
+	if(pages < 2)
+		return;
+	const size_t next = distance < 0 ? std::min(inkTraitPage + 1, pages - 1) : (inkTraitPage ? inkTraitPage - 1 : 0);
+	if(next == inkTraitPage)
+		return;
+	inkTraitPage = next;
+	buildInkTraits();
+	redraw();
+}
+
+void CStackWindow::buildInkTraits()
+{
+	OBJECT_CONSTRUCTION;
+	inkTraits.clear();
+	const JsonNode & traits = inkCreatureLayout()["traits"];
+	inkTraits.push_back(inkCreatureLabel(traits["title"], inkCreatureText("traits"), ETextAlignment::TOPLEFT, FONT_TINY));
+	if(activeBonuses.empty())
+	{
+		inkTraits.push_back(inkCreatureLabel(traits["none"], inkCreatureText("none"), ETextAlignment::TOPLEFT, FONT_TINY));
+		return;
+	}
+	const size_t perPage = inkTraitsPerPage();
+	const size_t perColumn = static_cast<size_t>(traits[info->popupWindow ? "popupRows" : "rows"].Integer());
+	const size_t pages = (activeBonuses.size() + perPage - 1) / perPage;
+	const int step = static_cast<int>(traits["step"].Integer());
+	const int iconSize = static_cast<int>(traits["icon"].Integer());
+	const JsonNode & nameNode = traits["name"];
+	const JsonNode & descNode = traits["desc"];
+	for(size_t slot = 0; slot < perPage; ++slot)
+	{
+		const size_t index = inkTraitPage * perPage + slot;
+		if(index >= activeBonuses.size())
+			break;
+		const BonusInfo & bonus = activeBonuses[index];
+		const Point at(static_cast<int>(traits["x"].Vector()[slot / perColumn].Integer()), static_cast<int>(traits["y"].Integer()) + static_cast<int>(slot % perColumn) * step);
+		if(!bonus.imagePath.empty())
+			inkTraits.push_back(std::make_shared<CCoverImage>(ENGINE->renderHandler().loadImage(bonus.imagePath, EImageBlitMode::COLORKEY), Rect(at, Point(iconSize, iconSize))));
+		const auto [name, description] = inkSplitTrait(bonus.description);
+		inkTraits.push_back(inkCreatureLabel(nameNode, name, ETextAlignment::TOPLEFT, FONT_SMALL,
+			at + Point(static_cast<int>(nameNode["dx"].Integer()), static_cast<int>(nameNode["dy"].Integer())) - WidgetLayout::point(nameNode, Point()), static_cast<int>(descNode["w"].Integer())));
+		inkTraits.push_back(inkCreatureLabel(descNode, description, ETextAlignment::TOPLEFT, FONT_TINY,
+			at + Point(static_cast<int>(descNode["dx"].Integer()), static_cast<int>(descNode["dy"].Integer())) - WidgetLayout::point(descNode, Point()), static_cast<int>(descNode["w"].Integer())));
+		// 悬停看整句、右键弹出整段
+		const std::string full = bonus.description;
+		inkTraits.push_back(std::make_shared<CInkHotspot>(Rect(at, Point(static_cast<int>(descNode["dx"].Integer() + descNode["w"].Integer()), step - 2)), nullptr,
+			[full]() { CRClickPopup::createAndPush(full); }, name));
+	}
+	if(pages > 1)
+	{
+		// 翻页：‹ 1 / 2 ›，滚轮也能翻
+		const JsonNode & pager = traits["pager"];
+		MetaString text = MetaString::createFromRawString(inkCreatureText("pager"));
+		text.replaceNumber(static_cast<int>(inkTraitPage + 1));
+		text.replaceNumber(static_cast<int>(pages));
+		auto label = inkCreatureLabel(pager, text.toString(&GAME->translator()), ETextAlignment::TOPRIGHT, FONT_TINY);
+		inkTraits.push_back(label);
+		std::weak_ptr<bool> token = inkAlive;
+		const Point right = WidgetLayout::point(pager, Point());
+		const int width = inkTextWidth(pager, text.toString(&GAME->translator()), FONT_TINY);
+		inkTraits.push_back(std::make_shared<CInkHotspot>(Rect(right.x - width - 4, right.y - 3, width / 2 + 4, 16), [this, token]()
+		{
+			auto live = token.lock();
+			if(live && *live)
+				wheelScrolled(1);
+		}));
+		inkTraits.push_back(std::make_shared<CInkHotspot>(Rect(right.x - width / 2, right.y - 3, width / 2 + 4, 16), [this, token]()
+		{
+			auto live = token.lock();
+			if(live && *live)
+				wheelScrolled(-1);
+		}));
+	}
+}
+
+void CStackWindow::initInk()
+{
+	OBJECT_CONSTRUCTION;
+	const JsonNode & layout = inkCreatureLayout();
+	const bool popup = info->popupWindow;
+	const CCreature * creature = info->creature;
+	const CStack * battleStack = info->stack;
+	auto background = std::make_shared<CPicture>(ImagePath::fromJson(popup ? layout["popupBackground"] : layout["background"]), 0, 0);
+	pos.w = background->pos.w;
+	pos.h = background->pos.h;
+	inkParts.push_back(background);
+	std::weak_ptr<bool> token = inkAlive;
+
+	// 标题：兵名；副题：谁麾下、几名（单看兵种时写“兵种图谱”）
+	const JsonNode & titleNode = layout["title"];
+	const std::string title = creature->getNameSingularTranslated();
+	inkParts.push_back(inkCreatureLabel(titleNode, title, ETextAlignment::TOPLEFT, FONT_BIG));
+	std::vector<std::string> subtitleParts;
+	if(info->owner)
+	{
+		MetaString under = MetaString::createFromRawString(inkCreatureText("under"));
+		under.replaceRawString(GAME->translator().translate(info->owner->getNameTextID()));
+		subtitleParts.push_back(under.toString(&GAME->translator()));
+	}
+	if(info->creatureCount > 0)
+	{
+		MetaString count = MetaString::createFromRawString(inkCreatureText("count"));
+		count.replaceNumber(static_cast<int>(info->creatureCount));
+		subtitleParts.push_back(count.toString(&GAME->translator()));
+	}
+	if(subtitleParts.empty())
+		subtitleParts.push_back(inkCreatureText("codex"));
+	std::string subtitle;
+	for(const auto & part : subtitleParts)
+		subtitle += (subtitle.empty() ? "" : inkCreatureText("separator")) + part;
+	const JsonNode & subtitleNode = layout["subtitle"];
+	inkParts.push_back(std::make_shared<CLabel>(static_cast<int>(titleNode["x"].Integer()) + inkTextWidth(titleNode, title, FONT_BIG) + static_cast<int>(subtitleNode["dx"].Integer()),
+		static_cast<int>(subtitleNode["y"].Integer()), WidgetLayout::font(subtitleNode["font"], FONT_TINY), ETextAlignment::TOPLEFT, WidgetLayout::color(subtitleNode["color"], Colors::WHITE), subtitle));
+	if(!popup)
+	{
+		const JsonNode & closeNode = layout["close"];
+		inkParts.push_back(std::make_shared<CButton>(WidgetLayout::point(closeNode, Point(0, 0)), AnimationPath::fromJson(closeNode["image"]), CButton::tooltip(), [this]() { close(); }, EShortcut::GLOBAL_CANCEL));
+	}
+
+	// 左：底光 + 战斗动画、人数、“几阶 · 近战 / 远程 · 飞行”
+	if(auto stage = InkHud::Sprite::read(layout["stage"]).create())
+		inkParts.push_back(stage);
+	const JsonNode & animNode = layout["anim"];
+	if(!creature->animDefName.empty())
+	{
+		auto anim = std::make_shared<CCreatureAnim>(static_cast<int>(animNode["x"].Integer()), static_cast<int>(animNode["y"].Integer()), creature->animDefName);
+		anim->clipRect(static_cast<int>(animNode["clipX"].Integer()) - (creature->isDoubleWide() ? static_cast<int>(animNode["wideShift"].Integer()) : 0), static_cast<int>(animNode["clipY"].Integer()),
+			static_cast<int>(animNode["w"].Integer()), static_cast<int>(animNode["h"].Integer()));
+		anim->startPreview(creature->hasBonusOfType(BonusType::SIEGE_WEAPON));
+		inkParts.push_back(anim);
+	}
+	const IBonusBearer * bearer = battleStack ? static_cast<const IBonusBearer *>(battleStack) : static_cast<const IBonusBearer *>(info->stackNode);
+	const bool shooter = battleStack ? battleStack->isShooter() : (bearer->hasBonusOfType(BonusType::SHOOTER) && bearer->valOfBonuses(BonusType::SHOTS));
+	const bool caster = battleStack ? battleStack->isCaster() : bearer->valOfBonuses(BonusType::CASTS) > 0;
+	const unsigned int shownCount = battleStack ? battleStack->getCount() : info->creatureCount;
+	if(shownCount > 0)
+		inkParts.push_back(inkCreatureLabel(layout["count"], "×" + std::to_string(shownCount), ETextAlignment::TOPLEFT, FONT_BIG));
+	{
+		std::string caption = WidgetLayout::chineseNumber(creature->getLevel()) + inkCreatureText("tier");
+		caption += inkCreatureText("separator") + inkCreatureText(shooter ? "ranged" : "melee");
+		if(creature->hasBonusOfType(BonusType::FLYING))
+			caption += inkCreatureText("separator") + inkCreatureText("flying");
+		if(creature->isDoubleWide())
+			caption += inkCreatureText("separator") + inkCreatureText("doubleWide");
+		inkParts.push_back(inkCreatureLabel(layout["caption"], caption, ETextAlignment::TOPCENTER, FONT_TINY));
+	}
+
+	// 右上：六项数值（底值 + 加成）与来历
+	const JsonNode & stats = layout["stats"];
+	struct Row
+	{
+		std::string label;
+		std::string value;
+		int bonus = 0;
+		std::string note;
+	};
+	const auto & owner = info->owner;
+	const std::string ownerName = owner ? GAME->translator().translate(owner->getNameTextID()) : std::string();
+	auto heroNote = [&](int skill, int bonus)
+	{
+		if(!owner || bonus <= 0)
+			return std::string();
+		MetaString line = MetaString::createFromRawString(inkCreatureText(skill == 0 ? "noteAttack" : "noteDefense"));
+		line.replaceRawString(ownerName);
+		return line.toString(&GAME->translator());
+	};
+	std::vector<Row> rows;
+	{
+		const int baseAttack = creature->getAttack(shooter);
+		const int attack = battleStack ? battleStack->getAttack(shooter) : info->stackNode->getAttack(shooter);
+		rows.push_back({inkCreatureText("stat.attack"), std::to_string(attack), attack - baseAttack, heroNote(0, attack - baseAttack)});
+		const int baseDefense = creature->getDefense(shooter);
+		const int defense = battleStack ? battleStack->getDefense(shooter) : info->stackNode->getDefense(shooter);
+		rows.push_back({inkCreatureText("stat.defense"), std::to_string(defense), defense - baseDefense, heroNote(1, defense - baseDefense)});
+		const int minDamage = battleStack ? battleStack->getMinDamage(shooter) : info->stackNode->getMinDamage(shooter);
+		const int maxDamage = battleStack ? battleStack->getMaxDamage(shooter) : info->stackNode->getMaxDamage(shooter);
+		rows.push_back({inkCreatureText("stat.damage"), minDamage == maxDamage ? std::to_string(minDamage) : std::to_string(minDamage) + "–" + std::to_string(maxDamage), 0, ""});
+		const int baseHealth = creature->getMaxHealth();
+		const int health = battleStack ? battleStack->getMaxHealth() : info->stackNode->getMaxHealth();
+		std::string healthNote = inkCreatureText("healthFull");
+		if(battleStack)
+		{
+			MetaString left = MetaString::createFromRawString(inkCreatureText("healthLeft"));
+			left.replaceNumber(battleStack->getFirstHPleft());
+			left.replaceNumber(health);
+			healthNote = left.toString(&GAME->translator());
+		}
+		rows.push_back({inkCreatureText("stat.health"), std::to_string(health), health - baseHealth, healthNote});
+		const int baseSpeed = creature->getMovementRange();
+		const int speed = battleStack ? battleStack->getMovementRange() : info->stackNode->getMovementRange();
+		rows.push_back({inkCreatureText("stat.speed"), std::to_string(speed), speed - baseSpeed, ""});
+		if(shooter)
+		{
+			const int total = battleStack ? battleStack->shots.total() : bearer->valOfBonuses(BonusType::SHOTS);
+			const int available = battleStack ? battleStack->shots.available() : total;
+			rows.push_back({inkCreatureText("stat.shots"), battleStack ? std::to_string(available) + " / " + std::to_string(total) : std::to_string(total), 0, ""});
+		}
+		else if(caster)
+		{
+			const int total = battleStack ? battleStack->casts.total() : bearer->valOfBonuses(BonusType::CASTS);
+			const int available = battleStack ? battleStack->casts.available() : total;
+			rows.push_back({inkCreatureText("stat.mana"), battleStack ? std::to_string(available) + " / " + std::to_string(total) : std::to_string(total), 0, ""});
+		}
+		else
+			rows.push_back({inkCreatureText("stat.mana"), inkCreatureText("dash"), 0, inkCreatureText("noCast")});
+	}
+	const JsonNode & label = stats["label"];
+	const JsonNode & value = stats["value"];
+	const JsonNode & bonusNode = stats["bonus"];
+	const JsonNode & note = stats["note"];
+	for(size_t i = 0; i < rows.size(); ++i)
+	{
+		const int y = static_cast<int>(stats["y"].Integer()) + static_cast<int>(i) * static_cast<int>(stats["step"].Integer());
+		const Row & row = rows[i];
+		inkParts.push_back(std::make_shared<CLabel>(static_cast<int>(stats["x"].Integer()), y, WidgetLayout::font(label["font"], FONT_TINY), ETextAlignment::TOPLEFT,
+			WidgetLayout::color(label["color"], Colors::WHITE), row.label));
+		const int valueX = static_cast<int>(value["x"].Integer());
+		const int valueY = y + static_cast<int>(value["dy"].Integer());
+		inkParts.push_back(std::make_shared<CLabel>(valueX, valueY, WidgetLayout::font(value["font"], FONT_SMALL), ETextAlignment::TOPLEFT, WidgetLayout::color(value["color"], Colors::WHITE), row.value));
+		if(row.bonus != 0)
+			inkParts.push_back(std::make_shared<CLabel>(valueX + inkTextWidth(value, row.value, FONT_SMALL) + static_cast<int>(bonusNode["dx"].Integer()), valueY + static_cast<int>(bonusNode["dy"].Integer()),
+				WidgetLayout::font(bonusNode["font"], FONT_TINY), ETextAlignment::TOPLEFT, WidgetLayout::color(row.bonus > 0 ? bonusNode["color"] : bonusNode["minusColor"], Colors::WHITE),
+				(row.bonus > 0 ? "+" : "−") + std::to_string(std::abs(row.bonus))));
+		if(!row.note.empty())
+			inkParts.push_back(std::make_shared<CLabel>(static_cast<int>(note["x"].Integer()), y + static_cast<int>(note["dy"].Integer()), WidgetLayout::font(note["font"], FONT_TINY),
+				ETextAlignment::TOPLEFT, WidgetLayout::color(note["color"], Colors::WHITE), row.note));
+	}
+
+	// 道心、气运两枚圆印：字、数值、一句话
+	const JsonNode & moraleLuck = layout["moraleLuck"];
+	const AFactionMember * member = battleStack ? static_cast<const AFactionMember *>(battleStack) : static_cast<const AFactionMember *>(info->stackNode);
+	for(int i = 0; i < 2; ++i)
+	{
+		const bool morale = i == 0;
+		const auto [amount, unaffected] = inkMoraleLuck(member, morale);
+		const int x = static_cast<int>(moraleLuck["x"].Vector()[i].Integer());
+		const int y = static_cast<int>(moraleLuck["y"].Integer());
+		const int size = static_cast<int>(moraleLuck["size"].Integer());
+		inkParts.push_back(std::make_shared<CPicture>(ImagePath::fromJson(moraleLuck["images"].Vector()[i]), Point(x, y)));
+		const JsonNode & charNode = moraleLuck["char"];
+		inkParts.push_back(std::make_shared<CLabel>(x + size / 2, y + size / 2, WidgetLayout::font(charNode["font"], FONT_MEDIUM), ETextAlignment::CENTER,
+			WidgetLayout::color(charNode["color"], Colors::WHITE), inkCreatureText(morale ? "moraleChar" : "luckChar")));
+		const JsonNode & nameNode = moraleLuck["name"];
+		const JsonNode & valueNode = moraleLuck["value"];
+		const std::string name = inkCreatureText(morale ? "morale" : "luck");
+		const std::string number = unaffected ? inkCreatureText("dash") : (amount > 0 ? "+" : amount < 0 ? "−" : "") + std::to_string(std::abs(amount));
+		const int nameWidth = inkTextWidth(nameNode, name, FONT_SMALL);
+		const int numberWidth = inkTextWidth(valueNode, number, FONT_SMALL);
+		const int lineX = x + size / 2 - (nameWidth + 4 + numberWidth) / 2;
+		const int lineY = y + size + static_cast<int>(nameNode["dy"].Integer());
+		inkParts.push_back(std::make_shared<CLabel>(lineX, lineY, WidgetLayout::font(nameNode["font"], FONT_SMALL), ETextAlignment::TOPLEFT, WidgetLayout::color(nameNode["color"], Colors::WHITE), name));
+		inkParts.push_back(std::make_shared<CLabel>(lineX + nameWidth + 4, lineY, WidgetLayout::font(valueNode["font"], FONT_SMALL), ETextAlignment::TOPLEFT,
+			WidgetLayout::color(amount < 0 ? valueNode["minusColor"] : amount > 0 ? valueNode["color"] : valueNode["zeroColor"], Colors::WHITE), number));
+		const JsonNode & descNode = moraleLuck["desc"];
+		inkParts.push_back(std::make_shared<CLabel>(x + size / 2, y + size + static_cast<int>(descNode["dy"].Integer()), WidgetLayout::font(descNode["font"], FONT_TINY), ETextAlignment::TOPCENTER,
+			WidgetLayout::color(descNode["color"], Colors::WHITE), inkMoraleLuckLine(amount, unaffected, morale)));
+	}
+
+	if(auto line = InkHud::Sprite::read(layout["line"]).create())
+		inkParts.push_back(line);
+
+	// 战斗里右栏：身上状态（法术图标、名、余几回合）
+	if(battleStack)
+	{
+		const JsonNode & status = layout["status"];
+		inkParts.push_back(inkCreatureLabel(status["title"], inkCreatureText("status"), ETextAlignment::TOPLEFT, FONT_TINY));
+		const auto spells = battleStack->activeSpells();
+		const size_t maxRows = static_cast<size_t>(status[popup ? "popupRows" : "rows"].Integer());
+		size_t shown = 0;
+		const int x = static_cast<int>(status["x"].Integer());
+		const int step = static_cast<int>(status["step"].Integer());
+		const JsonNode & icon = status["icon"];
+		for(SpellID effect : spells)
+		{
+			const bool hasGraphics = (effect < SpellID::THUNDERBOLT) || (effect >= SpellID::AFTER_LAST);
+			if(!hasGraphics)
+				continue;
+			auto spellBonuses = battleStack->getBonuses(Selector::source(BonusSource::SPELL_EFFECT, BonusSourceID(effect)));
+			if(spellBonuses->empty())
+				continue;
+			if(shown == maxRows)
+			{
+				MetaString more = MetaString::createFromRawString(inkCreatureText("more"));
+				more.replaceNumber(static_cast<int>(spells.size() - shown));
+				inkParts.push_back(inkCreatureLabel(status["more"], more.toString(&GAME->translator()), ETextAlignment::TOPLEFT, FONT_TINY));
+				break;
+			}
+			const int y = static_cast<int>(status["y"].Integer()) + static_cast<int>(shown) * step;
+			auto image = ENGINE->renderHandler().loadImage(AnimationPath::builtin("SpellInt"), effect + 1, 0, EImageBlitMode::COLORKEY);
+			inkParts.push_back(std::make_shared<CCoverImage>(image, Rect(x, y, static_cast<int>(icon["w"].Integer()), static_cast<int>(icon["h"].Integer()))));
+			const JsonNode & nameNode = status["name"];
+			inkParts.push_back(inkCreatureLabel(nameNode, effect.toSpell()->getNameTranslated(), ETextAlignment::TOPLEFT, FONT_SMALL, Point(x, y)));
+			MetaString rounds = MetaString::createFromRawString(inkCreatureText("rounds"));
+			rounds.replaceNumber(spellBonuses->front()->turnsRemain);
+			inkParts.push_back(inkCreatureLabel(status["rounds"], rounds.toString(&GAME->translator()), ETextAlignment::TOPLEFT, FONT_TINY, Point(x, y)));
+			const std::string description = effect.toSpell()->getDescriptionTranslated(0);
+			inkParts.push_back(std::make_shared<CInkHotspot>(Rect(x, y, static_cast<int>(status["w"].Integer()), step - 2), nullptr,
+				[description]() { CRClickPopup::createAndPush(description); }, effect.toSpell()->getNameTranslated()));
+			++shown;
+		}
+		if(shown == 0)
+			inkParts.push_back(inkCreatureLabel(status["none"], inkCreatureText("none"), ETextAlignment::TOPLEFT, FONT_TINY));
+	}
+	buildInkTraits();
+
+	// 底行：遣散、点化、百科、确定（右键浮窗没有）
+	if(!popup)
+	{
+		const JsonNode & buttons = layout["buttons"];
+		if(info->dismissInfo && info->dismissInfo->callback)
+		{
+			const JsonNode & dismissNode = buttons["dismiss"];
+			auto onDismiss = [this]()
+			{
+				info->dismissInfo->callback();
+				close();
+			};
+			inkParts.push_back(std::make_shared<CButton>(WidgetLayout::point(dismissNode, Point(0, 0)), AnimationPath::fromJson(dismissNode["image"]), LIBRARY->generaltexth->zelp[445],
+				[onDismiss]() { GAME->interface()->showYesNoDialog(LIBRARY->generaltexth->allTexts[12], onDismiss, nullptr); }, EShortcut::HERO_DISMISS));
+		}
+		const JsonNode & upgradeNode = buttons["upgrade"];
+		const Point upgradeAt = WidgetLayout::point(upgradeNode, Point(0, 0));
+		const EFonts upgradeFont = WidgetLayout::font(upgradeNode["font"], FONT_SMALL);
+		const ColorRGBA upgradeColor = WidgetLayout::color(upgradeNode["color"], Colors::WHITE);
+		if(info->upgradeInfo && info->upgradeInfo->info.canUpgrade())
+		{
+			auto & upgradeInfo = info->upgradeInfo.value();
+			const auto & targets = upgradeInfo.info.getAvailableUpgrades();
+			const size_t count = std::min<size_t>(targets.size(), 2);
+			for(size_t index = 0; index < count; ++index)
+			{
+				const TResources totalCost = upgradeInfo.info.getAvailableUpgradeCosts().at(index) * info->creatureCount;
+				auto onUpgrade = [this, index]()
+				{
+					auto & current = info->upgradeInfo.value();
+					current.callback(current.info.getAvailableUpgrades().at(index));
+					close();
+				};
+				auto onClick = [totalCost, onUpgrade]()
+				{
+					std::vector<std::shared_ptr<CComponent>> resComps;
+					for(TResources::nziterator i(totalCost); i.valid(); i++)
+						resComps.push_back(std::make_shared<CComponent>(ComponentType::RESOURCE, i->resType, i->resVal));
+					if(GAME->interface()->cb->getResourceAmount().canAfford(totalCost))
+						GAME->interface()->showYesNoDialog(LIBRARY->generaltexth->translate(totalCost.empty() ? "vcmi.upgrade.freeConfirm" : "core.genrltxt.207"), onUpgrade, nullptr, resComps);
+					else
+						GAME->interface()->showInfoDialog(LIBRARY->generaltexth->allTexts[314], resComps);
+				};
+				auto button = std::make_shared<CButton>(upgradeAt + Point(static_cast<int>(index) * static_cast<int>(upgradeNode["step"].Integer()), 0), AnimationPath::fromJson(upgradeNode["image"]),
+					LIBRARY->generaltexth->zelp[446], onClick, count == 1 ? EShortcut::RECRUITMENT_UPGRADE : EShortcut::NONE);
+				std::string text = inkCreatureText("upgrade");
+				if(count > 1)
+					text += inkCreatureText("separator") + LIBRARY->creh->objects[targets[index]]->getNameSingularTranslated();
+				button->setTextOverlay(text, upgradeFont, upgradeColor);
+				inkParts.push_back(button);
+			}
+		}
+		else if(!creature->upgrades.empty() && !info->commander)
+		{
+			// 这一兵种能点化、但此处没有点化台
+			auto button = std::make_shared<CButton>(upgradeAt, AnimationPath::fromJson(upgradeNode["image"]), CButton::tooltip(inkCreatureText("upgradeNeed")), [](){});
+			button->setTextOverlay(inkCreatureText("upgradeNeed"), upgradeFont, upgradeColor);
+			button->block(true);
+			inkParts.push_back(button);
+		}
+		const JsonNode & wiki = buttons["wiki"];
+		inkParts.push_back(inkCreatureLabel(wiki, inkCreatureText("wiki"), ETextAlignment::TOPLEFT, FONT_TINY));
+		const std::string key = creature->getJsonKey();
+		inkParts.push_back(std::make_shared<CInkHotspot>(WidgetLayout::rect(wiki, Rect(0, 0, 40, 14)), [key]()
+		{
+			ENGINE->windows().createAndPushWindow<WikiWindow>(WikiWindow::Style::BROWN, WikiEntryKey{WikiCategory::CREATURE, key});
+		}, nullptr, inkCreatureText("wikiHint")));
+		const JsonNode & okNode = buttons["ok"];
+		inkParts.push_back(std::make_shared<CButton>(WidgetLayout::point(okNode, Point(0, 0)), AnimationPath::fromJson(okNode["image"]), LIBRARY->generaltexth->zelp[447],
+			[this]() { close(); }, EShortcut::GLOBAL_ACCEPT));
+	}
+	addUsedEvents(WHEEL);
+	pos = center(pos);
+}
+
 void CStackWindow::init()
 {
 	OBJECT_CONSTRUCTION;
+
+	{
+		// 水墨版只接普通兵（统领、兵种经验、兵种法宝仍走原版段落）
+		const bool showArt = GAME->interface() && GAME->interface()->cb->getSettings().getBoolean(EGameSettings::MODULE_STACK_ARTIFACT) && info->commander == nullptr && info->stackNode;
+		const bool showExp = ((GAME->interface() && GAME->interface()->cb->getSettings().getBoolean(EGameSettings::MODULE_STACK_EXPERIENCE)) || info->commander != nullptr) && info->stackNode;
+		ink = inkCreatureLayout().isStruct() && !info->commander && !showArt && !showExp;
+	}
+	if(ink)
+	{
+		if(!info->stackNode)
+		{
+			fakeNode = std::make_unique<CStackInstance>(nullptr, info->creature->getId(), 1, true);
+			info->stackNode = fakeNode.get();
+		}
+		selectedIcon = nullptr;
+		selectedSkill = -1;
+		activeTab = 0;
+		initBonusesList();
+		initInk();
+		addUsedEvents(KEYBOARD);
+		return;
+	}
 
 	const InfoWindowStyle * style = creatureStyle();
 	backgroundTexture = std::make_shared<CFilledTexture>(style ? style->background : ImagePath::builtin("DIBOXBCK"), pos);
@@ -1013,6 +1534,8 @@ void CStackWindow::init()
 void CStackWindow::showAll(Canvas & to)
 {
 	CWindowObject::showAll(to);
+	if(ink)
+		return;
 	if(const auto * style = creatureStyle())
 		CMessage::drawInfoWindowBorder(*style, GAME->interface() ? GAME->interface()->playerID : PlayerColor(1), to, pos.x, pos.y, pos.w, pos.h);
 }
