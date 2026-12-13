@@ -1309,6 +1309,8 @@ void CPlayerInterface::showGarrisonDialog(const CArmedInstance * up, const CGHer
 
 	auto cgw = std::make_shared<CGarrisonWindow>(up, down, removableUnits, customTitle);
 	cgw->quit->addCallback(onEnd);
+	if(cgw->closeButton)
+		cgw->closeButton->addCallback(onEnd);
 	ENGINE->windows().pushWindow(cgw);
 }
 

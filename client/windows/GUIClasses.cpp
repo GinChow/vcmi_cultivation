@@ -2225,10 +2225,22 @@ void CUnivConfirmWindow::makeDeal(SecondarySkill skill)
 	close();
 }
 
+/// 驻军窗水墨版布局：gameWindows.json 的 "garrison"."ink"（没有这节时按原版）
+static const JsonNode & garrisonInkLayout()
+{
+	return WidgetLayout::cached("config/widgets/gameWindows.json")["garrison"]["ink"];
+}
+
 CGarrisonWindow::CGarrisonWindow(const CArmedInstance * up, const CGHeroInstance * down, bool removableUnits, const MetaString & customTitle)
-	: CWindowObject(PLAYER_COLORED, ImagePath::builtin("GARRISON"))
+	: CWindowObject(garrisonInkLayout().isStruct() ? WidgetLayout::windowOptions(garrisonInkLayout()["window"], PLAYER_COLORED) : PLAYER_COLORED,
+		garrisonInkLayout().isStruct() ? ImagePath::fromJson(garrisonInkLayout()["background"]) : ImagePath::builtin("GARRISON"))
 {
 	OBJECT_CONSTRUCTION;
+	if(garrisonInkLayout().isStruct())
+	{
+		buildInk(up, down, removableUnits, customTitle);
+		return;
+	}
 
 	garr = std::make_shared<CGarrisonInt>(Point(92, 127), 4, Point(0,96), up, down, removableUnits);
 	garr->showMoveUnitsOnHover = true;
@@ -2272,6 +2284,128 @@ CGarrisonWindow::CGarrisonWindow(const CArmedInstance * up, const CGHeroInstance
 
 	portrait = std::make_shared<CAnimImage>(AnimationPath::builtin("PortraitsLarge"), down->getIconIndex(), 0, 27, 223);
 	statusbar = CGStatusBar::create(std::make_shared<CPicture>(background->getSurface(), Rect(8, pos.h - 26, pos.w - 16, 19), 8, pos.h - 26));
+}
+
+/// 水墨驻军窗（概念图 24）：题字为上方对象名，后跟一句（自定标题，或“派兵驻守” / 招降那句）；
+/// 上下两排水墨兵格，左边各一张图与一行字：上方是修士（圆头像、“某某麾下”）、本方关隘（关隘图、“关内驻守”）或来投的野怪（兵种头像、“愿随你同行”），
+/// 下方是来访修士（圆头像、“某某麾下”）；左下一句说明随场合换，右下“拆分”“确定”，右上关闭（与“确定”同回调，由调用方挂）。
+/// 布局 "ink"：background、window、title{x,y,font,color}、subtitle{gap,dy,font,color}、garrison{x,y,interval,offset,ink}、
+/// upper / lower{picture{x,y,w,h}, face{x,y,size,faceDir,under,ring}, label{x,y,font,color}}、fort（关隘图）、creatureFrame、
+/// note{x,y,w,h,font,color}、split、quit、close（各 {x,y,image}）、statusBar{x,y,w,h,color}
+void CGarrisonWindow::buildInk(const CArmedInstance * up, const CGHeroInstance * down, bool removableUnits, const MetaString & customTitle)
+{
+	const JsonNode & ink = garrisonInkLayout();
+	auto text = [](const std::string & key){ return LIBRARY->generaltexth->translate("vcmi.inkGarrison." + key); };
+	auto heroArmy = [&text](const CGHeroInstance * hero)
+	{
+		MetaString line = MetaString::createFromRawString(text("heroArmy"));
+		line.replaceRawString(GAME->translator().translate(hero->getNameTextID()));
+		return line.toString(&GAME->translator());
+	};
+
+	const JsonNode & garrNode = ink["garrison"];
+	garr = std::make_shared<CGarrisonInt>(WidgetLayout::point(garrNode, Point()), static_cast<int>(garrNode["interval"].Integer()),
+		WidgetLayout::point(garrNode["offset"], Point()), up, down, removableUnits);
+	garr->showMoveUnitsOnHover = true;
+	if(garrNode["ink"].isStruct())
+		garr->setInkStyle(garrNode["ink"]);
+	garr->addSplitBtn(std::make_shared<CButton>(WidgetLayout::point(ink["split"], Point()), AnimationPath::fromJson(ink["split"]["image"]),
+		CButton::tooltip(LIBRARY->generaltexth->translate("core.tcommand.3"), ""), [this](){ garr->splitClick(); }, EShortcut::HERO_ARMY_SPLIT));
+	quit = std::make_shared<CButton>(WidgetLayout::point(ink["quit"], Point()), AnimationPath::fromJson(ink["quit"]["image"]),
+		CButton::tooltip(LIBRARY->generaltexth->translate("vcmi.garrison.leave"), ""), [this](){ close(); }, EShortcut::GLOBAL_ACCEPT);
+	if(ink["close"].isStruct())
+		closeButton = std::make_shared<CButton>(WidgetLayout::point(ink["close"], Point()), AnimationPath::fromJson(ink["close"]["image"]),
+			CButton::tooltip(LIBRARY->generaltexth->translate("vcmi.garrison.leave"), ""), [this](){ close(); }, EShortcut::GLOBAL_CANCEL);
+
+	const auto * upHero = dynamic_cast<const CGHeroInstance *>(up);
+	const auto * upTown = dynamic_cast<const CGTownInstance *>(up);
+	const bool sameOwner = down->tempOwner == up->tempOwner;
+
+	// 题字与其后一句
+	const std::string titleText = upHero ? GAME->translator().translate(upHero->getNameTextID()) : up->getObjectName().toString(&GAME->translator());
+	const JsonNode & titleNode = ink["title"];
+	inkParts.push_back(WidgetLayout::label(titleNode, Point(), FONT_BIG, ETextAlignment::TOPLEFT, Colors::WHITE, titleText));
+	std::string subtitleText;
+	if(!customTitle.empty())
+		subtitleText = customTitle.toString(&GAME->translator());
+	else if(sameOwner)
+		subtitleText = text("subtitle");
+	else if(!up->Slots().empty())
+	{
+		MetaString joiningText = MetaString::createFromTextID("core.genrltxt.35");
+		joiningText.replaceNamePlural(up->Slots().begin()->second->getType()->getId());
+		subtitleText = joiningText.toString(&GAME->translator());
+	}
+	const JsonNode & subNode = ink["subtitle"];
+	const EFonts titleFont = WidgetLayout::font(titleNode["font"], FONT_BIG);
+	const int titleWidth = static_cast<int>(ENGINE->renderHandler().loadFont(titleFont)->getStringWidth(titleText));
+	const Point subAt = WidgetLayout::point(titleNode, Point()) + Point(titleWidth + static_cast<int>(subNode["gap"].Integer()), static_cast<int>(subNode["dy"].Integer()));
+	inkParts.push_back(std::make_shared<CLabel>(subAt.x, subAt.y, WidgetLayout::font(subNode["font"], FONT_SMALL), ETextAlignment::TOPLEFT,
+		WidgetLayout::color(subNode["color"], Colors::WHITE), subtitleText, pos.w - subAt.x - 40));
+
+	// 每排左边的图：修士圆头像；没有圆脸时方头像缩进圆里
+	auto addHeroFace = [this](const JsonNode & node, const CGHeroInstance * hero)
+	{
+		const int size = static_cast<int>(node["size"].Integer());
+		const Point at = WidgetLayout::point(node, Point());
+		if(auto under = InkHud::Sprite::read(node["under"]).create())
+			inkParts.push_back(under);
+		if(auto round = InkHud::loadRoundFace(node["faceDir"].String(), hero))
+			inkParts.push_back(std::make_shared<CCoverImage>(round, Rect(at, Point(size, size))));
+		else
+		{
+			const int inner = size * 82 / 100;
+			inkParts.push_back(std::make_shared<CCoverImage>(ENGINE->renderHandler().loadImage(AnimationPath::builtin("PortraitsLarge"), hero->getIconIndex(), 0, EImageBlitMode::COLORKEY),
+				Rect(at + Point((size - inner) / 2, (size - inner) / 2), Point(inner, inner)), true));
+		}
+		if(auto ring = InkHud::Sprite::read(node["ring"]).create())
+			inkParts.push_back(ring);
+	};
+	auto addLabel = [this](const JsonNode & node, const std::string & value)
+	{
+		inkParts.push_back(WidgetLayout::label(node, Point(), FONT_SMALL, ETextAlignment::TOPCENTER, Colors::WHITE, value));
+	};
+
+	const JsonNode & upper = ink["upper"];
+	if(upHero)
+	{
+		addHeroFace(upper["face"], upHero);
+		addLabel(upper["label"], heroArmy(upHero));
+	}
+	else if(sameOwner || upTown)
+	{
+		// 本方关隘（或城镇驻军）：关隘图
+		const Rect picture = WidgetLayout::rect(upper["picture"], Rect());
+		inkParts.push_back(std::make_shared<CCoverImage>(ENGINE->renderHandler().loadImage(ImagePath::fromJson(ink["fort"]), EImageBlitMode::WITH_SHADOW), picture));
+		addLabel(upper["label"], upTown ? GAME->translator().translate(upTown->getNameTextID()) : text("upper.garrison"));
+	}
+	else
+	{
+		// 来投的野怪：第一队兵种头像，压在品级框里
+		const Rect picture = WidgetLayout::rect(upper["creature"], Rect());
+		if(!up->Slots().empty())
+		{
+			const auto * creature = up->Slots().begin()->second->getCreature();
+			if(auto frame = InkHud::Sprite::read(ink["creatureFrame"]).create())
+				inkParts.push_back(frame);
+			inkParts.push_back(std::make_shared<CCoverImage>(ENGINE->renderHandler().loadImage(AnimationPath::builtin("TWCRPORT"), creature->getIconIndex(), 0, EImageBlitMode::COLORKEY),
+				Rect(picture.topLeft() + Point(3, 3), picture.dimensions() - Point(6, 6))));
+		}
+		addLabel(upper["label"], text("upper.join"));
+	}
+	addHeroFace(ink["lower"]["face"], down);
+	addLabel(ink["lower"]["label"], heroArmy(down));
+
+	// 说明：关隘 / 招降 / 两位修士各一句
+	const std::string noteKey = upHero ? "note.hero" : (sameOwner || upTown ? "note.garrison" : "note.join");
+	const Rect noteRect = WidgetLayout::rect(ink["note"], Rect());
+	inkParts.push_back(std::make_shared<CMultiLineLabel>(noteRect, WidgetLayout::font(ink["note"]["font"], FONT_TINY), ETextAlignment::TOPLEFT,
+		WidgetLayout::color(ink["note"]["color"], Colors::WHITE), text(noteKey)));
+
+	const Rect barRect = WidgetLayout::rect(ink["statusBar"], Rect(8, pos.h - 26, pos.w - 16, 19));
+	statusbar = CGStatusBar::create(std::make_shared<CPicture>(background->getSurface(), barRect, barRect.x, barRect.y));
+	if(!ink["statusBar"]["color"].isNull())
+		statusbar->setTextColor(WidgetLayout::color(ink["statusBar"]["color"], Colors::WHITE));
 }
 
 void CGarrisonWindow::updateGarrisons()

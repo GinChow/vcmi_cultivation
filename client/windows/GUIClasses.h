@@ -489,9 +489,15 @@ class CGarrisonWindow : public CStatusbarWindow, public IGarrisonHolder
 	std::shared_ptr<CAnimImage> portrait;
 
 	std::shared_ptr<CGarrisonInt> garr;
+	/// 水墨版（gameWindows.json "garrison"."ink"）另画的字、图
+	std::vector<std::shared_ptr<CIntObject>> inkParts;
+
+	void buildInk(const CArmedInstance * up, const CGHeroInstance * down, bool removableUnits, const MetaString & customTitle);
 
 public:
 	std::shared_ptr<CButton> quit;
+	/// 水墨版右上角的关闭键（没有时为空）：调用方要给它挂上与“确定”同样的结束回调
+	std::shared_ptr<CButton> closeButton;
 
 	CGarrisonWindow(const CArmedInstance * up, const CGHeroInstance * down, bool removableUnits, const MetaString & customTitle);
 
