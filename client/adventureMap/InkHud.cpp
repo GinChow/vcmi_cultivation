@@ -156,13 +156,41 @@ std::string InkHud::heroSchoolText(const CGHeroInstance * hero)
 
 int InkHud::stackTier(const CStackInstance * stack)
 {
-	if(!stack || !stack->getCreature())
+	return stack ? creatureTier(stack->getCreature()) : 0;
+}
+
+std::string InkHud::buildingShortName(const std::string & name)
+{
+	static const std::string numerals = "一二三四五六七八九十";
+	for(const std::string suffix : {"阶", "级", "层"})
+	{
+		if(!boost::algorithm::ends_with(name, suffix))
+			continue;
+		const std::string stem = name.substr(0, name.size() - suffix.size());
+		size_t cut = stem.size();
+		// 汉字数字在 UTF-8 里各占 3 字节，按整字往前剥
+		while(cut > 3)
+		{
+			const size_t at = numerals.find(stem.substr(cut - 3, 3));
+			if(at == std::string::npos || at % 3 != 0)
+				break;
+			cut -= 3;
+		}
+		if(cut < stem.size())
+			return stem.substr(0, cut);
+	}
+	return name;
+}
+
+int InkHud::creatureTier(const CCreature * creature)
+{
+	if(!creature)
 		return 0;
-	const auto cultivation = CreatureCultivation::of(stack->getCreature());
+	const auto cultivation = CreatureCultivation::of(creature);
 	if(cultivation.isCultivator() && cultivation.realm >= 1)
 		return std::clamp(cultivation.realm, 1, 5);
 	// 凡人、妖兽与原版兵种按等级折算：1～2 级算炼气，往上每级一阶
-	return std::clamp(stack->getCreature()->getLevel() - 1, 1, 5);
+	return std::clamp(creature->getLevel() - 1, 1, 5);
 }
 
 CCoverImage::CCoverImage(std::shared_ptr<IImage> picture, const Rect & target, bool roundShape)

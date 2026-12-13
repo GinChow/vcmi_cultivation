@@ -40,6 +40,8 @@
 #include "../widgets/ObjectLists.h"
 #include "../widgets/VideoWidget.h"
 #include "../widgets/GraphicalPrimitiveCanvas.h"
+#include "../widgets/Images.h"
+#include "../adventureMap/InkHud.h"
 
 #include "render/Canvas.h"
 #include "render/IRenderHandler.h"
@@ -47,6 +49,7 @@
 #include "render/IFont.h"
 
 #include "../../lib/GameLibrary.h"
+#include "../../lib/CCreatureHandler.h"
 #include "../../lib/callback/CCallback.h"
 #include "../../lib/entities/building/CBuilding.h"
 #include "../../lib/entities/faction/CTownHandler.h"
@@ -84,6 +87,30 @@ static const JsonNode & townLayout(const std::string & window)
 static ColorRGBA townColor(const std::string & window, const ColorRGBA & original)
 {
 	return WidgetLayout::remapColor(townLayout(window)["colors"], original);
+}
+
+/// 招收窗水墨布局：townWindows.json "recruit"."ink"（概念图 36a；坐标相对窗口左上角，逻辑像素）。
+/// "background" 窗口底图；"close" 右上角关闭键；"title"/"subtitle" 标题与“本周可招 · 单价”；
+/// "cards"{"x","y","w","size","maxGap","inset","frames"[阶位 0～5],"selection","name","amount"} 兵种卡（在 x～x+w 里居中排开）；
+/// "stats"{"x","valueX","y","step","labelFont","labelColor","font","color"} 选中兵种的五项属性；
+/// "target"{"label","chip"{"image","x","y","w","h","font","color"},"note"} 招入去处；"count"/"countLabel" 大号招收数；
+/// "slider"{"x","y","w"}、"sliderSkin"、"range"{"y","left","right","font","color"}；"max"/"buy"/"cancel" 按钮；
+/// "total"{"label","x","y","icon","spacing","font","color"} 合计；"have" 现有灵石与最多可招；"buyText"{"font","color"} 招收键字
+static const JsonNode & inkRecruitLayout()
+{
+	return townLayout("recruit")["ink"];
+}
+
+static std::string inkRecruitText(const std::string & key)
+{
+	return LIBRARY->generaltexth->translate("vcmi.inkRecruit." + key);
+}
+
+static std::shared_ptr<CLabel> inkRecruitLabel(const JsonNode & node, const std::string & text, ETextAlignment alignment = ETextAlignment::TOPLEFT, const Point & offset = Point())
+{
+	const Point at = WidgetLayout::point(node, Point()) + offset;
+	return std::make_shared<CLabel>(at.x, at.y, WidgetLayout::font(node["font"], FONT_SMALL), WidgetLayout::alignment(node["alignment"], alignment),
+		WidgetLayout::color(node["color"], Colors::WHITE), text);
 }
 
 ImagePath CRecruitmentWindow::getRecruitmentBackground(const CGDwelling * dwelling, int level)
@@ -134,6 +161,29 @@ CRecruitmentWindow::CCreatureCard::CCreatureCard(CRecruitmentWindow * window, co
 	amount(totalAmount)
 {
 	OBJECT_CONSTRUCTION;
+	const JsonNode & ink = inkRecruitLayout();
+	if(ink.isStruct())
+	{
+		// 水墨：阶位格底 + 头像（裁上半身）+ 卡下兵名与可招数
+		const JsonNode & cards = ink["cards"];
+		const int size = static_cast<int>(cards["size"].Integer());
+		pos.w = pos.h = size;
+		const int tier = InkHud::creatureTier(creature);
+		const auto & frames = cards["frames"].Vector();
+		if(tier < static_cast<int>(frames.size()) && frames[tier].isString())
+			inkParts.push_back(std::make_shared<CPicture>(ImagePath::fromJson(frames[tier]), Point(0, 0)));
+		const int inset = static_cast<int>(cards["inset"].Integer());
+		auto face = ENGINE->renderHandler().loadImage(AnimationPath::builtin("TWCRPORT"), creature->getIconIndex(), 0, EImageBlitMode::COLORKEY);
+		inkParts.push_back(std::make_shared<CCoverImage>(face, Rect(inset, inset, size - inset * 2, size - inset * 2)));
+		inkParts.push_back(inkRecruitLabel(cards["name"], creature->getNamePluralTranslated(), ETextAlignment::TOPCENTER, Point(size / 2, 0)));
+		MetaString available = MetaString::createFromRawString(inkRecruitText("available"));
+		available.replaceNumber(totalAmount);
+		inkParts.push_back(inkRecruitLabel(cards["amount"], available.toString(&GAME->translator()), ETextAlignment::TOPCENTER, Point(size / 2, 0)));
+		inkSelection = InkHud::Sprite::read(cards["selection"]).create();
+		if(inkSelection)
+			inkSelection->disable();
+		return;
+	}
 	animation = std::make_shared<CCreaturePic>(1, 1, creature, true, true);
 	// 1 + 1 px for borders
 	pos.w = animation->pos.w + 2;
@@ -143,6 +193,8 @@ CRecruitmentWindow::CCreatureCard::CCreatureCard(CRecruitmentWindow * window, co
 void CRecruitmentWindow::CCreatureCard::select(bool on)
 {
 	selected = on;
+	if(inkSelection)
+		inkSelection->setEnabled(on);
 	redraw();
 }
 
@@ -159,6 +211,8 @@ void CRecruitmentWindow::CCreatureCard::showPopupWindow(const Point & cursorPosi
 void CRecruitmentWindow::CCreatureCard::showAll(Canvas & to)
 {
 	CIntObject::showAll(to);
+	if(owner->ink)
+		return;
 	if(selected)
 		to.drawBorder(pos, townColor("recruit", Colors::RED));
 	else
@@ -201,11 +255,13 @@ void CRecruitmentWindow::select(std::shared_ptr<CCreatureCard> card)
 		MetaString recruitText;
 		recruitText.appendTextID("core.tcommand.21");
 		recruitText.replaceNamePlural(card->creature->getId());
-		title->setText(recruitText.toString(&GAME->translator()));
+		title->setText(ink ? inkTitle() : recruitText.toString(&GAME->translator()));
 
 		maxButton->block(maxAmount == 0);
 		slider->block(maxAmount == 0);
 	}
+	if(ink)
+		updateInk();
 }
 
 void CRecruitmentWindow::close()
@@ -298,7 +354,8 @@ void CRecruitmentWindow::showAll(Canvas & to)
 }
 
 CRecruitmentWindow::CRecruitmentWindow(const CGDwelling * Dwelling, int Level, const CArmedInstance * Dst, const std::function<void(CreatureID,int)> & Recruit, const std::function<void()> & onClose, int y_offset):
-	CWindowObject(WidgetLayout::windowOptions(townLayout("recruit"), PLAYER_COLORED_BORDERED_STATUSBAR), getRecruitmentBackground(Dwelling, Level)),
+	CWindowObject(WidgetLayout::windowOptions(townLayout("recruit"), PLAYER_COLORED_BORDERED_STATUSBAR),
+		inkRecruitLayout().isStruct() ? ImagePath::fromJson(inkRecruitLayout()["background"]) : getRecruitmentBackground(Dwelling, Level)),
 	onRecruit(Recruit),
 	onClose(onClose),
 	level(Level),
@@ -306,17 +363,31 @@ CRecruitmentWindow::CRecruitmentWindow(const CGDwelling * Dwelling, int Level, c
 	selected(nullptr),
 	dwelling(Dwelling)
 {
-	moveBy(Point(0, y_offset));
+	// 水墨版居中摆（原版从宗门打开时往上挪，给底栏让位）
+	if(!inkRecruitLayout().isStruct())
+		moveBy(Point(0, y_offset));
 	const int layoutOffsetX = (pos.w - 484) / 2;
 
 	OBJECT_CONSTRUCTION;
 
 	const JsonNode & layout = townLayout("recruit");
+	const JsonNode & inkLayout = inkRecruitLayout();
+	ink = inkLayout.isStruct();
 	statusbar = CGStatusBar::create(std::make_shared<CPicture>(background->getSurface(), Rect(8, pos.h - 26, pos.w - 16, 19), 8, pos.h - 26));
 	statusbar->setTextColor(WidgetLayout::color(layout["statusColor"], Colors::WHITE));
 
-	slider = std::make_shared<CSlider>(Point(173 + layoutOffsetX, 280), 138, std::bind(&CRecruitmentWindow::sliderMoved, this, _1), 0, 0, 0, Orientation::HORIZONTAL);
-	WidgetLayout::applySliderSkin(slider, layout["sliderSkin"]);
+	if(ink)
+	{
+		const JsonNode & sliderLayout = inkLayout["slider"];
+		slider = std::make_shared<CSlider>(WidgetLayout::point(sliderLayout, Point(0, 0)), static_cast<int>(sliderLayout["w"].Integer()),
+			std::bind(&CRecruitmentWindow::sliderMoved, this, _1), 0, 0, 0, Orientation::HORIZONTAL);
+		WidgetLayout::applySliderSkin(slider, inkLayout["sliderSkin"]);
+	}
+	else
+	{
+		slider = std::make_shared<CSlider>(Point(173 + layoutOffsetX, 280), 138, std::bind(&CRecruitmentWindow::sliderMoved, this, _1), 0, 0, 0, Orientation::HORIZONTAL);
+		WidgetLayout::applySliderSkin(slider, layout["sliderSkin"]);
+	}
 
 	maxButton = std::make_shared<CButton>(Point(134 + layoutOffsetX, 313), AnimationPath::builtin("IRCBTNS.DEF"), LIBRARY->generaltexth->zelp[553], std::bind(&CSlider::scrollToMax, slider), EShortcut::RECRUITMENT_MAX);
 	buyButton = std::make_shared<CButton>(Point(212 + layoutOffsetX, 313), AnimationPath::builtin("IBY6432.DEF"), LIBRARY->generaltexth->zelp[554], std::bind(&CRecruitmentWindow::buy, this), EShortcut::GLOBAL_ACCEPT);
@@ -337,6 +408,23 @@ CRecruitmentWindow::CRecruitmentWindow(const CGDwelling * Dwelling, int Level, c
 	WidgetLayout::applyButton(cancelButton, layout["cancel"]);
 	costPerTroopValue->setTextColor(townColor("recruit", Colors::WHITE));
 	totalCostValue->setTextColor(townColor("recruit", Colors::WHITE));
+
+	if(ink)
+	{
+		// 水墨：原版的数值框、单价/合计框不用（另画），标题改左上角毛笔字，三键与关闭键按水墨布局摆
+		for(const auto & widget : std::initializer_list<std::shared_ptr<CIntObject>>{availableValue, toRecruitValue, availableTitle, toRecruitTitle, costPerTroopValue, totalCostValue})
+			widget->disable();
+		const JsonNode & titleLayout = inkLayout["title"];
+		title = inkRecruitLabel(titleLayout, "");
+		WidgetLayout::applyButton(maxButton, inkLayout["max"]);
+		WidgetLayout::applyButton(buyButton, inkLayout["buy"]);
+		WidgetLayout::applyButton(cancelButton, inkLayout["cancel"]);
+		if(inkLayout["close"].isStruct())
+		{
+			inkClose = std::make_shared<CButton>(Point(0, 0), AnimationPath::fromJson(inkLayout["close"]["image"]), LIBRARY->generaltexth->zelp[555], std::bind(&CRecruitmentWindow::close, this));
+			WidgetLayout::applyButton(inkClose, inkLayout["close"]);
+		}
+	}
 
 	availableCreaturesChanged();
 }
@@ -365,6 +453,31 @@ void CRecruitmentWindow::availableCreaturesChanged()
 		//create new cards
 		for(auto & creature : std::views::reverse(dwelling->creatures[i].second))
 			cards.push_back(std::make_shared<CCreatureCard>(this, creature.toCreature(), amount));
+	}
+
+	if(ink)
+	{
+		// 水墨：卡在 cards 区里居中排开，卡距不超过 maxGap
+		const JsonNode & cardsLayout = inkRecruitLayout()["cards"];
+		const int size = static_cast<int>(cardsLayout["size"].Integer());
+		const int width = static_cast<int>(cardsLayout["w"].Integer());
+		const int count = static_cast<int>(cards.size());
+		int gap = 0;
+		if(count > 1)
+			gap = std::clamp((width - count * size) / (count - 1), 4, static_cast<int>(cardsLayout["maxGap"].Integer()));
+		const int total = count * size + std::max(0, count - 1) * gap;
+		int x = static_cast<int>(cardsLayout["x"].Integer()) + (width - total) / 2;
+		for(auto & card : cards)
+		{
+			card->moveBy(Point(x, static_cast<int>(cardsLayout["y"].Integer())));
+			x += size + gap;
+		}
+		select(cards[selectedIndex]);
+		if(slider->getValue() == slider->getAmount())
+			slider->scrollToMax();
+		else
+			sliderMoved(slider->getAmount());
+		return;
 	}
 
 	const int creatureWidth = 102;
@@ -411,6 +524,151 @@ void CRecruitmentWindow::sliderMoved(int to)
 	toRecruitValue->setText(std::to_string(to));
 
 	totalCostValue->set(selected->creature->getFullRecruitCost() * to);
+	if(ink)
+		updateInk();
+}
+
+std::string CRecruitmentWindow::inkTitle() const
+{
+	// “招收 · 兵营名”：宗门里取本级已建的最高一级兵营，野外兵营取建筑名
+	std::string place;
+	if(const auto * town = dynamic_cast<const CGTownInstance *>(dwelling))
+	{
+		const int tier = level >= 0 ? level : 0;
+		for(int upgrade = 0; upgrade < 5; ++upgrade)
+		{
+			const BuildingID building = BuildingID::getDwellingFromLevel(tier, upgrade);
+			if(town->hasBuilt(building))
+				place = InkHud::buildingShortName(town->getTown()->buildings.at(building)->getNameTranslated());
+		}
+	}
+	else
+		place = dwelling->getObjectName().toString(&GAME->translator());
+	MetaString text = MetaString::createFromRawString(inkRecruitText(place.empty() ? "titlePlain" : "title"));
+	if(!place.empty())
+		text.replaceRawString(place);
+	return text.toString(&GAME->translator());
+}
+
+void CRecruitmentWindow::updateInk()
+{
+	OBJECT_CONSTRUCTION;
+	inkParts.clear();
+	if(!selected)
+		return;
+	const JsonNode & layout = inkRecruitLayout();
+	const CCreature * creature = selected->creature;
+	const int amount = slider->getValue();
+	const TResources unitCost = creature->getFullRecruitCost();
+
+	// 本周可招 N · 单价 X 灵石
+	{
+		std::string price;
+		for(const auto & resource : LIBRARY->resourceTypeHandler->getAllObjects())
+			if(unitCost[resource])
+				price += (price.empty() ? "" : "、") + std::to_string(unitCost[resource]) + " " + resource.toResource()->getNameTranslated();
+		MetaString line = MetaString::createFromRawString(inkRecruitText("subtitle"));
+		line.replaceNumber(selected->amount);
+		line.replaceRawString(price);
+		inkParts.push_back(inkRecruitLabel(layout["subtitle"], line.toString(&GAME->translator())));
+	}
+
+	// 五项属性
+	{
+		const JsonNode & stats = layout["stats"];
+		const Point origin = WidgetLayout::point(stats, Point(0, 0));
+		const int valueX = static_cast<int>(stats["valueX"].Integer());
+		const int step = static_cast<int>(stats["step"].Integer());
+		const std::vector<std::pair<std::string, std::string>> rows = {
+			{"attack", std::to_string(creature->getBaseAttack())},
+			{"defense", std::to_string(creature->getBaseDefense())},
+			{"damage", std::to_string(creature->getBaseDamageMin()) + "–" + std::to_string(creature->getBaseDamageMax())},
+			{"health", std::to_string(creature->getBaseHitPoints())},
+			{"speed", std::to_string(creature->getBaseSpeed())},
+		};
+		for(size_t i = 0; i < rows.size(); ++i)
+		{
+			const int y = origin.y + static_cast<int>(i) * step;
+			inkParts.push_back(std::make_shared<CLabel>(origin.x, y, WidgetLayout::font(stats["labelFont"], FONT_TINY), ETextAlignment::CENTERLEFT,
+				WidgetLayout::color(stats["labelColor"], Colors::WHITE), inkRecruitText("stat." + rows[i].first)));
+			inkParts.push_back(std::make_shared<CLabel>(valueX, y, WidgetLayout::font(stats["font"], FONT_SMALL), ETextAlignment::CENTERLEFT,
+				WidgetLayout::color(stats["color"], Colors::WHITE), rows[i].second));
+		}
+	}
+
+	// 招入去处：修士麾下或驻守，已有同种兵时注明并入
+	{
+		const JsonNode & target = layout["target"];
+		inkParts.push_back(inkRecruitLabel(target["label"], inkRecruitText("target")));
+		const JsonNode & chip = target["chip"];
+		if(auto plate = InkHud::Sprite::read(chip).create())
+			inkParts.push_back(plate);
+		std::string where = inkRecruitText("garrison");
+		if(const auto * hero = dynamic_cast<const CGHeroInstance *>(dst))
+		{
+			MetaString line = MetaString::createFromRawString(inkRecruitText("heroArmy"));
+			line.replaceRawString(GAME->translator().translate(hero->getNameTextID()));
+			where = line.toString(&GAME->translator());
+		}
+		const Point chipCenter = WidgetLayout::point(chip, Point()) + Point(static_cast<int>(chip["w"].Integer()) / 2, static_cast<int>(chip["h"].Integer()) / 2);
+		inkParts.push_back(std::make_shared<CLabel>(chipCenter.x, chipCenter.y, WidgetLayout::font(chip["font"], FONT_SMALL), ETextAlignment::CENTER,
+			WidgetLayout::color(chip["color"], Colors::WHITE), where));
+		const SlotID slot = dst->getSlotFor(creature->getId());
+		std::string note;
+		if(!slot.validSlot())
+			note = inkRecruitText("noSlot");
+		else if(dst->hasStackAtSlot(slot))
+		{
+			MetaString line = MetaString::createFromRawString(inkRecruitText("merge"));
+			line.replaceRawString(creature->getNamePluralTranslated());
+			note = line.toString(&GAME->translator());
+		}
+		inkParts.push_back(inkRecruitLabel(target["note"], note));
+	}
+
+	// 大号招收数、滑条两端数
+	inkParts.push_back(inkRecruitLabel(layout["count"], std::to_string(amount), ETextAlignment::CENTER));
+	inkParts.push_back(inkRecruitLabel(layout["countLabel"], inkRecruitText("countLabel"), ETextAlignment::CENTER));
+	{
+		const JsonNode & range = layout["range"];
+		const int y = static_cast<int>(range["y"].Integer());
+		const EFonts font = WidgetLayout::font(range["font"], FONT_TINY);
+		const ColorRGBA color = WidgetLayout::color(range["color"], Colors::WHITE);
+		inkParts.push_back(std::make_shared<CLabel>(static_cast<int>(range["left"].Integer()), y, font, ETextAlignment::TOPLEFT, color, "0"));
+		inkParts.push_back(std::make_shared<CLabel>(static_cast<int>(range["right"].Integer()), y, font, ETextAlignment::TOPRIGHT, color, std::to_string(slider->getAmount())));
+	}
+
+	// 合计：各资源图标 + 数；现有灵石与最多可招
+	{
+		const JsonNode & total = layout["total"];
+		inkParts.push_back(inkRecruitLabel(total["label"], inkRecruitText("total")));
+		const int iconSize = static_cast<int>(total["icon"].Integer());
+		const EFonts font = WidgetLayout::font(total["font"], FONT_MEDIUM);
+		int x = static_cast<int>(total["x"].Integer());
+		const int y = static_cast<int>(total["y"].Integer());
+		const TResources sum = unitCost * std::max(amount, 1);
+		for(const auto & resource : LIBRARY->resourceTypeHandler->getAllObjects())
+		{
+			if(!sum[resource])
+				continue;
+			auto icon = ENGINE->renderHandler().loadImage(AnimationPath::builtin("SMALRES"), resource.getNum(), 0, EImageBlitMode::COLORKEY);
+			inkParts.push_back(std::make_shared<CCoverImage>(icon, Rect(x, y, iconSize, iconSize)));
+			const std::string value = TextOperations::formatMetric(unitCost[resource] * amount, 7);
+			inkParts.push_back(std::make_shared<CLabel>(x + iconSize + 4, y + iconSize / 2, font, ETextAlignment::CENTERLEFT, WidgetLayout::color(total["color"], Colors::WHITE), value));
+			x += iconSize + 4 + static_cast<int>(ENGINE->renderHandler().loadFont(font)->getStringWidth(value)) + static_cast<int>(total["spacing"].Integer());
+		}
+		MetaString have = MetaString::createFromRawString(inkRecruitText("have"));
+		have.replaceRawString(TextOperations::formatMetric(GAME->interface()->cb->getResourceAmount(EGameResID::GOLD), 7));
+		have.replaceNumber(slider->getAmount());
+		inkParts.push_back(inkRecruitLabel(layout["have"], have.toString(&GAME->translator()), ETextAlignment::CENTERLEFT, Point(x - static_cast<int>(total["x"].Integer()), 0)));
+	}
+
+	// 招收键上写人数
+	const JsonNode & buyText = layout["buyText"];
+	MetaString buyLine = MetaString::createFromRawString(inkRecruitText("buy"));
+	buyLine.replaceNumber(amount);
+	buyButton->setTextOverlay(buyLine.toString(&GAME->translator()), WidgetLayout::font(buyText["font"], FONT_MEDIUM), WidgetLayout::color(buyText["color"], Colors::WHITE));
+	redraw();
 }
 
 /// 拆分（分割兵马）窗布局：gameWindows.json 的 "split" 节（模组换皮用），没有时为空节点、一律按原版。
@@ -422,8 +680,18 @@ static const JsonNode & splitLayout()
 	return WidgetLayout::cached("config/widgets/gameWindows.json")["split"];
 }
 
+/// 拆分窗水墨布局：gameWindows.json "split"."ink"（概念图 38，坐标相对窗口左上角，逻辑像素）。
+/// "background"、"close"、"title"、"subtitle"；"cards"{"left","right"{"x","y"},"size","inset","frames"[阶位]}；
+/// "inputs"{"left","right"{"x","y"}（输入框中心）,"color"}；"labels"{"left","right"}（原队 / 新队）；
+/// "slider"{"x","y","w"}、"sliderSkin"；"chips"{"x"[3],"y","chip","chipOn","font","color","onColor"}；"ok"、"cancel"
+static const JsonNode & inkSplitLayout()
+{
+	return splitLayout()["ink"];
+}
+
 CSplitWindow::CSplitWindow(const CCreature * creature, std::function<void(int, int)> callback_, int leftMin_, int rightMin_, int leftAmount_, int rightAmount_)
-	: CWindowObject(WidgetLayout::windowOptions(splitLayout()["window"], PLAYER_COLORED), ImagePath::builtin("GPUCRDIV")),
+	: CWindowObject(WidgetLayout::windowOptions(splitLayout()["window"], PLAYER_COLORED),
+		inkSplitLayout().isStruct() ? ImagePath::fromJson(inkSplitLayout()["background"]) : ImagePath::builtin("GPUCRDIV")),
 	callback(callback_),
 	leftAmount(leftAmount_),
 	rightAmount(rightAmount_),
@@ -476,6 +744,106 @@ CSplitWindow::CSplitWindow(const CCreature * creature, std::function<void(int, i
 	MetaString titleStr = MetaString::createFromTextID("core.genrltxt.256");
 	titleStr.replaceNamePlural(creature->getId());
 	title = WidgetLayout::label(layout["title"], Point(150, 34), FONT_BIG, ETextAlignment::CENTER, Colors::YELLOW, titleStr.toString(&GAME->translator()));
+
+	const JsonNode & inkLayout = inkSplitLayout();
+	ink = inkLayout.isStruct();
+	if(!ink)
+		return;
+
+	// 水墨：两张阶位卡（头像）换掉动画，数字框、滑条、按钮按水墨布局摆，加三枚快捷签和关闭键
+	animLeft->disable();
+	animRight->disable();
+	title->disable();
+	const auto text = [](const std::string & key){ return LIBRARY->generaltexth->translate("vcmi.inkSplit." + key); };
+	inkParts.push_back(WidgetLayout::label(inkLayout["title"], Point(19, 8), FONT_BIG, ETextAlignment::TOPLEFT, Colors::WHITE, text("title")));
+	MetaString subtitle = MetaString::createFromRawString(text("subtitle"));
+	subtitle.replaceRawString(creature->getNamePluralTranslated());
+	subtitle.replaceNumber(total);
+	inkParts.push_back(WidgetLayout::label(inkLayout["subtitle"], Point(80, 18), FONT_TINY, ETextAlignment::TOPLEFT, Colors::WHITE, subtitle.toString(&GAME->translator())));
+
+	const JsonNode & cards = inkLayout["cards"];
+	const int size = static_cast<int>(cards["size"].Integer());
+	const int inset = static_cast<int>(cards["inset"].Integer());
+	const int tier = InkHud::creatureTier(creature);
+	const auto & frames = cards["frames"].Vector();
+	for(const char * side : {"left", "right"})
+	{
+		const Point at = WidgetLayout::point(cards[side], Point(0, 0));
+		if(tier < static_cast<int>(frames.size()) && frames[tier].isString())
+			inkParts.push_back(std::make_shared<CPicture>(ImagePath::fromJson(frames[tier]), at));
+		auto face = ENGINE->renderHandler().loadImage(AnimationPath::builtin("TWCRPORT"), creature->getIconIndex(), 0, EImageBlitMode::COLORKEY);
+		inkParts.push_back(std::make_shared<CCoverImage>(face, Rect(at + Point(inset, inset), Point(size - inset * 2, size - inset * 2))));
+	}
+	const JsonNode & labels = inkLayout["labels"];
+	inkParts.push_back(WidgetLayout::label(labels["left"], Point(), FONT_TINY, ETextAlignment::CENTER, Colors::WHITE, text("left")));
+	inkParts.push_back(WidgetLayout::label(labels["right"], Point(), FONT_TINY, ETextAlignment::CENTER, Colors::WHITE, text("right")));
+
+	const JsonNode & inputs = inkLayout["inputs"];
+	for(const auto & [input, side] : {std::pair{leftInput, "left"}, std::pair{rightInput, "right"}})
+	{
+		// 输入框尺寸不变，中心对到数字框中心
+		input->moveTo(pos.topLeft() + WidgetLayout::point(inputs[side], Point(0, 0)) - Point(input->pos.w / 2, input->pos.h / 2));
+		input->setColor(WidgetLayout::color(inputs["color"], Colors::WHITE));
+	}
+
+	const JsonNode & sliderLayout = inkLayout["slider"];
+	const int sliderValue = slider->getValue();
+	slider = std::make_shared<CSlider>(WidgetLayout::point(sliderLayout, Point(0, 0)), static_cast<int>(sliderLayout["w"].Integer()),
+		std::bind(&CSplitWindow::sliderMoved, this, _1), 0, sliderPosition, sliderValue, Orientation::HORIZONTAL);
+	WidgetLayout::applySliderSkin(slider, inkLayout["sliderSkin"]);
+
+	WidgetLayout::applyButton(ok, inkLayout["ok"]);
+	WidgetLayout::applyButton(cancel, inkLayout["cancel"]);
+	if(inkLayout["close"].isStruct())
+	{
+		inkClose = std::make_shared<CButton>(Point(0, 0), AnimationPath::fromJson(inkLayout["close"]["image"]), CButton::tooltip(), std::bind(&CSplitWindow::close, this));
+		WidgetLayout::applyButton(inkClose, inkLayout["close"]);
+	}
+
+	const JsonNode & chips = inkLayout["chips"];
+	for(int i = 0; i < 3; ++i)
+	{
+		const Point at(static_cast<int>(chips["x"].Vector()[i].Integer()), static_cast<int>(chips["y"].Integer()));
+		inkChips[i] = std::make_shared<CButton>(at, AnimationPath::fromJson(chips["chip"]), CButton::tooltip(), [this, i](){ applyPreset(i); });
+	}
+	updateInkChips();
+}
+
+void CSplitWindow::applyPreset(int preset)
+{
+	// 0：新队只分 1 名；1：对半（单数多的留在原队）；2：原队只留 1 名。都受两边最少数限制
+	const int total = leftAmount + rightAmount;
+	int right = rightAmount;
+	if(preset == 0)
+		right = 1;
+	else if(preset == 1)
+		right = total / 2;
+	else
+		right = total - 1;
+	right = std::clamp(right, rightMin, total - leftMin);
+	setAmount(right, false);
+	slider->scrollTo(rightAmount - rightMin);
+	updateInkChips();
+}
+
+void CSplitWindow::updateInkChips()
+{
+	if(!ink)
+		return;
+	// 当前分法正好是某枚签时，那枚签亮成米色实底
+	const JsonNode & chips = inkSplitLayout()["chips"];
+	const int total = leftAmount + rightAmount;
+	const std::array<int, 3> presets = {1, total / 2, total - 1};
+	for(int i = 0; i < 3; ++i)
+	{
+		if(!inkChips[i])
+			continue;
+		const bool on = rightAmount == presets[i];
+		inkChips[i]->setImage(AnimationPath::fromJson(on ? chips["chipOn"] : chips["chip"]));
+		inkChips[i]->setTextOverlay(LIBRARY->generaltexth->translate("vcmi.inkSplit.preset." + std::to_string(i)), WidgetLayout::font(chips["font"], FONT_SMALL),
+			WidgetLayout::color(on ? chips["onColor"] : chips["color"], Colors::WHITE));
+	}
+	redraw();
 }
 
 void CSplitWindow::setAmountText(std::string text, bool left)

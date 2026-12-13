@@ -18,6 +18,7 @@ class CArmedInstance;
 class CGHeroInstance;
 class CGTownInstance;
 class CStackInstance;
+class CCreature;
 VCMI_LIB_NAMESPACE_END
 
 class IImage;
@@ -59,6 +60,10 @@ std::string heroRealmText(const CGHeroInstance * hero);
 std::string heroSchoolText(const CGHeroInstance * hero);
 /// 兵种阶位 1～5（炼气～化神）：修仙兵种按境界，妖兽与原版兵种按等级折算；0 表示没有兵
 int stackTier(const CStackInstance * stack);
+/// 兵种阶位 1～5（同上，按兵种算）；空指针为 0
+int creatureTier(const CCreature * creature);
+/// 建筑名去掉末尾的“汉字数字 + 阶/级/层”（“迎客峰一级”→“迎客峰”），用于列表、题签、窗口标题；没有这类后缀时原样返回
+std::string buildingShortName(const std::string & name);
 }
 
 /// 一张按目标框“铺满后裁掉多余”画的图（头像取上半身）：先按宽高比放大到盖住目标框，再水平居中、从顶上裁

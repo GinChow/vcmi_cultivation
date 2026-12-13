@@ -78,26 +78,7 @@ namespace
 	/// 建筑名去掉末尾的“一级 / 二阶 / 三层”：本模组的建筑名带等级，列表、竖匾、详情另写等级
 	std::string shortName(const CBuilding * building)
 	{
-		const std::string name = building->getNameTranslated();
-		static const std::string numerals = "一二三四五六七八九十";
-		for(const std::string suffix : {"阶", "级", "层"})
-		{
-			if(!boost::algorithm::ends_with(name, suffix))
-				continue;
-			const std::string stem = name.substr(0, name.size() - suffix.size());
-			size_t cut = stem.size();
-			// 汉字数字在 UTF-8 里各占 3 字节，按整字往前剥
-			while(cut > 3)
-			{
-				const size_t at = numerals.find(stem.substr(cut - 3, 3));
-				if(at == std::string::npos || at % 3 != 0)
-					break;
-				cut -= 3;
-			}
-			if(cut < stem.size())
-				return stem.substr(0, cut);
-		}
-		return name;
+		return InkHud::buildingShortName(building->getNameTranslated());
 	}
 
 	int textWidth(EFonts font, const std::string & text)
@@ -839,17 +820,20 @@ void CInkTownScreen::buildDetail()
 		bool better = false;
 	};
 	std::vector<Effect> effects;
-	const BuildingID shownId = shownBuilding->bid;
-	if(shownId.isDwelling() || (target && target->bid.isDwelling()))
+	if(shownBuilding->getBase().isDwelling())
 	{
-		const BuildingID dwelling = shownId.isDwelling() ? shownId : target->bid;
+		const BuildingID dwelling = shownBuilding->getBase();
 		const int level = BuildingID::getLevelIndexFromDwelling(dwelling);
 		const auto & tier = town->getTown()->creatures.at(level);
 		const auto creatureFor = [&tier](const CBuilding * building) -> const CCreature *
 		{
-			if(!building || !building->bid.isDwelling())
+			if(!building)
 				return nullptr;
-			const size_t upgrade = BuildingID::getUpgradeNoFromDwelling(building->bid);
+			// 模组自定义编号的兵营升级（如“弟子院二级”）不换兵种：按升级链根上的兵营算
+			const BuildingID dwellingId = building->bid.isDwelling() ? building->bid : building->getBase();
+			if(!dwellingId.isDwelling())
+				return nullptr;
+			const size_t upgrade = BuildingID::getUpgradeNoFromDwelling(dwellingId);
 			return upgrade < tier.size() ? tier[upgrade].toCreature() : nullptr;
 		};
 		const CCreature * before = entry.built ? creatureFor(shownBuilding) : nullptr;
@@ -863,6 +847,7 @@ void CInkTownScreen::buildDetail()
 		kind.after = after ? after->getNamePluralTranslated() : text("none");
 		kind.better = before != after;
 		effects.push_back(kind);
+		// 每周可招：已建的写当前增长；未建的写兵种基础增长（已建的升级加成要等建好才算得出，不写猜的数）
 		Effect growth;
 		growth.label = text("effect.growth");
 		const int growthBefore = entry.built ? town->creatureGrowth(level) : 0;
@@ -870,7 +855,8 @@ void CInkTownScreen::buildDetail()
 		growth.before = std::to_string(growthBefore);
 		growth.after = std::to_string(growthAfter);
 		growth.better = growthAfter > growthBefore;
-		effects.push_back(growth);
+		if(!entry.built || !target)
+			effects.push_back(growth);
 	}
 	if(target)
 	{

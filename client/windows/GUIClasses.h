@@ -58,6 +58,9 @@ class CRecruitmentWindow : public CStatusbarWindow
 		CRecruitmentWindow * owner;
 		std::shared_ptr<CCreaturePic> animation;
 		bool selected;
+		// 水墨版：阶位格底 + 头像 + 名 + 可招数，选中框
+		std::vector<std::shared_ptr<CIntObject>> inkParts;
+		std::shared_ptr<CPicture> inkSelection;
 
 	public:
 		const CCreature * creature;
@@ -98,6 +101,13 @@ class CRecruitmentWindow : public CStatusbarWindow
 	void sliderMoved(int to);
 	static ImagePath getRecruitmentBackground(const CGDwelling * dwelling, int level);
 
+	/// 水墨武侠版（概念图 36a）：布局 townWindows.json "recruit"."ink" 为节点时启用，各键见 GUIClasses.cpp 的 inkRecruitLayout
+	bool ink = false;
+	std::vector<std::shared_ptr<CIntObject>> inkParts;  ///< 随选中兵种、滑条位置重建的部分
+	std::shared_ptr<CButton> inkClose;
+	void updateInk();
+	std::string inkTitle() const;
+
 	void showAll(Canvas & to) override;
 public:
 	const CGDwelling * const dwelling;
@@ -123,6 +133,14 @@ class CSplitWindow : public CWindowObject
 	std::shared_ptr<CButton> cancel;
 	std::shared_ptr<CTextInput> leftInput;
 	std::shared_ptr<CTextInput> rightInput;
+
+	/// 水墨武侠版（概念图 38）：布局 gameWindows.json "split"."ink" 为节点时启用
+	bool ink = false;
+	std::vector<std::shared_ptr<CIntObject>> inkParts;
+	std::array<std::shared_ptr<CButton>, 3> inkChips; ///< 分 1、对半、留 1
+	std::shared_ptr<CButton> inkClose;
+	void updateInkChips();
+	void applyPreset(int preset);
 
 	void setAmountText(std::string text, bool left);
 	void setAmount(int value, bool left);
