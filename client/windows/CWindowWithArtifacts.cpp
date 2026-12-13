@@ -12,6 +12,7 @@
 
 #include "CHeroWindow.h"
 #include "CSpellWindow.h"
+#include "CInkSpellWindow.h"
 #include "CHeroBackpackWindow.h"
 
 #include "../GameEngine.h"
@@ -214,7 +215,7 @@ bool CWindowWithArtifacts::checkSpecialArts(const CArtifactInstance & artInst, c
 	
 	if(artId == ArtifactID::SPELLBOOK)
 	{
-		ENGINE->windows().createAndPushWindow<CSpellWindow>(&hero, GAME->interface(), GAME->interface()->battleInt.get());
+		CInkSpellWindow::show(&hero, GAME->interface(), GAME->interface()->battleInt != nullptr);
 		return false;
 	}
 	if(artId == ArtifactID::CATAPULT)

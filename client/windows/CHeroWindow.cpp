@@ -34,6 +34,7 @@
 #include "../widgets/WidgetLayout.h"
 #include "../adventureMap/InkHud.h"
 #include "CSpellWindow.h"
+#include "CInkSpellWindow.h"
 #include "../../lib/entities/hero/CHeroClass.h"
 #include "render/IFont.h"
 #include "render/IImage.h"
@@ -360,7 +361,7 @@ CHeroWindow::CHeroWindow(const CGHeroInstance * hero)
 			inkSpellbook = std::make_shared<CButton>(WidgetLayout::point(book, Point()), AnimationPath::fromJson(book["image"]),
 				CButton::tooltip(LIBRARY->generaltexth->translate("vcmi.inkHero.spellbook")), [this]()
 				{
-					ENGINE->windows().createAndPushWindow<CSpellWindow>(curHero, GAME->interface(), false);
+					CInkSpellWindow::show(curHero, GAME->interface(), false);
 				});
 		const JsonNode & bag = layout["ink"]["backpackOpen"];
 		if(bag.isStruct())

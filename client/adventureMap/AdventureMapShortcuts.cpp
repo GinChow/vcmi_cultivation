@@ -23,6 +23,7 @@
 #include "../mapView/mapHandler.h"
 #include "../windows/CKingdomInterface.h"
 #include "../windows/CSpellWindow.h"
+#include "../windows/CInkSpellWindow.h"
 #include "../windows/CMarketWindow.h"
 #include "../windows/CInkMarketWindow.h"
 #include "../windows/GUIClasses.h"
@@ -264,7 +265,7 @@ void AdventureMapShortcuts::showSpellbook()
 
 	owner.centerOnObject(GAME->interface()->localState->getCurrentHero());
 
-	ENGINE->windows().createAndPushWindow<CSpellWindow>(GAME->interface()->localState->getCurrentHero(), GAME->interface(), false);
+	CInkSpellWindow::show(GAME->interface()->localState->getCurrentHero(), GAME->interface(), false);
 }
 
 void AdventureMapShortcuts::adventureOptions()

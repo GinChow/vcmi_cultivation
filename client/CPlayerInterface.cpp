@@ -68,6 +68,7 @@
 #include "windows/CQuestLog.h"
 #include "windows/CScenarioEventJournal.h"
 #include "windows/CSpellWindow.h"
+#include "windows/CInkSpellWindow.h"
 #include "windows/CTutorialWindow.h"
 #include "windows/GUIClasses.h"
 #include "windows/InfoWindows.h"
@@ -1692,7 +1693,7 @@ void CPlayerInterface::advmapSpellCast(const CGHeroInstance * caster, SpellID sp
 {
 	EVENT_HANDLER_CALLED_BY_CLIENT;
 
-	if(ENGINE->windows().topWindow<CSpellWindow>())
+	if(ENGINE->windows().topWindow<CSpellWindow>() || ENGINE->windows().topWindow<CInkSpellWindow>())
 		ENGINE->windows().popWindows(1);
 
 	auto castSoundPath = spellID.toSpell()->getCastSound();

@@ -46,6 +46,7 @@
 #include "../windows/CMarketWindow.h"
 #include "../windows/CMessage.h"
 #include "../windows/CSpellWindow.h"
+#include "../windows/CInkSpellWindow.h"
 #include "../windows/settings/SettingsMainWindow.h"
 
 #include "../../lib/BattleFieldHandler.h"
@@ -1130,7 +1131,7 @@ void BattleWindow::bSpellf()
 
 	if(spellCastProblem == ESpellCastProblem::OK)
 	{
-		ENGINE->windows().createAndPushWindow<CSpellWindow>(myHero, owner.curInt.get());
+		CInkSpellWindow::show(myHero, owner.curInt.get(), true);
 	}
 	else if (spellCastProblem == ESpellCastProblem::MAGIC_IS_BLOCKED)
 	{

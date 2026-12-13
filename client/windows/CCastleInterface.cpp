@@ -47,6 +47,7 @@
 #include "../adventureMap/InkHud.h"
 #include "InkTownWidgets.h"
 #include "CSpellWindow.h"
+#include "CInkSpellWindow.h"
 #include "render/CAnimation.h"
 #include "render/ColorFilter.h"
 #include "render/IFont.h"
@@ -3928,7 +3929,7 @@ void CMageGuildScreen::buildInkDetail()
 	inkBook = std::make_shared<CButton>(WidgetLayout::point(bookNode, Point(0, 0)), AnimationPath::fromJson(bookNode["image"]), CButton::tooltip(inkGuildText("book")), [hero]()
 	{
 		if(hero && hero->hasSpellbook())
-			ENGINE->windows().createAndPushWindow<CSpellWindow>(hero, GAME->interface(), false);
+			CInkSpellWindow::show(hero, GAME->interface(), false);
 	});
 	inkBook->block(!hero || !hero->hasSpellbook());
 }

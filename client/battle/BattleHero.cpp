@@ -24,6 +24,7 @@
 #include "render/Canvas.h"
 #include "render/IRenderHandler.h"
 #include "../windows/CSpellWindow.h"
+#include "../windows/CInkSpellWindow.h"
 
 #include "../../lib/CConfigHandler.h"
 #include "../../lib/cultivation/CultivationLogic.h"
@@ -141,7 +142,7 @@ void BattleHero::heroLeftClicked()
 	if(owner.getBattle()->battleCanCastSpell(hero, spells::Mode::HERO) == ESpellCastProblem::OK) //check conditions
 	{
 		ENGINE->cursor().set(Cursor::Map::POINTER);
-		ENGINE->windows().createAndPushWindow<CSpellWindow>(hero, owner.getCurrentPlayerInterface());
+		CInkSpellWindow::show(hero, owner.getCurrentPlayerInterface(), true);
 	}
 }
 
