@@ -11,6 +11,7 @@
 
 #include "../gui/CIntObject.h"
 #include "WidgetLayout.h"
+#include "../../lib/json/JsonNode.h"
 
 class CArmedInstance;
 class CStackInstance;
@@ -41,6 +42,11 @@ class CGarrisonSlot : public CIntObject
 	std::shared_ptr<CAnimImage> artifactImage;
 	std::shared_ptr<CAnimImage> selectionImage; // image for selection, not always visible
 	std::shared_ptr<CLabel> stackCount;
+	/// 水墨兵格（CGarrisonInt::inkStyle 有值时）：格底、头像、渐隐罩、人数，update() 时按兵重建
+	std::vector<std::shared_ptr<CIntObject>> inkParts;
+	std::shared_ptr<CPicture> inkSelection; ///< 水墨兵格的选中框（inkStyle 的 "selection"）
+
+	void rebuildInk();
 
 public:
 	bool viewInfo();
@@ -119,6 +125,13 @@ public:
 	std::optional<WidgetLayout::TextStyle> stackCountStyle;
 	/// TWO_ROWS 时第二行第一格相对第一行第一格的位置；为空时按原版（往右半个格距、往下 37，原版格距 36 时即 (18, 37)）
 	std::optional<Point> secondRowStart;
+	/// 水墨兵格样式（概念图 02 宗门底栏）：{"size", "frames"[阶 0～5], "face"{"inset"}, "shades"[阶] / "shade",
+	/// "count"{"x","y","font","color"}（相对格右下角）, "selection"{"image","x","y"}}，与大地图麾下栏同一套写法。
+	/// 为空（null）时按原版画；用 setInkStyle 设，设完重建兵格
+	JsonNode inkStyle;
+	void setInkStyle(const JsonNode & style);
+	/// 兵格边长：水墨样式按 size，原版按小图 32 / 大图 58
+	int slotWidth() const;
 
 	void selectSlot(CGarrisonSlot * slot); ///< @param slot null = deselect
 	const CGarrisonSlot * getSelection() const;

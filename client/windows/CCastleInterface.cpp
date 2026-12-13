@@ -40,8 +40,11 @@
 #include "../widgets/RadialMenu.h"
 #include "../widgets/CExchangeController.h"
 #include "render/Canvas.h"
+#include "render/IScreenHandler.h"
 #include "render/IImage.h"
 #include "render/IRenderHandler.h"
+#include "../adventureMap/InkHud.h"
+#include "InkTownWidgets.h"
 #include "render/CAnimation.h"
 #include "render/ColorFilter.h"
 #include "render/IFont.h"
@@ -311,6 +314,8 @@ void CBuildingRect::clickPressed(const Point & cursorPosition)
 	if(getBuilding() && area && (owner->selectedBuilding==this))
 	{
 		auto building = getBuilding();
+		if(owner->onBuildingClicked && owner->onBuildingClicked(building))
+			return;
 		owner->buildingClicked(building->bid);
 	}
 }
@@ -427,16 +432,18 @@ void CBuildingRect::mouseMoved (const Point & cursorPosition, const Point & last
 
 bool CBuildingRect::receiveEvent(const Point & position, int eventType) const
 {
-	if (!pos.isInside(position.x, position.y))
-		return false;
-
 	if(owner->isBlocked(position))
 		return false;
 
-	if(area && area->isTransparent(position - pos.topLeft()))
+	// 放大画面时子控件都还按原图坐标摆，先把屏幕坐标反算回去
+	const Point at = owner->toScene(position);
+	if (!pos.isInside(at.x, at.y))
 		return false;
 
-	return CIntObject::receiveEvent(position, eventType);
+	if(area && area->isTransparent(at - pos.topLeft()))
+		return false;
+
+	return CIntObject::receiveEvent(at, eventType);
 }
 
 CDwellingInfoBox::CDwellingInfoBox(int centerX, int centerY, const CGTownInstance * Town, int level)
@@ -486,6 +493,8 @@ CHeroGSlot::CHeroGSlot(int x, int y, int updown, const CGHeroInstance * h, HeroS
 	pos.y += y;
 	pos.w = 58;
 	pos.h = 64;
+	if(Owner->inkStyle.isStruct())
+		pos.w = pos.h = static_cast<int>(Owner->inkStyle["size"].Integer());
 	upg = updown;
 
 	portrait = std::make_shared<CAnimImage>(AnimationPath::builtin("PortraitsLarge"), 0, 0, 0, 0);
@@ -652,14 +661,29 @@ void CHeroGSlot::deactivate()
 	CIntObject::deactivate();
 }
 
+bool CHeroGSlot::inkMode() const
+{
+	return owner->inkStyle.isStruct();
+}
+
 bool CHeroGSlot::isSelected() const
 {
+	if(inkMode())
+		return inkSelected;
 	return selection->visible;
 }
 
 void CHeroGSlot::setHighlight(bool on)
 {
-	selection->visible = on;
+	if(inkMode())
+	{
+		inkSelected = on;
+		if(inkSelection)
+			inkSelection->setEnabled(on);
+		redraw();
+	}
+	else
+		selection->visible = on;
 
 	if(owner->garrisonedHero->hero && owner->visitingHero->hero) //two heroes in town
 	{
@@ -677,6 +701,41 @@ void CHeroGSlot::set(const CGHeroInstance * newHero)
 	selection->visible = false;
 	portrait->visible = false;
 	flag->visible = false;
+
+	if(inkMode())
+	{
+		// 水墨：衬底 + 圆头像（模组没给圆图时用大头像裁）+ 外环；无人的驻守位画空位图
+		const JsonNode & style = owner->inkStyle;
+		const int size = static_cast<int>(style["size"].Integer());
+		inkParts.clear();
+		inkSelected = false;
+		if(newHero)
+		{
+			if(auto under = InkHud::Sprite::read(style["under"]).create())
+				inkParts.push_back(under);
+			auto face = InkHud::loadRoundFace(style["faceDir"].String(), newHero);
+			if(!face)
+				face = ENGINE->renderHandler().loadImage(AnimationPath::builtin("PortraitsLarge"), newHero->getIconIndex(), 0, EImageBlitMode::COLORKEY);
+			const int inset = style["face"]["inset"].isNumber() ? static_cast<int>(style["face"]["inset"].Integer()) : 0;
+			inkParts.push_back(std::make_shared<CCoverImage>(face, Rect(Point(inset, inset), Point(size - inset * 2, size - inset * 2)), true));
+			const auto & rings = style["ring"].Vector();
+			if(upg < static_cast<int>(rings.size()))
+				if(auto ring = InkHud::Sprite::read(rings[upg]).create())
+					inkParts.push_back(ring);
+		}
+		else if(auto empty = InkHud::Sprite::read(style["empty"]).create())
+			inkParts.push_back(empty);
+		if(!inkSelection && style["selection"]["image"].isString())
+			inkSelection = InkHud::Sprite::read(style["selection"]).create();
+		if(inkSelection)
+		{
+			inkSelection->disable();
+			vstd::erase(children, inkSelection.get());
+			children.push_back(inkSelection.get());
+		}
+		redraw();
+		return;
+	}
 
 	if(newHero)
 	{
@@ -696,11 +755,22 @@ HeroSlots::HeroSlots(const CGTownInstance * Town, Point garrPos, Point visitPos,
 	garr(Garrison)
 {
 	OBJECT_CONSTRUCTION;
+	garrisonPosition = garrPos;
+	visitingPosition = visitPos;
 	garrisonedHero = std::make_shared<CHeroGSlot>(garrPos.x, garrPos.y, 0, town->getGarrisonHero(), this);
 	visitingHero = std::make_shared<CHeroGSlot>(visitPos.x, visitPos.y, 1, town->getVisitingHero(), this);
 }
 
 HeroSlots::~HeroSlots() = default;
+
+void HeroSlots::setInkStyle(const JsonNode & style)
+{
+	OBJECT_CONSTRUCTION;
+	inkStyle = style;
+	garrisonedHero = std::make_shared<CHeroGSlot>(garrisonPosition.x, garrisonPosition.y, 0, town->getGarrisonHero(), this);
+	visitingHero = std::make_shared<CHeroGSlot>(visitingPosition.x, visitingPosition.y, 1, town->getVisitingHero(), this);
+	redraw();
+}
 
 void HeroSlots::update()
 {
@@ -927,13 +997,56 @@ void CCastleBuildings::setBlockedArea(const Rect & blocked)
 
 bool CCastleBuildings::isBlocked(const Point & cursorPosition) const
 {
+	if(coveredAt && coveredAt(cursorPosition))
+		return true;
 	return blockedArea.w > 0 && blockedArea.h > 0 && blockedArea.isInside(cursorPosition);
+}
+
+void CCastleBuildings::setSceneView(const Rect & target, bool dim)
+{
+	sceneTarget = target;
+	dimPinned = dim;
+	sceneCanvas.reset();
+}
+
+Point CCastleBuildings::toScene(const Point & screen) const
+{
+	if(sceneTarget.w <= 0 || sceneTarget.h <= 0)
+		return screen;
+	const double sx = static_cast<double>(pos.w) / sceneTarget.w;
+	const double sy = static_cast<double>(pos.h) / sceneTarget.h;
+	return pos.topLeft() + Point(static_cast<int>(std::floor((screen.x - sceneTarget.x) * sx)), static_cast<int>(std::floor((screen.y - sceneTarget.y) * sy)));
+}
+
+Point CCastleBuildings::fromScene(const Point & native) const
+{
+	if(sceneTarget.w <= 0 || sceneTarget.h <= 0)
+		return native;
+	const double sx = static_cast<double>(sceneTarget.w) / pos.w;
+	const double sy = static_cast<double>(sceneTarget.h) / pos.h;
+	return sceneTarget.topLeft() + Point(static_cast<int>(std::lround((native.x - pos.x) * sx)), static_cast<int>(std::lround((native.y - pos.y) * sy)));
+}
+
+bool CCastleBuildings::receiveEvent(const Point & position, int eventType) const
+{
+	if(sceneTarget.w <= 0 || sceneTarget.h <= 0)
+		return CIntObject::receiveEvent(position, eventType);
+	return sceneTarget.isInside(position) && !isBlocked(position);
 }
 
 void CCastleBuildings::clickPressed(const Point & cursorPosition)
 {
+	if(isBlocked(cursorPosition))
+		return;
+	// 水墨宗门：点到建筑由建筑自己处理；点空处交给回调（收起情境菜单），不清固定选中
+	if(onEmptyClick)
+	{
+		if(!selectedBuilding)
+			onEmptyClick();
+		return;
+	}
 	// 在城镇画面里点任何地方都取消列表的固定选中（点到建筑时建筑自己会处理进入）
-	if(isBlocked(cursorPosition) || !pinnedStructure)
+	if(!pinnedStructure)
 		return;
 	pinStructure(nullptr);
 	if(onPinCleared)
@@ -969,7 +1082,8 @@ void CCastleBuildings::drawHighlights(Canvas & to)
 		double phase = double(highlightTime % period) / period;
 		auto alpha = static_cast<uint8_t>(165 + 90 * (0.5 - 0.5 * std::cos(2 * M_PI * phase)));
 
-		to.drawColorBlended(pos, ColorRGBA(12, 14, 20, 110));
+		if(dimPinned)
+			to.drawColorBlended(pos, ColorRGBA(12, 14, 20, 110));
 		if(auto rect = findRect(pinnedStructure))
 		{
 			rect->CShowableAnim::show(to);
@@ -987,14 +1101,41 @@ void CCastleBuildings::drawHighlights(Canvas & to)
 		drawGlow(to, selectedBuilding->pos, selectedBuilding->highlight, 210);
 }
 
+void CCastleBuildings::drawScaledScene(Canvas & to)
+{
+	// 离屏画布从屏幕原点盖到画面右下角，子控件照旧按自己的（原图）坐标画；再把画面那一块放大贴到目标区域
+	const Point need = pos.bottomRight();
+	if(!sceneCanvas || sceneCanvas->getRenderArea().dimensions() != need * ENGINE->screenHandler().getScalingFactor())
+		sceneCanvas = std::make_unique<Canvas>(ENGINE->screenHandler().createOffscreenCanvas(need));
+
+	CIntObject::show(*sceneCanvas);
+	drawHighlights(*sceneCanvas);
+	bool showTextOverlay = (ENGINE->isKeyboardAltDown() || ENGINE->input().getNumTouchFingers() == 2) && settings["general"]["enableOverlay"].Bool();
+	if(showTextOverlay)
+		drawOverlays(*sceneCanvas, buildings);
+
+	Canvas source(*sceneCanvas, pos);
+	to.drawScaled(source, sceneTarget.topLeft(), sceneTarget.dimensions(), true);
+}
+
 void CCastleBuildings::showAll(Canvas & to)
 {
+	if(sceneTarget.w > 0 && sceneTarget.h > 0)
+	{
+		drawScaledScene(to);
+		return;
+	}
 	CIntObject::showAll(to);
 	drawHighlights(to);
 }
 
 void CCastleBuildings::show(Canvas & to)
 {
+	if(sceneTarget.w > 0 && sceneTarget.h > 0)
+	{
+		drawScaledScene(to);
+		return;
+	}
 	CIntObject::show(to);
 	drawHighlights(to);
 
@@ -1870,7 +2011,16 @@ CTownBuildingList::CTownBuildingList(const CGTownInstance * town, CCastleBuildin
 
 void CTownBuildingList::collectEntries()
 {
-	entries.clear();
+	entries = collect(town, scene);
+	std::stable_sort(entries.begin(), entries.end(), [](const Entry & a, const Entry & b)
+	{
+		return entryGroup(a) < entryGroup(b);
+	});
+}
+
+std::vector<CTownBuildingList::Entry> CTownBuildingList::collect(const CGTownInstance * town, const CCastleBuildings * scene)
+{
+	std::vector<Entry> entries;
 	for(const auto & row : town->getTown()->clientInfo.hallSlots)
 	{
 		for(const auto & slot : row)
@@ -1922,11 +2072,7 @@ void CTownBuildingList::collectEntries()
 			entries.push_back(entry);
 		}
 	}
-
-	std::stable_sort(entries.begin(), entries.end(), [](const Entry & a, const Entry & b)
-	{
-		return entryGroup(a) < entryGroup(b);
-	});
+	return entries;
 }
 
 void CTownBuildingList::rebuildItems()
@@ -2106,51 +2252,90 @@ CCastleInterface::CCastleInterface(const CGTownInstance * Town, const CGTownInst
 	GAME->interface()->castleInt = this;
 	addUsedEvents(KEYBOARD);
 
-	builds = std::make_shared<CCastleBuildings>(town);
-	panel = std::make_shared<CPicture>(ImagePath::builtin("TOWNSCRN"), 0, builds->pos.h);
-	panel->setPlayerColor(GAME->interface()->playerID);
-	pos.w = panel->pos.w;
-	pos.h = builds->pos.h + panel->pos.h;
-	center();
+	const JsonNode & screenLayout = townLayout("screen");
+	inkScreen = screenLayout["ink"].Bool();
 
-	// 建筑列表：屏幕够宽放在窗口左外侧（窗口整体右移让两者一起居中），否则收成画面左上角的浮层
+	builds = std::make_shared<CCastleBuildings>(town);
+
+	bool listBesideWindow = false;
 	constexpr int listOutside = CTownBuildingList::PANEL_WIDTH + CTownBuildingList::PANEL_GAP + 14; // 14：窗口描边宽度
-	bool listBesideWindow = ENGINE->screenDimensions().x >= pos.w + 28 + listOutside;
-	if(listBesideWindow)
-		moveBy(Point(listOutside / 2, 0));
-	updateShadow();
+	if(inkScreen)
+	{
+		// 水墨整屏：窗口按布局尺寸（默认 1067×600）居中，画面放大铺在上部，其余界面件浮在画面上
+		const Rect size = WidgetLayout::rect(screenLayout["size"], Rect(0, 0, 1067, 600));
+		pos.w = size.w;
+		pos.h = size.h;
+		center();
+		updateShadow();
+	}
+	else
+	{
+		panel = std::make_shared<CPicture>(ImagePath::builtin("TOWNSCRN"), 0, builds->pos.h);
+		panel->setPlayerColor(GAME->interface()->playerID);
+		pos.w = panel->pos.w;
+		pos.h = builds->pos.h + panel->pos.h;
+		center();
+
+		// 建筑列表：屏幕够宽放在窗口左外侧（窗口整体右移让两者一起居中），否则收成画面左上角的浮层
+		listBesideWindow = ENGINE->screenDimensions().x >= pos.w + 28 + listOutside;
+		if(listBesideWindow)
+			moveBy(Point(listOutside / 2, 0));
+		updateShadow();
+	}
 
 	// 四周底纹：铺满整屏、排在最先画（child 的坐标按窗口原点算，所以用负偏移落到屏幕左上角）
-	if(townLayout("screen")["around"].isString())
+	if(screenLayout["around"].isString())
 	{
-		around = std::make_shared<CFilledTexture>(ImagePath::fromJson(townLayout("screen")["around"]),
+		around = std::make_shared<CFilledTexture>(ImagePath::fromJson(screenLayout["around"]),
 			Rect(-pos.x, -pos.y, ENGINE->screenDimensions().x, ENGINE->screenDimensions().y));
 		vstd::erase(children, around.get());
 		children.insert(children.begin(), around.get());
 	}
 	// 窗口外框：{"image", "x", "y"}（窗口坐标，通常是负值，贴在窗口外沿），紧接四周底纹之后画，压在其余控件下面
-	if(townLayout("screen")["frame"]["image"].isString())
+	if(screenLayout["frame"]["image"].isString())
 	{
-		const JsonNode & frameLayout = townLayout("screen")["frame"];
+		const JsonNode & frameLayout = screenLayout["frame"];
 		frame = std::make_shared<CPicture>(ImagePath::fromJson(frameLayout["image"]), WidgetLayout::point(frameLayout, Point(-8, -8)));
 		vstd::erase(children, frame.get());
 		children.insert(children.begin() + (around ? 1 : 0), frame.get());
 	}
 
+	if(inkScreen)
+	{
+		// 画面：{"x","y","w","h"}（缺省铺满窗口宽、按原图比例定高），"dimPinned"：选中建筑时是否压暗其余部分
+		const JsonNode & sceneLayout = screenLayout["scene"];
+		const Rect sceneRect = WidgetLayout::rect(sceneLayout, Rect(0, 0, pos.w, pos.w * builds->pos.h / std::max(1, builds->pos.w)));
+		builds->setSceneView(sceneRect + pos.topLeft(), sceneLayout["dimPinned"].Bool());
+		// 顶栏、底栏等底图：[{"image","x","y"}]，压在驻军格、按钮下面
+		for(const auto & node : screenLayout["backdrop"].Vector())
+			if(auto picture = InkHud::Sprite::read(node).create())
+				inkBackdrop.push_back(picture);
+	}
+
 	// 底部面板各控件的位置可由布局 "screen" 改（窗口坐标；不写时为原版位置）。
 	// "garrisonOffset" 是下排（来访修士的兵）相对上排（驻守）的偏移，给负值即可把来访排到驻守上面
-	const JsonNode & screenLayout = townLayout("screen");
-	garr = std::make_shared<CGarrisonInt>(WidgetLayout::point(screenLayout["garrison"], Point(305, 387)), 4, WidgetLayout::point(screenLayout["garrisonOffset"], Point(0,96)), town->getUpperArmy(), town->getVisitingHero());
+	const int garrisonGap = screenLayout["garrisonGap"].isNumber() ? static_cast<int>(screenLayout["garrisonGap"].Integer()) : 4;
+	garr = std::make_shared<CGarrisonInt>(WidgetLayout::point(screenLayout["garrison"], Point(305, 387)), garrisonGap, WidgetLayout::point(screenLayout["garrisonOffset"], Point(0,96)), town->getUpperArmy(), town->getVisitingHero());
 	garr->setRedrawParent(true);
+	// 水墨兵格（格底按阶位换色、头像裁上半身），写法同大地图麾下栏
+	if(screenLayout["garrisonSlots"].isStruct())
+		garr->setInkStyle(screenLayout["garrisonSlots"]);
 
 	heroes = std::make_shared<HeroSlots>(town, WidgetLayout::point(screenLayout["garrisonHero"], Point(241, 387)), WidgetLayout::point(screenLayout["visitingHero"], Point(241, 483)), garr, true);
-	title = std::make_shared<CTextInputWithConfirm>(WidgetLayout::rect(screenLayout["title"], Rect(83, 386, 140, 20)), FONT_MEDIUM, ETextAlignment::TOPLEFT, GAME->translator().translate(town->getNameTextID()), true, [this](){ 
+	if(screenLayout["heroSlots"].isStruct())
+		heroes->setInkStyle(screenLayout["heroSlots"]);
+
+	// 城镇名（可改名）：{"x","y","w","h","font","color"}
+	const JsonNode & titleLayout = screenLayout["title"];
+	title = std::make_shared<CTextInputWithConfirm>(WidgetLayout::rect(titleLayout, Rect(83, 386, 140, 20)), WidgetLayout::font(titleLayout["font"], FONT_MEDIUM), ETextAlignment::TOPLEFT, GAME->translator().translate(town->getNameTextID()), true, [this](){ 
 		std::string name = title->getText();
 		std::string originalName = LIBRARY->generaltexth->translate(town->getNameTextID());
 		if(name == originalName)
 			name = ""; // use textID again
 		GAME->interface()->cb->setTownName(town, name);
 	});
+	if(!titleLayout["color"].isNull())
+		title->setColor(WidgetLayout::color(titleLayout["color"], Colors::WHITE));
 	if(town->tempOwner != GAME->interface()->playerID) // disable changing for allied towns
 		title->deactivate();
 	const Point incomePos = WidgetLayout::point(screenLayout["income"], Point(195, 443));
@@ -2164,11 +2349,57 @@ CCastleInterface::CCastleInterface(const CGTownInstance * Town, const CGTownInst
 	auto split = std::make_shared<CButton>(Point(744, 382), AnimationPath::builtin("TSBTNS"), CButton::tooltip(LIBRARY->generaltexth->translate("core.tcommand.3")), [this]() { garr->splitClick(); }, EShortcut::HERO_ARMY_SPLIT);
 	garr->addSplitBtn(split);
 
-	Rect barRect(9, 182, 732, 18);
-	auto statusbarBackground = std::make_shared<CPicture>(panel->getSurface(), barRect, 9, 555);
-	statusbar = CGStatusBar::create(statusbarBackground);
-	statusbar->setTextColor(WidgetLayout::color(screenLayout["statusColor"], Colors::WHITE));
-	resdatabar = std::make_shared<CResDataBar>(ImagePath::builtin("ARESBAR"), 3, 575, 37, 3, 84, 78);
+	if(inkScreen)
+	{
+		// 按钮：{"x","y","image","text"（翻译键）,"font","color"}，位置按窗口坐标（拆分键已挂到驻军控件下，不能按父控件量）
+		const auto inkButton = [this](const std::shared_ptr<CButton> & button, const JsonNode & node)
+		{
+			if(!node.isStruct())
+				return;
+			if(node["image"].isString())
+				button->setImage(AnimationPath::fromJson(node["image"]));
+			button->moveTo(pos.topLeft() + WidgetLayout::point(node, button->pos.topLeft() - pos.topLeft()));
+			if(node["hidden"].Bool())
+				button->disable();
+			if(node["text"].isString())
+				button->setTextOverlay(LIBRARY->generaltexth->translate(node["text"].String()), WidgetLayout::font(node["font"], FONT_MEDIUM), WidgetLayout::color(node["color"], Colors::WHITE));
+		};
+		inkButton(exit, screenLayout["exit"]);
+		inkButton(split, screenLayout["split"]);
+		// 驻守、来访互换（原版点修士头像换，这里另给一枚“换”键）
+		swapButton = std::make_shared<CButton>(Point(0, 0), AnimationPath::builtin("TSBTNS"), CButton::tooltipLocalized("vcmi.inkTown.swap"), [this](){ heroes->swapArmies(); });
+		inkButton(swapButton, screenLayout["swap"]);
+
+		// 状态栏：{"x","y","w","h","font","color"}，没有底图
+		const JsonNode & barLayout = screenLayout["statusbar"];
+		auto statusArea = std::make_shared<CIntObject>();
+		statusArea->pos = WidgetLayout::rect(barLayout, Rect(9, 582, 1049, 16)) + pos.topLeft();
+		statusbar = CGStatusBar::create(statusArea, WidgetLayout::font(barLayout["font"], FONT_SMALL), ETextAlignment::CENTER, WidgetLayout::color(barLayout["color"], Colors::WHITE));
+
+		// 资源栏：{"image","x","y","resources"{键:{"x","y"}},"date"{"x","y"},"style"{…ResDataBarStyle}}
+		const JsonNode & resLayout = screenLayout["resources"];
+		resdatabar = std::make_shared<CResDataBar>(ImagePath::fromJson(resLayout["image"]), WidgetLayout::point(resLayout, Point(0, 0)) + pos.topLeft());
+		for(const auto & resource : LIBRARY->resourceTypeHandler->getAllObjects())
+		{
+			const JsonNode & node = resLayout["resources"][resource.toResource()->getJsonKey()];
+			if(node.isStruct())
+				resdatabar->setResourcePosition(resource, WidgetLayout::point(node, Point(0, 0)));
+		}
+		if(resLayout["fillWidth"].isNumber())
+			resdatabar->setWidth(static_cast<int>(resLayout["fillWidth"].Integer()));
+		if(resLayout["date"].isStruct())
+			resdatabar->setDatePosition(WidgetLayout::point(resLayout["date"], Point(0, 0)));
+		resdatabar->setStyle(ResDataBarStyle::fromJson(resLayout["style"]));
+		resdatabar->setPlayerColor(GAME->interface()->playerID);
+	}
+	else
+	{
+		Rect barRect(9, 182, 732, 18);
+		auto statusbarBackground = std::make_shared<CPicture>(panel->getSurface(), barRect, 9, 555);
+		statusbar = CGStatusBar::create(statusbarBackground);
+		statusbar->setTextColor(WidgetLayout::color(screenLayout["statusColor"], Colors::WHITE));
+		resdatabar = std::make_shared<CResDataBar>(ImagePath::builtin("ARESBAR"), 3, 575, 37, 3, 84, 78);
+	}
 
 	townlist = std::make_shared<CTownList>(3, Rect(Point(743, 414), Point(48, 128)), Point(1,16), Point(0, 32), GAME->interface()->localState->getOwnedTowns().size() );
 	townlist->setScrollUpButton( std::make_shared<CButton>( Point(744, 414), AnimationPath::builtin("IAM014"), CButton::tooltipLocalized("core.help.306"), 0));
@@ -2180,7 +2411,20 @@ CCastleInterface::CCastleInterface(const CGTownInstance * Town, const CGTownInst
 	townlist->select(town); //this will scroll list to select current town
 	townlist->onSelect = std::bind(&CCastleInterface::townChange, this);
 
-	if(listBesideWindow)
+	if(inkScreen)
+	{
+		// 城镇名单只留给上下键切换宗门用，不显示；原版底栏的城镇头像、收入也不显示（左栏另写）
+		townlist->disable();
+		icon->disable();
+		income->disable();
+		ink = std::make_shared<CInkTownScreen>(this, town, builds.get(), screenLayout);
+		// 左右栏、竖匾压在画面和底图上、驻军格与按钮下面（城镇名输入框在左栏上）
+		vstd::erase(children, ink.get());
+		auto after = inkBackdrop.empty() ? std::find(children.begin(), children.end(), builds.get())
+			: std::find(children.begin(), children.end(), inkBackdrop.back().get());
+		children.insert(after == children.end() ? children.begin() : after + 1, ink.get());
+	}
+	else if(listBesideWindow)
 		buildingList = std::make_shared<CTownBuildingList>(town, builds.get(), Rect(-listOutside, 0, CTownBuildingList::PANEL_WIDTH, pos.h), false);
 	else
 		buildingList = std::make_shared<CTownBuildingList>(town, builds.get(), Rect(0, 0, CTownBuildingList::PANEL_WIDTH, pos.h), true);
@@ -2215,8 +2459,19 @@ void CCastleInterface::updateGarrisons()
 	garr->setArmy(town->getVisitingHero(), EGarrisonType::LOWER);
 	garr->recreateSlots();
 	heroes->update();
+	if(ink)
+		ink->refresh();
 
 	redraw();
+}
+
+void CCastleInterface::show(Canvas & to)
+{
+	// 水墨整屏：画面每帧重画、浮件压在画面上，整窗每帧都要重画
+	if(inkScreen)
+		showAll(to);
+	else
+		CWindowObject::show(to);
 }
 
 bool CCastleInterface::holdsGarrison(const CArmedInstance * army)
@@ -2262,8 +2517,11 @@ void CCastleInterface::addBuilding(BuildingID bid)
 
 	deactivate();
 	builds->addBuilding(bid);
-	buildingList->update();
+	if(buildingList)
+		buildingList->update();
 	recreateIcons();
+	if(ink)
+		ink->refresh();
 	activate();
 	redraw();
 }
@@ -2272,8 +2530,11 @@ void CCastleInterface::removeBuilding(BuildingID bid)
 {
 	deactivate();
 	builds->removeBuilding(bid);
-	buildingList->update();
+	if(buildingList)
+		buildingList->update();
 	recreateIcons();
+	if(ink)
+		ink->refresh();
 	activate();
 	redraw();
 }
@@ -2338,6 +2599,9 @@ void CCastleInterface::recreateIcons()
 	icon->setFrame(iconIndex);
 	TResources townIncome = town->dailyIncome();
 	income->setText(std::to_string(townIncome[EGameResID::GOLD]));
+	// 水墨整屏不用原版底栏的大殿、城防、市场小图和八格兵种增长（左栏、底栏另有）
+	if(inkScreen)
+		return;
 
 	const JsonNode & screenLayout = townLayout("screen");
 	const Point hallPos = WidgetLayout::point(screenLayout["hall"], Point(80, 413));
@@ -2479,6 +2743,8 @@ void CCastleInterface::creaturesChangedEventHandler()
 			creatureInfoBox->update();
 		}
 	}
+	if(ink)
+		ink->refresh();
 }
 
 CHallInterface::CBuildingBox::CBuildingBox(int x, int y, const CGTownInstance * Town, const CBuilding * Building):

@@ -22,6 +22,8 @@
 #include "../windows/CCreatureWindow.h"
 #include "../windows/CWindowWithArtifacts.h"
 #include "../windows/GUIClasses.h"
+#include "../adventureMap/InkHud.h"
+#include "../render/IRenderHandler.h"
 #include "../CPlayerInterface.h"
 
 #include "../../lib/texts/CGeneralTextHandler.h"
@@ -40,10 +42,51 @@
 
 void CGarrisonSlot::setHighlight(bool on)
 {
+	if(owner->inkStyle.isStruct())
+	{
+		if(inkSelection)
+			inkSelection->setEnabled(on);
+		redraw();
+		return;
+	}
 	if (on)
 		selectionImage->enable(); //show
 	else
 		selectionImage->disable(); //hide
+}
+
+void CGarrisonSlot::rebuildInk()
+{
+	OBJECT_CONSTRUCTION;
+	inkParts.clear();
+	const JsonNode & style = owner->inkStyle;
+	const int size = static_cast<int>(style["size"].Integer());
+	const int tier = InkHud::stackTier(myStack);
+	const auto & frames = style["frames"].Vector();
+	// 格底按阶位换色（空格用 0 号）；头像铺满格内、取上半身；下半截盖同阶色的渐隐罩；人数写在右下角
+	if(tier < static_cast<int>(frames.size()) && frames[tier].isString())
+		inkParts.push_back(std::make_shared<CPicture>(ImagePath::fromJson(frames[tier]), Point(0, 0)));
+	if(creature && myStack)
+	{
+		const int inset = style["face"]["inset"].isNumber() ? static_cast<int>(style["face"]["inset"].Integer()) : 0;
+		auto face = ENGINE->renderHandler().loadImage(AnimationPath::builtin("TWCRPORT"), creature->getIconIndex(), 0, EImageBlitMode::COLORKEY);
+		inkParts.push_back(std::make_shared<CCoverImage>(face, Rect(Point(inset, inset), Point(size - inset * 2, size - inset * 2))));
+		const auto & shades = style["shades"].Vector();
+		const JsonNode & shadeNode = tier < static_cast<int>(shades.size()) ? shades[tier] : style["shade"];
+		if(auto shade = InkHud::Sprite::read(shadeNode).create())
+			inkParts.push_back(shade);
+		const JsonNode & countNode = style["count"];
+		const Point countAt = Point(size, size) + WidgetLayout::point(countNode, Point(-4, -3));
+		inkParts.push_back(std::make_shared<CLabel>(countAt.x, countAt.y, WidgetLayout::font(countNode["font"], FONT_SMALL), ETextAlignment::BOTTOMRIGHT,
+			WidgetLayout::color(countNode["color"], Colors::WHITE), TextOperations::formatMetric(myStack->getCount(), 4)));
+	}
+	// 选中框压在最上面（重建后要重新排到最后）
+	if(inkSelection)
+	{
+		vstd::erase(children, inkSelection.get());
+		children.push_back(inkSelection.get());
+	}
+	redraw();
 }
 
 void CGarrisonSlot::hover (bool on)
@@ -413,6 +456,16 @@ void CGarrisonSlot::update()
 		creature = nullptr;
 	}
 
+	if(owner->inkStyle.isStruct())
+	{
+		creatureImage->disable();
+		artifactBackgroundImage->disable();
+		artifactImage->disable();
+		stackCount->disable();
+		rebuildInk();
+		return;
+	}
+
 	if(creature)
 	{
 		creatureImage->enable();
@@ -473,7 +526,17 @@ CGarrisonSlot::CGarrisonSlot(CGarrisonInt * Owner, int x, int y, SlotID IID, EGa
 	selectionImage->disable();
 	selectionImage->center(creatureImage->pos.center());
 
-	if(Owner->smallIcons)
+	if(Owner->inkStyle.isStruct())
+	{
+		pos.w = pos.h = static_cast<int>(Owner->inkStyle["size"].Integer());
+		const JsonNode & selection = Owner->inkStyle["selection"];
+		if(selection["image"].isString())
+		{
+			inkSelection = std::make_shared<CPicture>(ImagePath::fromJson(selection["image"]), WidgetLayout::point(selection, Point(0, 0)));
+			inkSelection->disable();
+		}
+	}
+	else if(Owner->smallIcons)
 	{
 		pos.w = 32;
 		pos.h = 32;
@@ -576,7 +639,7 @@ void CGarrisonInt::createSlots()
 {
 	availableSlots.clear();
 
-	int distance = interx + (smallIcons ? 32 : 58);
+	int distance = interx + slotWidth();
 	for(auto i : { EGarrisonType::UPPER, EGarrisonType::LOWER })
 	{
 		Point offset = garOffset * static_cast<int>(i);
@@ -604,6 +667,22 @@ void CGarrisonInt::createSlots()
 			availableSlots.push_back(std::make_shared<CGarrisonSlot>(this, position.x, position.y, slot, i, army(i) ? army(i)->getStackPtr(slot) : nullptr));
 		}
 	}
+}
+
+int CGarrisonInt::slotWidth() const
+{
+	if(inkStyle.isStruct())
+		return static_cast<int>(inkStyle["size"].Integer());
+	return smallIcons ? 32 : 58;
+}
+
+void CGarrisonInt::setInkStyle(const JsonNode & style)
+{
+	OBJECT_CONSTRUCTION;
+	selectSlot(nullptr);
+	inkStyle = style;
+	createSlots();
+	redraw();
 }
 
 void CGarrisonInt::recreateSlots()

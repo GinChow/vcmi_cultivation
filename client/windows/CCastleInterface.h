@@ -11,6 +11,7 @@
 
 #include "CWindowObject.h"
 #include "../widgets/Images.h"
+#include "../../lib/json/JsonNode.h"
 
 class CBuilding;
 class CGTownInstance;
@@ -36,6 +37,8 @@ class CComponentBox;
 class LRClickableArea;
 class LRClickableAreaWText;
 class CTextInputWithConfirm;
+class CInkTownScreen;
+class Canvas;
 
 /// Building "button"
 class CBuildingRect : public CShowableAnim
@@ -98,10 +101,16 @@ class CHeroGSlot : public CIntObject
 	std::shared_ptr<CAnimImage> portrait;
 	std::shared_ptr<CAnimImage> flag;
 	std::shared_ptr<CAnimImage> selection; //selection border. nullptr if not selected
+	/// 水墨样式（HeroSlots::inkStyle 有值时）：圆头像及其衬底、外环，set() 时重建
+	std::vector<std::shared_ptr<CIntObject>> inkParts;
+	std::shared_ptr<CPicture> inkSelection;
+	bool inkSelected = false;
 
 	HeroSlots * owner;
 	const CGHeroInstance * hero;
 	int upg; //0 - up garrison, 1 - down garrison
+
+	bool inkMode() const;
 
 public:
 	CHeroGSlot(int x, int y, int updown, const CGHeroInstance *h, HeroSlots * Owner);
@@ -130,8 +139,17 @@ public:
 	std::shared_ptr<CHeroGSlot> garrisonedHero;
 	std::shared_ptr<CHeroGSlot> visitingHero;
 
+	/// 水墨样式（概念图 02 宗门底栏）：{"size", "faceDir"（圆头像目录，同大地图修士卡）, "under"{"image","x","y"}（头像衬底）,
+	/// "ring"[驻守, 来访]{"image","x","y"}（外环）, "empty"{"image","x","y"}（无人时）, "selection"{"image","x","y"}（选中框）}；为空时按原版画
+	JsonNode inkStyle;
+	Point garrisonPosition;
+	Point visitingPosition;
+
 	HeroSlots(const CGTownInstance * town, Point garrPos, Point visitPos, std::shared_ptr<CGarrisonInt> Garrison, bool ShowEmpty);
 	~HeroSlots();
+
+	/// 换成水墨样式并重建两个头像位
+	void setInkStyle(const JsonNode & style);
 
 	void update();
 	void swapArmies(); //exchange garrisoned and visiting heroes or move hero to\from garrison
@@ -166,6 +184,11 @@ class CCastleBuildings : public CIntObject
 	std::shared_ptr<CShowableAnim> pinnedGhost; // 未建建筑的虚影，不作为子控件，由 drawHighlights 手动绘制
 	uint32_t highlightTime; // 呼吸动画计时（毫秒）
 	Rect blockedArea; // 被浮层列表遮住的区域，鼠标在这里时不响应建筑
+	Rect sceneTarget; // 放大画面时画面在屏幕上的区域；空矩形表示按原尺寸画
+	std::unique_ptr<Canvas> sceneCanvas; // 放大画面时先按原尺寸画进这张离屏画布
+	bool dimPinned = true; // 固定选中时压暗画面其余部分
+
+	void drawScaledScene(Canvas & to);
 
 	std::shared_ptr<CBuildingRect> findRect(const CStructure * structure) const;
 	void drawGlow(Canvas & to, const Rect & buildingPos, const std::shared_ptr<IImage> & image, uint8_t alpha) const;
@@ -187,6 +210,21 @@ public:
 	std::function<void()> onPinCleared;
 	void setBlockedArea(const Rect & area);
 	bool isBlocked(const Point & cursorPosition) const;
+	/// 另有浮件盖在画面上时由它判断（屏幕坐标），盖住的地方不响应建筑
+	std::function<bool(const Point &)> coveredAt;
+
+	/// 放大画面（概念图 02 宗门整屏）：原尺寸画面按 target（屏幕坐标）放大画，点击坐标反算回原图；dim 为 false 时选中建筑不压暗其余
+	void setSceneView(const Rect & target, bool dim);
+	/// 屏幕坐标 → 原图坐标（未放大时原样返回）
+	Point toScene(const Point & screen) const;
+	/// 原图坐标 → 屏幕坐标
+	Point fromScene(const Point & native) const;
+	const std::vector<std::shared_ptr<CBuildingRect>> & buildingRects() const { return buildings; }
+	/// 点画面上的建筑时先问它：返回 true 表示已处理（水墨宗门画面先选中、再点才进入），不再进入建筑
+	std::function<bool(const CBuilding *)> onBuildingClicked;
+	/// 点到画面空处时调它（有它时不再清除固定选中）
+	std::function<void()> onEmptyClick;
+	bool receiveEvent(const Point & position, int eventType) const override;
 
 	CCastleBuildings(const CGTownInstance * town);
 	~CCastleBuildings();
@@ -279,6 +317,9 @@ public:
 	/// panel：列表底板位置（绝对坐标）；overlay：是否浮层模式
 	CTownBuildingList(const CGTownInstance * town, CCastleBuildings * scene, const Rect & panel, bool overlay);
 
+	/// 按大殿槽位收集建筑条目（顺序同大殿，未排序）；水墨宗门左栏也用它
+	static std::vector<Entry> collect(const CGTownInstance * town, const CCastleBuildings * scene);
+
 	/// 建筑或资源变化后重新计算状态
 	void update();
 	void setExpanded(bool on);
@@ -328,6 +369,7 @@ public:
 /// Class which manages the castle window
 class CCastleInterface final : public CStatusbarWindow, public IGarrisonHolder, public IArtifactsHolder
 {
+	friend class CInkTownScreen;
 	std::shared_ptr<CTextInputWithConfirm> title;
 	std::shared_ptr<CLabel> income;
 	std::shared_ptr<CAnimImage> icon;
@@ -349,6 +391,12 @@ class CCastleInterface final : public CStatusbarWindow, public IGarrisonHolder, 
 
 	std::vector<std::shared_ptr<CCreaInfo>> creainfo;//small icons of creatures (bottom-left corner);
 	std::shared_ptr<CTownBuildingList> buildingList;
+
+	/// 水墨武侠宗门整屏（布局 "screen"."ink"，概念图 02）：画面放大铺满，界面件都浮在上面
+	bool inkScreen = false;
+	std::vector<std::shared_ptr<CIntObject>> inkBackdrop; ///< 顶栏、底栏底图（压在驻军格下面）
+	std::shared_ptr<CInkTownScreen> ink;
+	std::shared_ptr<CButton> swapButton;
 
 public:
 	std::shared_ptr<CTownList> townlist;
@@ -373,6 +421,7 @@ public:
 	void keyPressed(EShortcut key) override;
 
 	void close() override;
+	void show(Canvas & to) override;
 	void addBuilding(BuildingID bid);
 	void removeBuilding(BuildingID bid);
 	void recreateIcons();
