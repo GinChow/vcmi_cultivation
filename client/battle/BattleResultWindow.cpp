@@ -221,6 +221,14 @@ BattleResultWindow::BattleResultWindow(const BattleResult & br, CPlayerInterface
 	addLabel(resultLabel(layout["defenderLabel"], Point(232, 428), FONT_SMALL, ETextAlignment::CENTER, Colors::WHITE, casualtyTitles[1]));
 
 	std::array<std::string, 2> sideNames = {"N/A", "N/A"};
+	// 没有修士的一方（野怪、无人驻守的城）由最强那队代称
+	auto strongestStack = [this, &br](BattleSide side) -> const CStack *
+	{
+		auto stacks = owner.cb->getBattle(br.battleID)->battleGetAllStacks();
+		vstd::erase_if(stacks, [side](const CStack * stack){ return stack->unitSide() != side || !stack->base; });
+		auto best = vstd::maxElementByFun(stacks, [](const CStack * stack){ return stack->unitType()->getAIValue(); });
+		return best != stacks.end() ? *best : nullptr;
+	};
 
 	for(auto i : {BattleSide::ATTACKER, BattleSide::DEFENDER})
 	{
@@ -232,6 +240,8 @@ BattleResultWindow::BattleResultWindow(const BattleResult & br, CPlayerInterface
 		{
 			if(heroInfo.portraitSource.isValid())
 				sideNames[static_cast<int>(i)] = heroInfo.name.toString(&GAME->translator());
+			else if(const CStack * best = strongestStack(i))
+				sideNames[static_cast<int>(i)] = best->unitType()->getNamePluralTranslated();
 			continue;
 		}
 		// "round": 圆头像（目录 faceDir 下的圆图，没有就把大头像裁圆），w × h 框，"under" / "ring" 垫底、套环
@@ -264,24 +274,10 @@ BattleResultWindow::BattleResultWindow(const BattleResult & br, CPlayerInterface
 			icons.push_back(makePortrait(AnimationPath::builtin("PortraitsLarge"), heroInfo.getIconIndex()));
 			sideNames[static_cast<int>(i)] = heroInfo.name.toString(&GAME->translator());
 		}
-		else
+		else if(const CStack * best = strongestStack(i))
 		{
-			auto stacks = owner.cb->getBattle(br.battleID)->battleGetAllStacks();
-			vstd::erase_if(stacks, [i](const CStack * stack) //erase stack of other side and not coming from garrison
-						   {
-							   return stack->unitSide() != i || !stack->base;
-						   });
-
-			auto best = vstd::maxElementByFun(stacks, [](const CStack * stack)
-											  {
-												  return stack->unitType()->getAIValue();
-											  });
-
-			if(best != stacks.end()) //should be always but to be safe...
-			{
-				icons.push_back(makePortrait(AnimationPath::builtin("TWCRPORT"), (*best)->unitType()->getIconIndex()));
-				sideNames[static_cast<int>(i)] = (*best)->unitType()->getNamePluralTranslated();
-			}
+			icons.push_back(makePortrait(AnimationPath::builtin("TWCRPORT"), best->unitType()->getIconIndex()));
+			sideNames[static_cast<int>(i)] = best->unitType()->getNamePluralTranslated();
 		}
 	}
 
