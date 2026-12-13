@@ -3056,14 +3056,358 @@ void LabeledValue::hover(bool on)
 	}
 }
 
-CFortScreen::CFortScreen(const CGTownInstance * town):
-	CWindowObject(WidgetLayout::windowOptions(townLayout("fort"), PLAYER_COLORED | BORDERED), getBgName(town))
+/// 兵谱列几行：城里各阶居所（召唤门有兵时多一行），最多 8
+static ui32 fortRowCount(const CGTownInstance * town)
 {
-	OBJECT_CONSTRUCTION;
 	ui32 fortSize = static_cast<ui32>(town->creatures.size());
 	if(fortSize > town->getTown()->creatures.size() && town->creatures.back().second.empty())
 		fortSize--;
-	fortSize = std::min(fortSize, static_cast<ui32>(GameConstants::CREATURES_PER_TOWN)); // for 8 creatures + portal of summoning
+	return std::min(fortSize, static_cast<ui32>(GameConstants::CREATURES_PER_TOWN)); // for 8 creatures + portal of summoning
+}
+
+/// 某阶的兵种：已建取最高一级的兵，没建取本阶第一种
+static const CCreature * fortCreature(const CGTownInstance * town, int level)
+{
+	if(!town->creatures.at(level).second.empty()) // built
+		return town->creatures.at(level).second.back().toCreature();
+	if(level < static_cast<int>(town->getTown()->creatures.size()) && !town->getTown()->creatures.at(level).empty()) // there are creatures on this level
+		return town->getTown()->creatures.at(level).front().toCreature();
+	return nullptr;
+}
+
+/// 某阶的居所：已建的最高一级，没建取第一级；召唤门那一行取召唤门
+static const CBuilding * fortBuilding(const CGTownInstance * town, int level)
+{
+	BuildingID myID = BuildingID(BuildingID::getDwellingFromLevel(level, 0));
+
+	if (level == town->getTown()->creatures.size())
+		return town->getTown()->getSpecialBuilding(BuildingSubID::PORTAL_OF_SUMMONING);
+
+	if (!town->getTown()->buildings.count(myID))
+		return nullptr;
+
+	const CBuilding * build = town->getTown()->buildings.at(myID).get();
+	while (town->getTown()->buildings.count(myID))
+	{
+		if (town->hasBuilt(myID))
+			build = town->getTown()->buildings.at(myID).get();
+		BuildingID::advanceDwelling(myID);
+	}
+
+	return build;
+}
+
+/// 兵谱水墨布局：townWindows.json "fort"."ink"（概念图 32，整屏，逻辑像素）。
+/// "background"、"back"、"title"、"subtitle"、"statusbar"、"footnote"；"head"{"y","columns"{键: x},"font","color"}、"headLine"；
+/// "rows"{"x","y","step","maxHeight","highlight","line"{"image","dy"},"face"{"x","y","size","inset","frames"[阶位]},"name"{"x","y","font","color","selectedColor","dimColor"},
+/// "sub"{"x","y","font","color","levelColor"},"stats"{"y","font","color","dimColor"},"growth"{"color"},"available"{"y","font","color"},"unbuilt"{"y","font","color"}}；
+/// "detail"{"stage","anim"{"x","y","w","h","clipX","clipY"},"name","growthTitle","growth"{"x","right","y","step","area","font","color","valueColor","valueFont"},
+/// "line","total"{"x","right","y","font","color","valueFont","valueColor"},"price"{"x","y","icon","font","color","valueColor"},"wiki"}；"quick"、"recruit" 两键
+static const JsonNode & inkFortLayout()
+{
+	return townLayout("fort")["ink"];
+}
+
+static std::string inkFortText(const std::string & key)
+{
+	return LIBRARY->generaltexth->translate("vcmi.inkFort." + key);
+}
+
+static std::shared_ptr<CLabel> inkFortLabel(const JsonNode & node, const std::string & text, ETextAlignment alignment = ETextAlignment::TOPLEFT, EFonts fallback = FONT_SMALL,
+	const Point & offset = Point(), const JsonNode & colorNode = JsonNode())
+{
+	const Point at = WidgetLayout::point(node, Point()) + offset;
+	return std::make_shared<CLabel>(at.x, at.y, WidgetLayout::font(node["font"], fallback), WidgetLayout::alignment(node["alignment"], alignment),
+		WidgetLayout::color(colorNode.isNull() ? node["color"] : colorNode, Colors::WHITE), text);
+}
+
+CFortScreen::~CFortScreen()
+{
+	*inkAlive = false;
+}
+
+void CFortScreen::buildInkFixed()
+{
+	OBJECT_CONSTRUCTION;
+	const JsonNode & layout = inkFortLayout();
+
+	const JsonNode & backNode = layout["back"];
+	exit = std::make_shared<CButton>(WidgetLayout::point(backNode, Point(0, 0)), AnimationPath::fromJson(backNode["image"]), CButton::tooltip(LIBRARY->generaltexth->allTexts[593]),
+		[this](){ close(); }, EShortcut::GLOBAL_RETURN);
+	const JsonNode & quickNode = layout["quick"];
+	auto quick = std::make_shared<CButton>(WidgetLayout::point(quickNode, Point(0, 0)), AnimationPath::fromJson(quickNode["image"]), CButton::tooltip(inkFortText("quick")), [this]()
+	{
+		if(GAME->interface()->castleInt)
+			GAME->interface()->castleInt->builds->enterToTheQuickRecruitmentWindow();
+	});
+	inkFixed.push_back(quick);
+
+	inkFixed.push_back(inkFortLabel(layout["title"], inkFortText("title"), ETextAlignment::TOPLEFT, FONT_BIG));
+	int dwellings = 0;
+	for(ui32 i = 0; i < fortRowCount(inkTown); ++i)
+		if(!inkTown->creatures[i].second.empty())
+			++dwellings;
+	auto calendar = GAME->interface()->cb->getCalendar();
+	MetaString subtitle = MetaString::createFromRawString(inkFortText(dwellings ? "subtitle" : "subtitleNone"));
+	subtitle.replaceRawString(GAME->translator().translate(inkTown->getNameTextID()));
+	if(dwellings)
+		subtitle.replaceRawString(WidgetLayout::chineseNumber(dwellings));
+	subtitle.replaceRawString(WidgetLayout::chineseNumber((calendar.getMonth() - 1) % 12 + 1));
+	subtitle.replaceRawString(WidgetLayout::chineseNumber(calendar.getWeek()));
+	subtitle.replaceRawString(WidgetLayout::chineseNumber(calendar.getDayOfWeek()));
+	inkFixed.push_back(inkFortLabel(layout["subtitle"], subtitle.toString(&GAME->translator())));
+
+	// 表头：兵种 · 居所、五项数值、每周、可招
+	const JsonNode & head = layout["head"];
+	for(const auto & [key, x] : head["columns"].Struct())
+	{
+		inkFixed.push_back(std::make_shared<CLabel>(static_cast<int>(x.Integer()), static_cast<int>(head["y"].Integer()), WidgetLayout::font(head["font"], FONT_TINY), ETextAlignment::TOPLEFT,
+			WidgetLayout::color(head["color"], Colors::WHITE), inkFortText("head." + key)));
+	}
+	if(auto line = InkHud::Sprite::read(layout["headLine"]).create())
+		inkFixed.push_back(line);
+	inkFixed.push_back(inkFortLabel(layout["footnote"], inkFortText("footnote"), ETextAlignment::TOPLEFT, FONT_TINY));
+
+	const JsonNode & bar = layout["statusbar"];
+	statusbar = CGStatusBar::create(std::make_shared<CPicture>(background->getSurface(), WidgetLayout::rect(bar, Rect(0, 0, 400, 16)), bar["x"].Integer(), bar["y"].Integer()));
+	statusbar->setTextColor(WidgetLayout::color(bar["color"], Colors::WHITE));
+}
+
+void CFortScreen::buildInkRows()
+{
+	OBJECT_CONSTRUCTION;
+	inkRows.clear();
+	const JsonNode & rows = inkFortLayout()["rows"];
+	const int count = static_cast<int>(fortRowCount(inkTown));
+	const int x0 = static_cast<int>(rows["x"].Integer());
+	const int step = std::min<int>(static_cast<int>(rows["step"].Integer()), count ? static_cast<int>(rows["maxHeight"].Integer()) / count : 0);
+	const JsonNode & stats = rows["stats"];
+	const auto & columns = inkFortLayout()["head"]["columns"];
+	std::weak_ptr<bool> token = inkAlive;
+	for(int level = 0; level < count; ++level)
+	{
+		const CCreature * creature = fortCreature(inkTown, level);
+		const CBuilding * building = fortBuilding(inkTown, level);
+		if(!creature)
+			continue;
+		const int y = static_cast<int>(rows["y"].Integer()) + level * step;
+		const bool built = !inkTown->creatures[level].second.empty();
+		const bool selected = level == inkSelected;
+		if(selected)
+			if(auto highlight = InkHud::Sprite::read(rows["highlight"]).create(Point(0, y)))
+				inkRows.push_back(highlight);
+		if(level + 1 < count)
+			inkRows.push_back(std::make_shared<CPicture>(ImagePath::fromJson(rows["line"]["image"]), Point(x0, y + static_cast<int>(rows["line"]["dy"].Integer()))));
+
+		// 阶位格 + 头像
+		const JsonNode & face = rows["face"];
+		const Point faceAt(static_cast<int>(face["x"].Integer()), y + static_cast<int>(face["y"].Integer()));
+		const int size = static_cast<int>(face["size"].Integer());
+		const int tier = InkHud::creatureTier(creature);
+		const auto & frames = face["frames"].Vector();
+		if(tier < static_cast<int>(frames.size()) && frames[tier].isString())
+			inkRows.push_back(std::make_shared<CPicture>(ImagePath::fromJson(frames[tier]), faceAt));
+		const int inset = static_cast<int>(face["inset"].Integer());
+		auto portrait = ENGINE->renderHandler().loadImage(AnimationPath::builtin("TWCRPORT"), creature->getIconIndex(), 0, EImageBlitMode::COLORKEY);
+		inkRows.push_back(std::make_shared<CCoverImage>(portrait, Rect(faceAt + Point(inset, inset), Point(size - inset * 2, size - inset * 2))));
+
+		// 兵名、“几阶 · 居所 几级”
+		const JsonNode & name = rows["name"];
+		inkRows.push_back(inkFortLabel(name, creature->getNameSingularTranslated(), ETextAlignment::TOPLEFT, FONT_MEDIUM, Point(0, y),
+			!built ? name["dimColor"] : selected ? name["selectedColor"] : name["color"]));
+		const JsonNode & sub = rows["sub"];
+		MetaString subText = MetaString::createFromRawString(inkFortText("sub"));
+		subText.replaceRawString(WidgetLayout::chineseNumber(level + 1));
+		subText.replaceRawString(building ? InkHud::buildingShortName(building->getNameTranslated()) : std::string());
+		const std::string subString = subText.toString(&GAME->translator());
+		inkRows.push_back(inkFortLabel(sub, subString, ETextAlignment::TOPLEFT, FONT_TINY, Point(0, y)));
+		if(built && building)
+		{
+			// 居所几级：本阶第几次升级
+			int upgrade = 0;
+			for(BuildingID id = BuildingID(BuildingID::getDwellingFromLevel(level, 0)); inkTown->getTown()->buildings.count(id); BuildingID::advanceDwelling(id))
+			{
+				if(id == building->bid)
+					break;
+				++upgrade;
+			}
+			const int width = static_cast<int>(ENGINE->renderHandler().loadFont(WidgetLayout::font(sub["font"], FONT_TINY))->getStringWidth(subString));
+			inkRows.push_back(inkFortLabel(sub, WidgetLayout::chineseNumber(upgrade + 1) + inkFortText("grade"), ETextAlignment::TOPLEFT, FONT_TINY, Point(width + 4, y), sub["levelColor"]));
+		}
+
+		// 五项数值、每周、可招
+		const EFonts statFont = WidgetLayout::font(stats["font"], FONT_SMALL);
+		const ColorRGBA statColor = WidgetLayout::color(built ? stats["color"] : stats["dimColor"], Colors::WHITE);
+		const int statY = y + static_cast<int>(stats["y"].Integer());
+		const std::vector<std::pair<std::string, std::string>> values = {
+			{"attack", std::to_string(creature->getAttack(false))},
+			{"defense", std::to_string(creature->getDefense(false))},
+			{"damage", std::to_string(creature->getMinDamage(false)) + "–" + std::to_string(creature->getMaxDamage(false))},
+			{"health", std::to_string(creature->getMaxHealth())},
+			{"speed", std::to_string(creature->valOfBonuses(BonusType::STACKS_SPEED))},
+		};
+		for(const auto & [key, value] : values)
+			inkRows.push_back(std::make_shared<CLabel>(static_cast<int>(columns[key].Integer()), statY, statFont, ETextAlignment::TOPLEFT, statColor, value));
+		inkRows.push_back(std::make_shared<CLabel>(static_cast<int>(columns["weekly"].Integer()), statY, statFont, ETextAlignment::TOPLEFT,
+			WidgetLayout::color(built ? rows["growth"]["color"] : stats["dimColor"], Colors::WHITE), "+" + std::to_string(inkTown->creatureGrowth(level))));
+		if(built)
+		{
+			const JsonNode & available = rows["available"];
+			inkRows.push_back(std::make_shared<CLabel>(static_cast<int>(columns["available"].Integer()), y + static_cast<int>(available["y"].Integer()), WidgetLayout::font(available["font"], FONT_MEDIUM),
+				ETextAlignment::TOPLEFT, WidgetLayout::color(available["color"], Colors::WHITE), std::to_string(inkTown->creatures[level].first)));
+		}
+		else
+		{
+			const JsonNode & unbuilt = rows["unbuilt"];
+			inkRows.push_back(std::make_shared<CLabel>(static_cast<int>(columns["available"].Integer()), y + static_cast<int>(unbuilt["y"].Integer()), WidgetLayout::font(unbuilt["font"], FONT_TINY),
+				ETextAlignment::TOPLEFT, WidgetLayout::color(unbuilt["color"], Colors::WHITE), inkFortText("unbuilt")));
+		}
+
+		// 点行选中看右栏，再点已选中的行开招收；右键看兵种详情
+		MetaString hint = MetaString::createFromTextID("core.tcommand.21"); // Recruit %s
+		hint.replaceNamePlural(creature->getId());
+		inkRows.push_back(std::make_shared<CInkHotspot>(Rect(x0, y, static_cast<int>(rows["w"].Integer()), step - 2), [this, token, level, built]()
+		{
+			auto live = token.lock();
+			if(!live || !*live)
+				return;
+			if(inkSelected == level)
+			{
+				if(built && GAME->interface()->castleInt)
+					GAME->interface()->castleInt->builds->enterDwelling(level);
+				return;
+			}
+			inkSelected = level;
+			buildInkRows();
+			buildInkDetail();
+			redraw();
+		}, [creature]()
+		{
+			ENGINE->windows().createAndPushWindow<CStackWindow>(creature, true);
+		}, hint.toString(&GAME->translator())));
+	}
+}
+
+void CFortScreen::buildInkDetail()
+{
+	OBJECT_CONSTRUCTION;
+	inkDetail.clear();
+	inkRecruit.reset();
+	const JsonNode & layout = inkFortLayout();
+	const JsonNode & detail = layout["detail"];
+	const CCreature * creature = fortCreature(inkTown, inkSelected);
+	if(!creature)
+		return;
+	const bool built = !inkTown->creatures[inkSelected].second.empty();
+
+	// 兵种立像：底光 + 战斗动画（裁出站姿一块）
+	if(auto stage = InkHud::Sprite::read(detail["stage"]).create())
+		inkDetail.push_back(stage);
+	const JsonNode & animNode = detail["anim"];
+	if(!creature->animDefName.empty())
+	{
+		auto anim = std::make_shared<CCreatureAnim>(static_cast<int>(animNode["x"].Integer()), static_cast<int>(animNode["y"].Integer()), creature->animDefName);
+		anim->clipRect(static_cast<int>(animNode["clipX"].Integer()) - (creature->isDoubleWide() ? static_cast<int>(animNode["wideShift"].Integer()) : 0), static_cast<int>(animNode["clipY"].Integer()),
+			static_cast<int>(animNode["w"].Integer()), static_cast<int>(animNode["h"].Integer()));
+		anim->startPreview(creature->hasBonusOfType(BonusType::SIEGE_WEAPON));
+		inkDetail.push_back(anim);
+	}
+	inkDetail.push_back(inkFortLabel(detail["name"], creature->getNameSingularTranslated(), ETextAlignment::TOPCENTER, FONT_BIG));
+
+	// 本周增长：各来源一行，合计
+	inkDetail.push_back(inkFortLabel(detail["growthTitle"], inkFortText("growthTitle"), ETextAlignment::TOPLEFT, FONT_TINY));
+	const JsonNode & growth = detail["growth"];
+	const GrowthInfo info = inkTown->getGrowthInfo(inkSelected);
+	if(info.entries.empty())
+	{
+		inkDetail.push_back(inkFortLabel(growth, inkFortText(built ? "growthNone" : "growthUnbuilt"), ETextAlignment::TOPLEFT, FONT_SMALL, Point(), growth["dimColor"]));
+	}
+	else
+	{
+		const int step = std::min<int>(static_cast<int>(growth["step"].Integer()), static_cast<int>(growth["area"].Integer()) / static_cast<int>(info.entries.size()));
+		for(size_t i = 0; i < info.entries.size(); ++i)
+		{
+			const int y = static_cast<int>(growth["y"].Integer()) + static_cast<int>(i) * step;
+			// 来源说明的文案末尾自带数（“基本生长率45”），右边另有一列数，这里去掉
+			std::string description = info.entries[i].description;
+			while(!description.empty() && std::strchr("0123456789+- ", description.back()))
+				description.pop_back();
+			inkDetail.push_back(std::make_shared<CLabel>(static_cast<int>(growth["x"].Integer()), y, WidgetLayout::font(growth["font"], FONT_SMALL), ETextAlignment::TOPLEFT,
+				WidgetLayout::color(growth["color"], Colors::WHITE), description, static_cast<int>(growth["right"].Integer() - growth["x"].Integer()) - 40));
+			const int count = info.entries[i].count;
+			inkDetail.push_back(std::make_shared<CLabel>(static_cast<int>(growth["right"].Integer()), y, WidgetLayout::font(growth["valueFont"], FONT_SMALL), ETextAlignment::TOPRIGHT,
+				WidgetLayout::color(growth["valueColor"], Colors::WHITE), (i > 0 && count > 0 ? "+" : "") + std::to_string(count)));
+		}
+	}
+	if(auto line = InkHud::Sprite::read(detail["line"]).create())
+		inkDetail.push_back(line);
+	const JsonNode & total = detail["total"];
+	inkDetail.push_back(inkFortLabel(total, inkFortText("total")));
+	inkDetail.push_back(std::make_shared<CLabel>(static_cast<int>(total["right"].Integer()), static_cast<int>(total["y"].Integer()) - 1, WidgetLayout::font(total["valueFont"], FONT_MEDIUM),
+		ETextAlignment::TOPRIGHT, WidgetLayout::color(total["valueColor"], Colors::WHITE), std::to_string(inkTown->creatureGrowth(inkSelected))));
+
+	// 单价：各资源图标 + 数
+	const JsonNode & price = detail["price"];
+	inkDetail.push_back(inkFortLabel(price, inkFortText("price"), ETextAlignment::TOPLEFT, FONT_TINY));
+	{
+		const int iconSize = static_cast<int>(price["icon"].Integer());
+		const EFonts font = WidgetLayout::font(price["valueFont"], FONT_SMALL);
+		int x = static_cast<int>(price["valueX"].Integer());
+		const int y = static_cast<int>(price["y"].Integer()) - 3;
+		const TResources cost = creature->getFullRecruitCost();
+		for(const auto & resource : LIBRARY->resourceTypeHandler->getAllObjects())
+		{
+			if(!cost[resource])
+				continue;
+			auto icon = ENGINE->renderHandler().loadImage(AnimationPath::builtin("SMALRES"), resource.getNum(), 0, EImageBlitMode::COLORKEY);
+			inkDetail.push_back(std::make_shared<CCoverImage>(icon, Rect(x, y, iconSize, iconSize)));
+			const std::string value = std::to_string(cost[resource]);
+			inkDetail.push_back(std::make_shared<CLabel>(x + iconSize + 3, y + iconSize / 2, font, ETextAlignment::CENTERLEFT, WidgetLayout::color(price["valueColor"], Colors::WHITE), value));
+			x += iconSize + 3 + static_cast<int>(ENGINE->renderHandler().loadFont(font)->getStringWidth(value)) + 10;
+		}
+	}
+	// “百科 ›”：兵种详情窗
+	const JsonNode & wiki = detail["wiki"];
+	inkDetail.push_back(inkFortLabel(wiki, inkFortText("wiki"), ETextAlignment::TOPLEFT, FONT_TINY));
+	inkDetail.push_back(std::make_shared<CInkHotspot>(WidgetLayout::rect(wiki, Rect(0, 0, 40, 14)), [creature]()
+	{
+		ENGINE->windows().createAndPushWindow<CStackWindow>(creature, true);
+	}, nullptr, inkFortText("wikiHint")));
+
+	// 招收键：开这一阶居所的招收窗；没建不可按
+	const JsonNode & recruitNode = layout["recruit"];
+	const int level = inkSelected;
+	inkRecruit = std::make_shared<CButton>(WidgetLayout::point(recruitNode, Point(0, 0)), AnimationPath::fromJson(recruitNode["image"]), CButton::tooltip(inkFortText("recruit")), [level]()
+	{
+		if(GAME->interface()->castleInt)
+			GAME->interface()->castleInt->builds->enterDwelling(level);
+	}, EShortcut::GLOBAL_ACCEPT);
+	inkRecruit->block(!built);
+}
+
+CFortScreen::CFortScreen(const CGTownInstance * town):
+	CWindowObject(inkFortLayout().isStruct() ? PLAYER_COLORED : WidgetLayout::windowOptions(townLayout("fort"), PLAYER_COLORED | BORDERED),
+		inkFortLayout().isStruct() ? ImagePath::fromJson(inkFortLayout()["background"]) : getBgName(town))
+{
+	OBJECT_CONSTRUCTION;
+	ui32 fortSize = fortRowCount(town);
+
+	if(inkFortLayout().isStruct())
+	{
+		ink = true;
+		inkTown = town;
+		// 默认选中第一个已建的居所
+		for(ui32 i = 0; i < fortSize; ++i)
+			if(!town->creatures[i].second.empty())
+			{
+				inkSelected = static_cast<int>(i);
+				break;
+			}
+		buildInkFixed();
+		buildInkRows();
+		buildInkDetail();
+		return;
+	}
 
 	const auto & fortBuilding = town->getTown()->buildings.at(BuildingID(town->fortLevel()+6));
 	title = std::make_shared<CLabel>(400, 12, FONT_BIG, ETextAlignment::CENTER, WidgetLayout::color(townLayout("fort")["titleColor"], Colors::WHITE), fortBuilding->getNameTranslated());
@@ -3121,12 +3465,7 @@ CFortScreen::CFortScreen(const CGTownInstance * town):
 
 ImagePath CFortScreen::getBgName(const CGTownInstance * town)
 {
-	ui32 fortSize = static_cast<ui32>(town->creatures.size());
-	if(fortSize > town->getTown()->creatures.size() && town->creatures.back().second.empty())
-		fortSize--;
-	fortSize = std::min(fortSize, static_cast<ui32>(GameConstants::CREATURES_PER_TOWN)); // for 8 creatures + portal of summoning
-
-	if(fortSize == GameConstants::CREATURES_PER_TOWN)
+	if(fortRowCount(town) == GameConstants::CREATURES_PER_TOWN)
 		return ImagePath::builtin("TPCASTL8");
 	else
 		return ImagePath::builtin("TPCASTL7");
@@ -3134,6 +3473,12 @@ ImagePath CFortScreen::getBgName(const CGTownInstance * town)
 
 void CFortScreen::creaturesChangedEventHandler()
 {
+	if(ink)
+	{
+		buildInkRows();
+		buildInkDetail();
+		redraw();
+	}
 	for(auto & elem : recAreas)
 		elem->creaturesChangedEventHandler();
 
@@ -3196,32 +3541,12 @@ CFortScreen::RecruitArea::RecruitArea(int posX, int posY, const CGTownInstance *
 
 const CCreature * CFortScreen::RecruitArea::getMyCreature()
 {
-	if(!town->creatures.at(level).second.empty()) // built
-		return town->creatures.at(level).second.back().toCreature();
-	if(!town->getTown()->creatures.at(level).empty()) // there are creatures on this level
-		return town->getTown()->creatures.at(level).front().toCreature();
-	return nullptr;
+	return fortCreature(town, level);
 }
 
 const CBuilding * CFortScreen::RecruitArea::getMyBuilding()
 {
-	BuildingID myID = BuildingID(BuildingID::getDwellingFromLevel(level, 0));
-
-	if (level == town->getTown()->creatures.size())
-		return town->getTown()->getSpecialBuilding(BuildingSubID::PORTAL_OF_SUMMONING);
-
-	if (!town->getTown()->buildings.count(myID))
-		return nullptr;
-
-	const CBuilding * build = town->getTown()->buildings.at(myID).get();
-	while (town->getTown()->buildings.count(myID))
-	{
-		if (town->hasBuilt(myID))
-			build = town->getTown()->buildings.at(myID).get();
-		BuildingID::advanceDwelling(myID);
-	}
-
-	return build;
+	return fortBuilding(town, level);
 }
 
 void CFortScreen::RecruitArea::hover(bool on)

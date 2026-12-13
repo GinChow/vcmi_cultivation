@@ -530,8 +530,22 @@ class CFortScreen : public CStatusbarWindow
 
 	ImagePath getBgName(const CGTownInstance * town);
 
+	/// 水墨武侠版（概念图 32）：布局 townWindows.json "fort"."ink" 为节点时启用，各键见 CCastleInterface.cpp 的 inkFortLayout
+	bool ink = false;
+	const CGTownInstance * inkTown = nullptr;
+	int inkSelected = 0;
+	std::vector<std::shared_ptr<CIntObject>> inkFixed;   ///< 标题、表头、页脚等不变的部分
+	std::vector<std::shared_ptr<CIntObject>> inkRows;    ///< 各阶一行
+	std::vector<std::shared_ptr<CIntObject>> inkDetail;  ///< 右栏
+	std::shared_ptr<CButton> inkRecruit;
+	std::shared_ptr<bool> inkAlive = std::make_shared<bool>(true);
+	void buildInkFixed();
+	void buildInkRows();
+	void buildInkDetail();
+
 public:
 	CFortScreen(const CGTownInstance * town);
+	~CFortScreen();
 
 	void creaturesChangedEventHandler();
 };
