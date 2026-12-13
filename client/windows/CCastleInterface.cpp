@@ -45,6 +45,7 @@
 #include "render/IRenderHandler.h"
 #include "../adventureMap/InkHud.h"
 #include "InkTownWidgets.h"
+#include "CSpellWindow.h"
 #include "render/CAnimation.h"
 #include "render/ColorFilter.h"
 #include "render/IFont.h"
@@ -3251,10 +3252,55 @@ void CFortScreen::RecruitArea::showPopupWindow(const Point & cursorPosition)
 		ENGINE->windows().createAndPushWindow<CStackWindow>(getMyCreature(), true);
 }
 
+/// 藏经阁水墨布局：townWindows.json "mageGuild"."ink"（概念图 35，整屏，逻辑像素）。
+/// "background"、"back"、"title"、"subtitle"、"building"{"x","y","w","h","caption"}、"statusbar"{"x","y","w","h","color"}；
+/// "rows"{"y","step","labelX","labelDY","lineX","lineW","lineDY","line","lock"{"image","x","dy","text"},"cardX","cardDY","maxStep","right"}；
+/// "card"{"w","h","images"{学派},"selected"{"image","x","y"},"name","seal"{"images"{学派},"x","y","w","h","font","color"},"cost"}；
+/// "detail"{"name","nameColors"{学派},"tags"{"x","y","w","h","gap","images"{学派、plain、red},"font","colors"},"description","masteryTitle",
+/// "mastery"{"x","y","step","label","text","cost","highlight"},"rule","heroTitle","hero"{"portrait","frame","name","status","line","note","none"}}；
+/// "book"、"leave" 两键
+static const JsonNode & inkGuildLayout()
+{
+	return townLayout("mageGuild")["ink"];
+}
+
+static std::string inkGuildText(const std::string & key)
+{
+	return LIBRARY->generaltexth->translate("vcmi.inkGuild." + key);
+}
+
+static std::shared_ptr<CLabel> inkGuildLabel(const JsonNode & node, const std::string & text, ETextAlignment alignment = ETextAlignment::TOPLEFT, EFonts fallback = FONT_SMALL, const Point & offset = Point(), int maxWidth = 0)
+{
+	const Point at = WidgetLayout::point(node, Point()) + offset;
+	return std::make_shared<CLabel>(at.x, at.y, WidgetLayout::font(node["font"], fallback), WidgetLayout::alignment(node["alignment"], alignment),
+		WidgetLayout::color(node["color"], Colors::WHITE), text, maxWidth);
+}
+
+/// 功法的学派键：四系全有为 all，否则按火、水、土、风取第一个
+static std::string inkSpellSchool(const CSpell * spell)
+{
+	const bool fire = spell->hasSchool(SpellSchool::FIRE);
+	const bool water = spell->hasSchool(SpellSchool::WATER);
+	const bool earth = spell->hasSchool(SpellSchool::EARTH);
+	const bool air = spell->hasSchool(SpellSchool::AIR);
+	if((fire && water && earth && air) || !(fire || water || earth || air))
+		return "all";
+	return fire ? "fire" : water ? "water" : earth ? "earth" : "air";
+}
+
 CMageGuildScreen::CMageGuildScreen(CCastleInterface * owner, const ImagePath & imagename)
-	: CWindowObject(WidgetLayout::windowOptions(townLayout("mageGuild"), BORDERED), WidgetLayout::image(townLayout("mageGuild")["background"], imagename)), townId(owner->town->id)
+	: CWindowObject(inkGuildLayout().isStruct() ? PLAYER_COLORED : WidgetLayout::windowOptions(townLayout("mageGuild"), BORDERED),
+		inkGuildLayout().isStruct() ? ImagePath::fromJson(inkGuildLayout()["background"]) : WidgetLayout::image(townLayout("mageGuild")["background"], imagename)), townId(owner->town->id)
 {
 	OBJECT_CONSTRUCTION;
+
+	if(inkGuildLayout().isStruct())
+	{
+		ink = true;
+		buildInkFixed(owner);
+		updateSpells(townId);
+		return;
+	}
 
 	auto guildWindow = owner->town->getTown()->clientInfo.guildWindow;
 	assert(guildWindow.size() == 1 || guildWindow.size() == GAME->interface()->castleInt->town->getTown()->mageLevel);
@@ -3280,10 +3326,302 @@ CMageGuildScreen::CMageGuildScreen(CCastleInterface * owner, const ImagePath & i
 	updateSpells(townId);
 }
 
+CMageGuildScreen::~CMageGuildScreen()
+{
+	*inkAlive = false;
+}
+
+const CGHeroInstance * CMageGuildScreen::inkHero() const
+{
+	const CGTownInstance * town = GAME->interface()->cb->getTown(townId);
+	if(town->getVisitingHero())
+		return town->getVisitingHero();
+	return town->getGarrisonHero();
+}
+
+void CMageGuildScreen::buildInkFixed(CCastleInterface * owner)
+{
+	OBJECT_CONSTRUCTION;
+	const JsonNode & layout = inkGuildLayout();
+	const CGTownInstance * town = owner->town;
+
+	const JsonNode & backNode = layout["back"];
+	exit = std::make_shared<CButton>(WidgetLayout::point(backNode, Point(0, 0)), AnimationPath::fromJson(backNode["image"]), CButton::tooltip(LIBRARY->generaltexth->allTexts[593]),
+		[this](){ close(); }, EShortcut::GLOBAL_RETURN);
+	const JsonNode & leaveNode = layout["leave"];
+	auto leave = std::make_shared<CButton>(WidgetLayout::point(leaveNode, Point(0, 0)), AnimationPath::fromJson(leaveNode["image"]), CButton::tooltip(LIBRARY->generaltexth->allTexts[593]),
+		[this](){ close(); }, EShortcut::GLOBAL_CANCEL);
+	inkFixed.push_back(leave);
+
+	inkFixed.push_back(inkGuildLabel(layout["title"], inkGuildText("title"), ETextAlignment::TOPLEFT, FONT_BIG));
+	MetaString subtitle = MetaString::createFromRawString(inkGuildText("subtitle"));
+	subtitle.replaceRawString(WidgetLayout::chineseNumber(town->mageGuildLevel()));
+	inkFixed.push_back(inkGuildLabel(layout["subtitle"], subtitle.toString(&GAME->translator())));
+
+	// 楼阁图：已建的最高一层藏经阁的建筑画
+	const JsonNode & building = layout["building"];
+	std::shared_ptr<IImage> picture;
+	for(const auto & structure : town->getTown()->clientInfo.structures)
+	{
+		if(!structure->building || structure->defName.empty() || !town->hasBuilt(structure->building->bid))
+			continue;
+		if(structure->building->getBase() == BuildingID::MAGES_GUILD_1)
+			picture = ENGINE->renderHandler().loadImage(structure->defName, 0, 0, EImageBlitMode::COLORKEY);
+	}
+	if(picture)
+		inkFixed.push_back(std::make_shared<CInkFitImage>(picture, WidgetLayout::rect(building, Rect(0, 0, 160, 340)), false));
+	MetaString caption = MetaString::createFromRawString(inkGuildText("caption"));
+	caption.replaceRawString(GAME->translator().translate(town->getNameTextID()));
+	caption.replaceRawString(WidgetLayout::chineseNumber(town->mageGuildLevel()));
+	inkFixed.push_back(inkGuildLabel(building["caption"], caption.toString(&GAME->translator()), ETextAlignment::TOPCENTER, FONT_TINY));
+
+	const JsonNode & bar = layout["statusbar"];
+	statusbar = CGStatusBar::create(std::make_shared<CPicture>(background->getSurface(), WidgetLayout::rect(bar, Rect(0, 0, 400, 16)), bar["x"].Integer(), bar["y"].Integer()));
+	statusbar->setTextColor(WidgetLayout::color(bar["color"], Colors::WHITE));
+}
+
+void CMageGuildScreen::buildInk()
+{
+	OBJECT_CONSTRUCTION;
+	inkParts.clear();
+	const JsonNode & layout = inkGuildLayout();
+	const CGTownInstance * town = GAME->interface()->cb->getTown(townId);
+	const int levels = town->getTown()->mageLevel;
+	const int built = town->mageGuildLevel();
+
+	const JsonNode & rows = layout["rows"];
+	const JsonNode & card = layout["card"];
+	const int cardW = static_cast<int>(card["w"].Integer());
+	const int cardH = static_cast<int>(card["h"].Integer());
+	std::weak_ptr<bool> token = inkAlive;
+	for(int level = levels; level >= 1; --level)
+	{
+		const int rowY = static_cast<int>(rows["y"].Integer()) + (levels - level) * static_cast<int>(rows["step"].Integer());
+		const bool open = level <= built;
+		const JsonNode & label = rows["label"];
+		inkParts.push_back(std::make_shared<CLabel>(static_cast<int>(rows["labelX"].Integer()), rowY + static_cast<int>(rows["labelDY"].Integer()),
+			WidgetLayout::font(label["font"], FONT_MEDIUM), ETextAlignment::TOPLEFT, WidgetLayout::color(open ? label["color"] : label["dimColor"], Colors::WHITE),
+			WidgetLayout::chineseNumber(level) + inkGuildText("floor")));
+		inkParts.push_back(std::make_shared<CPicture>(ImagePath::fromJson(rows["line"]), Point(static_cast<int>(rows["lineX"].Integer()), rowY + static_cast<int>(rows["lineDY"].Integer()))));
+		if(!open)
+		{
+			// 未开的层：暗框 + 需营建哪一层
+			const JsonNode & lock = rows["lock"];
+			inkParts.push_back(std::make_shared<CPicture>(ImagePath::fromJson(lock["image"]), Point(static_cast<int>(lock["x"].Integer()), rowY + static_cast<int>(lock["dy"].Integer()))));
+			const BuildingID guild(BuildingID::MAGES_GUILD_1 + level - 1);
+			std::string need;
+			if(town->getTown()->buildings.count(guild))
+				need = town->getTown()->buildings.at(guild)->getNameTranslated();
+			MetaString line = MetaString::createFromRawString(inkGuildText("locked"));
+			line.replaceRawString(need);
+			inkParts.push_back(inkGuildLabel(lock["text"], line.toString(&GAME->translator()), ETextAlignment::CENTERLEFT, FONT_SMALL, Point(0, rowY)));
+			continue;
+		}
+
+		const size_t count = level - 1 < static_cast<int>(town->spells.size()) ? std::min<size_t>(town->spellsAtLevel(level, false), town->spells[level - 1].size()) : 0;
+		if(count == 0)
+		{
+			inkParts.push_back(inkGuildLabel(rows["lock"]["text"], inkGuildText("noSpells"), ETextAlignment::CENTERLEFT, FONT_SMALL, Point(0, rowY)));
+			continue;
+		}
+		const int cardX = static_cast<int>(rows["cardX"].Integer());
+		const int right = static_cast<int>(rows["right"].Integer());
+		const int step = count > 1 ? std::min<int>(static_cast<int>(rows["maxStep"].Integer()), (right - cardX - cardW) / static_cast<int>(count - 1)) : 0;
+		for(size_t j = 0; j < count; ++j)
+		{
+			const CSpell * spell = town->spells[level - 1][j].toSpell();
+			if(!spell)
+				continue;
+			const Point at(cardX + static_cast<int>(j) * step, rowY + static_cast<int>(rows["cardDY"].Integer()));
+			const std::string school = inkSpellSchool(spell);
+			inkParts.push_back(std::make_shared<CPicture>(ImagePath::fromJson(card["images"][school]), at));
+			if(spell == inkSelected)
+				if(auto selectedFrame = InkHud::Sprite::read(card["selected"]).create(at))
+					inkParts.push_back(selectedFrame);
+			inkParts.push_back(inkGuildLabel(card["name"], spell->getNameTranslated(), ETextAlignment::TOPLEFT, FONT_MEDIUM, at, cardW - static_cast<int>(card["name"]["x"].Integer()) - 4));
+			const JsonNode & seal = card["seal"];
+			const Point sealAt = at + WidgetLayout::point(seal, Point());
+			inkParts.push_back(std::make_shared<CPicture>(ImagePath::fromJson(seal["images"][school]), sealAt));
+			inkParts.push_back(std::make_shared<CLabel>(sealAt.x + static_cast<int>(seal["w"].Integer()) / 2, sealAt.y + static_cast<int>(seal["h"].Integer()) / 2,
+				WidgetLayout::font(seal["font"], FONT_SMALL), ETextAlignment::CENTER, WidgetLayout::color(seal["color"], Colors::WHITE), inkGuildText("seal." + school)));
+			MetaString cost = MetaString::createFromRawString(inkGuildText("cost"));
+			cost.replaceNumber(spell->getCost(0));
+			inkParts.push_back(inkGuildLabel(card["cost"], cost.toString(&GAME->translator()), ETextAlignment::CENTERLEFT, FONT_SMALL, at));
+			// 点卡选中看右栏；右键看功法说明
+			inkParts.push_back(std::make_shared<CInkHotspot>(Rect(at, Point(cardW, cardH)), [this, token, spell]()
+			{
+				auto live = token.lock();
+				if(!live || !*live || inkSelected == spell)
+					return;
+				inkSelected = spell;
+				buildInk();
+				buildInkDetail();
+				redraw();
+			}, [spell]()
+			{
+				CRClickPopup::createAndPush(spell->getDescriptionTranslated(0), std::make_shared<CComponent>(ComponentType::SPELL, spell->id));
+			}, spell->getNameTranslated()));
+		}
+	}
+}
+
+void CMageGuildScreen::buildInkDetail()
+{
+	OBJECT_CONSTRUCTION;
+	inkDetail.clear();
+	inkBook.reset();
+	const JsonNode & detail = inkGuildLayout()["detail"];
+	const CGTownInstance * town = GAME->interface()->cb->getTown(townId);
+	const CGHeroInstance * hero = inkHero();
+	if(!inkSelected)
+	{
+		inkDetail.push_back(inkGuildLabel(detail["empty"], inkGuildText("empty")));
+		return;
+	}
+	const CSpell * spell = inkSelected;
+	const std::string school = inkSpellSchool(spell);
+
+	// 名、标签（学派、层、伤害 / 增益 / 减益）
+	const JsonNode & nameNode = detail["name"];
+	const Point nameAt = WidgetLayout::point(nameNode, Point());
+	inkDetail.push_back(std::make_shared<CLabel>(nameAt.x, nameAt.y, WidgetLayout::font(nameNode["font"], FONT_BIG), ETextAlignment::TOPLEFT,
+		WidgetLayout::color(detail["nameColors"][school], Colors::WHITE), spell->getNameTranslated()));
+	{
+		const JsonNode & tags = detail["tags"];
+		std::vector<std::pair<std::string, std::string>> items = {{school, inkGuildText("school." + school)},
+			{"plain", WidgetLayout::chineseNumber(spell->getLevel()) + inkGuildText("floor")}};
+		if(spell->isDamage())
+			items.emplace_back("red", inkGuildText("kind.damage"));
+		else if(spell->isPositive())
+			items.emplace_back("plain", inkGuildText("kind.positive"));
+		else if(spell->isNegative())
+			items.emplace_back("red", inkGuildText("kind.negative"));
+		const int w = static_cast<int>(tags["w"].Integer());
+		const int h = static_cast<int>(tags["h"].Integer());
+		int x = static_cast<int>(tags["x"].Integer());
+		const int y = static_cast<int>(tags["y"].Integer());
+		for(const auto & [style, label] : items)
+		{
+			inkDetail.push_back(std::make_shared<CPicture>(ImagePath::fromJson(tags["images"][style]), Point(x, y)));
+			inkDetail.push_back(std::make_shared<CLabel>(x + w / 2, y + h / 2, WidgetLayout::font(tags["font"], FONT_TINY), ETextAlignment::CENTER,
+				WidgetLayout::color(tags["colors"][style], Colors::WHITE), label));
+			x += w + static_cast<int>(tags["gap"].Integer());
+		}
+	}
+
+	// 说明：按来访修士的造诣（无修士按无造诣）
+	const int mastery = hero ? hero->getSpellSchoolLevel(spell) : -1;
+	const JsonNode & description = detail["description"];
+	inkDetail.push_back(std::make_shared<CTextBox>(spell->getDescriptionTranslated(std::max(0, mastery)), WidgetLayout::rect(description, Rect(0, 0, 230, 40)), -1,
+		WidgetLayout::font(description["font"], FONT_SMALL), ETextAlignment::TOPLEFT, WidgetLayout::color(description["color"], Colors::WHITE)));
+
+	// 四档造诣：档名、该档说明（截成一行）、耗灵；来访修士所在一档高亮
+	MetaString masteryTitle = MetaString::createFromRawString(inkGuildText("masteryTitle"));
+	masteryTitle.replaceRawString(inkGuildText("school." + school));
+	inkDetail.push_back(inkGuildLabel(detail["masteryTitle"], masteryTitle.toString(&GAME->translator()), ETextAlignment::TOPLEFT, FONT_TINY));
+	const JsonNode & rows = detail["mastery"];
+	for(int level = 0; level < 4; ++level)
+	{
+		const Point at = WidgetLayout::point(rows, Point()) + Point(0, level * static_cast<int>(rows["step"].Integer()));
+		const bool current = level == mastery;
+		if(current)
+			if(auto highlight = InkHud::Sprite::read(rows["highlight"]).create(at))
+				inkDetail.push_back(highlight);
+		const JsonNode & label = rows["label"];
+		inkDetail.push_back(std::make_shared<CLabel>(at.x + static_cast<int>(label["x"].Integer()), at.y + static_cast<int>(label["y"].Integer()), WidgetLayout::font(label["font"], FONT_MEDIUM),
+			ETextAlignment::CENTERLEFT, WidgetLayout::color(current ? label["currentColor"] : label["color"], Colors::WHITE), inkGuildText("mastery." + std::to_string(level))));
+		const JsonNode & line = rows["text"];
+		inkDetail.push_back(std::make_shared<CLabel>(at.x + static_cast<int>(line["x"].Integer()), at.y + static_cast<int>(line["y"].Integer()), WidgetLayout::font(line["font"], FONT_TINY),
+			ETextAlignment::CENTERLEFT, WidgetLayout::color(current ? line["currentColor"] : line["color"], Colors::WHITE), spell->getDescriptionTranslated(level), static_cast<int>(line["w"].Integer())));
+		const JsonNode & cost = rows["cost"];
+		inkDetail.push_back(std::make_shared<CLabel>(at.x + static_cast<int>(cost["x"].Integer()), at.y + static_cast<int>(cost["y"].Integer()), WidgetLayout::font(cost["font"], FONT_SMALL),
+			ETextAlignment::CENTERRIGHT, WidgetLayout::color(cost["color"], Colors::WHITE), std::to_string(spell->getCost(level))));
+	}
+	if(auto rule = InkHud::Sprite::read(detail["rule"]).create())
+		inkDetail.push_back(rule);
+
+	// 来访修士：头像、名、是否已参悟、本系造诣与本阁已悟几门、参悟不了的原因
+	inkDetail.push_back(inkGuildLabel(detail["heroTitle"], inkGuildText("heroTitle"), ETextAlignment::TOPLEFT, FONT_TINY));
+	const JsonNode & heroNode = detail["hero"];
+	if(!hero)
+	{
+		inkDetail.push_back(inkGuildLabel(heroNode["none"], inkGuildText("noHero"), ETextAlignment::TOPLEFT, FONT_SMALL));
+	}
+	else
+	{
+		const JsonNode & portrait = heroNode["portrait"];
+		auto face = ENGINE->renderHandler().loadImage(AnimationPath::builtin("portraitsLarge"), hero->getIconIndex(), 0, EImageBlitMode::COLORKEY);
+		inkDetail.push_back(std::make_shared<CCoverImage>(face, WidgetLayout::rect(portrait, Rect(0, 0, 39, 39))));
+		if(auto frame = InkHud::Sprite::read(heroNode["frame"]).create())
+			inkDetail.push_back(frame);
+		const std::string heroName = GAME->translator().translate(hero->getNameTextID());
+		const JsonNode & heroLabel = heroNode["name"];
+		inkDetail.push_back(inkGuildLabel(heroLabel, heroName));
+		const bool known = hero->spellbookContainsSpell(spell->id);
+		const JsonNode & status = heroNode["status"];
+		const int statusX = static_cast<int>(ENGINE->renderHandler().loadFont(WidgetLayout::font(heroLabel["font"], FONT_SMALL))->getStringWidth(heroName)) + 8;
+		inkDetail.push_back(std::make_shared<CLabel>(static_cast<int>(heroLabel["x"].Integer()) + statusX, static_cast<int>(heroLabel["y"].Integer()) + static_cast<int>(status["dy"].Integer()),
+			WidgetLayout::font(status["font"], FONT_TINY), ETextAlignment::TOPLEFT, WidgetLayout::color(known ? status["knownColor"] : status["unknownColor"], Colors::WHITE),
+			inkGuildText(known ? "known" : "unknown")));
+		int total = 0;
+		int learned = 0;
+		for(int level = 0; level < town->mageGuildLevel() && level < static_cast<int>(town->spells.size()); ++level)
+			for(size_t j = 0; j < std::min<size_t>(town->spellsAtLevel(level + 1, false), town->spells[level].size()); ++j)
+			{
+				++total;
+				if(hero->spellbookContainsSpell(town->spells[level][j]))
+					++learned;
+			}
+		MetaString line = MetaString::createFromRawString(inkGuildText("heroLine"));
+		line.replaceRawString(inkGuildText("school." + school));
+		line.replaceRawString(inkGuildText("masteryName." + std::to_string(std::max(0, mastery))));
+		line.replaceNumber(total);
+		line.replaceNumber(learned);
+		inkDetail.push_back(inkGuildLabel(heroNode["line"], line.toString(&GAME->translator()), ETextAlignment::TOPLEFT, FONT_TINY));
+		std::string note;
+		if(!hero->hasSpellbook())
+			note = inkGuildText("noBook");
+		else if(!known && !hero->canLearnSpell(spell))
+			note = inkGuildText("cannotLearn");
+		if(!note.empty())
+		{
+			MetaString noteLine = MetaString::createFromRawString(note);
+			noteLine.replaceRawString(heroName);
+			noteLine.replaceRawString(spell->getNameTranslated());
+			const JsonNode & noteNode = heroNode["note"];
+			inkDetail.push_back(std::make_shared<CMultiLineLabel>(WidgetLayout::rect(noteNode, Rect(0, 0, 230, 40)), WidgetLayout::font(noteNode["font"], FONT_TINY),
+				ETextAlignment::TOPLEFT, WidgetLayout::color(noteNode["color"], Colors::WHITE), noteLine.toString(&GAME->translator())));
+		}
+	}
+
+	// 功法玉册键：看来访修士的法术书
+	const JsonNode & bookNode = inkGuildLayout()["book"];
+	inkBook = std::make_shared<CButton>(WidgetLayout::point(bookNode, Point(0, 0)), AnimationPath::fromJson(bookNode["image"]), CButton::tooltip(inkGuildText("book")), [hero]()
+	{
+		if(hero && hero->hasSpellbook())
+			ENGINE->windows().createAndPushWindow<CSpellWindow>(hero, GAME->interface(), false);
+	});
+	inkBook->block(!hero || !hero->hasSpellbook());
+}
+
 void CMageGuildScreen::updateSpells(ObjectInstanceID tID)
 {
 	if(tID != townId)
 		return;
+
+	if(ink)
+	{
+		// 默认选中已开最高一层的第一门
+		const CGTownInstance * town = GAME->interface()->cb->getTown(townId);
+		if(!inkSelected)
+			for(int level = town->mageGuildLevel(); level >= 1 && !inkSelected; --level)
+				if(level - 1 < static_cast<int>(town->spells.size()) && !town->spells[level - 1].empty() && town->spellsAtLevel(level, false) > 0)
+					inkSelected = town->spells[level - 1][0].toSpell();
+		buildInk();
+		buildInkDetail();
+		redraw();
+		return;
+	}
 
 	OBJECT_CONSTRUCTION;
 

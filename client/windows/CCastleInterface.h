@@ -589,8 +589,22 @@ class CMageGuildScreen : public CStatusbarWindow
 
 	ObjectInstanceID townId;
 
+	/// 水墨武侠版（概念图 35）：布局 townWindows.json "mageGuild"."ink" 为节点时启用，各键见 CCastleInterface.cpp 的 inkGuildLayout
+	bool ink = false;
+	const CSpell * inkSelected = nullptr;
+	std::vector<std::shared_ptr<CIntObject>> inkFixed;   ///< 标题、楼阁图等不变的部分
+	std::vector<std::shared_ptr<CIntObject>> inkParts;   ///< 各层功法卡
+	std::vector<std::shared_ptr<CIntObject>> inkDetail;  ///< 右栏
+	std::shared_ptr<CButton> inkBook;
+	std::shared_ptr<bool> inkAlive = std::make_shared<bool>(true);
+	void buildInkFixed(CCastleInterface * owner);
+	void buildInk();
+	void buildInkDetail();
+	const CGHeroInstance * inkHero() const;
+
 public:
 	CMageGuildScreen(CCastleInterface * owner, const ImagePath & image);
+	~CMageGuildScreen();
 	void updateSpells(ObjectInstanceID tID);
 };
 
