@@ -56,6 +56,10 @@ private:
 	std::shared_ptr<CTextBox> description;
 	std::shared_ptr<VideoWidget> videoPlayer;
 	std::shared_ptr<CPicture> resultArtwork;
+	/// 2026-12-14 水墨结算（概念图 07）的部件：立绘、竖排名、印、晋升、法宝格、大头像折损格、回看战报键……
+	/// 都按建的先后叠画，这里只负责留住
+	std::vector<std::shared_ptr<CIntObject>> inkParts;
+	std::shared_ptr<CButton> logButton;
 	CPlayerInterface & owner;
 
 	BattleResultResources getResources(const BattleResult & br);
@@ -63,6 +67,12 @@ private:
 	std::string sideSubtitle(const BattleResult & br, BattleSide side) const;
 	/// 本方修士得了修为时建“修为 +N”、进度条和“现有 / 下一级”（模组布局 "experience"）
 	void addExperience(const BattleResult & br, const JsonNode & node);
+	/// 水墨结算：右边本方修士立绘、竖排名字、等级 / 败遁和印、底下一句提示（布局 "figure" 等）
+	void addFigure(const BattleResult & br, const std::string & resultKey);
+	/// 水墨结算：晋升印和“七级 → 八级”（布局 "levelUp"）
+	void addLevelUp(const BattleResult & br);
+	/// 水墨结算：缴获 / 失去 / 保住的法宝一排（布局 "loot"）
+	void addLoot(const BattleResult & br, const std::string & resultKey);
 
 	void buttonPressed(int button); //internal function for button callbacks
 public:

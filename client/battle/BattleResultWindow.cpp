@@ -25,6 +25,10 @@
 #include "../widgets/Images.h"
 #include "../widgets/TextControls.h"
 #include "../widgets/VideoWidget.h"
+#include "../adventureMap/InkHud.h"
+#include "BattleInterface.h"
+#include "render/IImage.h"
+#include "../render/IRenderHandler.h"
 
 #include "../../lib/CStack.h"
 #include "../../lib/CPlayerState.h"
@@ -37,6 +41,10 @@
 #include "../../lib/cultivation/CultivationRules.h"
 #include "../../lib/entities/hero/CHeroClass.h"
 #include "../../lib/entities/hero/CHeroHandler.h"
+#include "../../lib/entities/artifact/CArtifact.h"
+#include "../../lib/entities/artifact/CArtifactInstance.h"
+#include "../../lib/entities/artifact/EArtifactClass.h"
+#include "../../lib/texts/TextOperations.h"
 #include "../../lib/gameState/InfoAboutArmy.h"
 #include "../../lib/mapObjects/CGHeroInstance.h"
 #include "../../lib/networkPacks/PacksForClientBattle.h"
@@ -75,6 +83,30 @@ static std::shared_ptr<CLabel> resultLabel(const JsonNode & node, const Point & 
 	return WidgetLayout::label(node, position, font, alignment, WidgetLayout::remapColor(resultLayout()["colors"], color), text);
 }
 
+/// 本方结局：赢了 "victory"，输了按结局 "defeat" / "escape" / "surrender"
+static std::string resultKeyOf(const BattleResult & br, BattleSide mySide)
+{
+	if(br.winner == mySide)
+		return "victory";
+	if(br.result == EBattleResult::ESCAPE)
+		return "escape";
+	if(br.result == EBattleResult::SURRENDER)
+		return "surrender";
+	return "defeat";
+}
+
+/// 按布局建标签，节点里的 x / y 是相对 base 的偏移（格子里的字用）；节点为空或 "hidden" 时不建
+static std::shared_ptr<CLabel> offsetLabel(const JsonNode & node, const Point & base, EFonts font, ETextAlignment alignment, const ColorRGBA & color, const std::string & text)
+{
+	if(!node.isStruct())
+		return nullptr;
+	JsonNode placed = node;
+	const Point at = base + WidgetLayout::point(node, Point());
+	placed["x"].Integer() = at.x;
+	placed["y"].Integer() = at.y;
+	return resultLabel(placed, at, font, alignment, color, text);
+}
+
 static const JsonNode & resultSide(const JsonNode & node, int side)
 {
 	static const JsonNode empty;
@@ -89,6 +121,23 @@ BattleResultWindow::BattleResultWindow(const BattleResult & br, CPlayerInterface
 	OBJECT_CONSTRUCTION;
 	const bool jadeTheme = JsonNode(JsonPath::builtin("config/widgets/BattleWindow2.json"))["jadeTheme"].Bool();
 	const JsonNode & layout = resultLayout();
+	auto battleInfo = owner.cb->getBattle(br.battleID);
+	BattleSide mySide = battleInfo->battleGetMySide();
+	if(mySide != BattleSide::ATTACKER && mySide != BattleSide::DEFENDER)
+		mySide = BattleSide::ATTACKER;
+	const BattleSide enemySide = mySide == BattleSide::ATTACKER ? BattleSide::DEFENDER : BattleSide::ATTACKER;
+	const std::string resultKey = resultKeyOf(br, mySide);
+	// "perspective": 两方的数组按 [本方, 敌方] 排（原版按 [进攻方, 防守方]）
+	const bool perspective = layout["perspective"].Bool();
+	const auto slotOf = [perspective, mySide](BattleSide side)
+	{
+		return perspective ? (side == mySide ? 0 : 1) : static_cast<int>(side);
+	};
+	// 主将头像节点 "heroOnly"：这一方没有修士（野怪、无人驻守）时头像、名字、名下一行、印都不建
+	const auto skipSide = [&](BattleSide side)
+	{
+		return resultSide(layout["portraits"], slotOf(side))["heroOnly"].Bool() && !battleInfo->getBattle()->getSideHero(side);
+	};
 	auto addLabel = [this](const std::shared_ptr<CLabel> & label)
 	{
 		if(label)
@@ -99,6 +148,7 @@ BattleResultWindow::BattleResultWindow(const BattleResult & br, CPlayerInterface
 	if(layout["background"].isNull())
 		background->setPlayerColor(owner.playerID);
 	pos = center(background->pos);
+	addFigure(br, resultKey);
 
 	const bool buttonBorder = layout["buttonBorder"].isNull() || layout["buttonBorder"].Bool();
 	const std::optional<ColorRGBA> borderColor = buttonBorder ? std::optional<ColorRGBA>(jadeTheme ? ColorRGBA(154, 176, 161) : Colors::METALLIC_GOLD) : std::nullopt;
@@ -106,6 +156,27 @@ BattleResultWindow::BattleResultWindow(const BattleResult & br, CPlayerInterface
 	exit = std::make_shared<CButton>(Point(384, 505), AnimationPath::builtin("iok6432.def"), std::make_pair("", ""), [this](){ bExitf();}, EShortcut::GLOBAL_ACCEPT);
 	exit->setBorderColor(borderColor);
 	WidgetLayout::applyButton(exit, layout["exit"]);
+	// "exitText": 键上写字，赢了 "victory"、其余 "other"（翻译键）
+	const JsonNode & exitText = layout["exitText"];
+	if(exitText.isStruct())
+	{
+		const JsonNode & id = exitText[resultKey == "victory" ? "victory" : "other"];
+		exit->setTextOverlay(LIBRARY->generaltexth->translate(id.String()), WidgetLayout::font(exitText["font"], FONT_MEDIUM), WidgetLayout::color(exitText["color"], Colors::WHITE));
+	}
+	// "log": 回看整份战报（斗法窗口还在底下，开它的战报大窗口）
+	const JsonNode & logNode = layout["log"];
+	if(logNode.isStruct())
+	{
+		logButton = std::make_shared<CButton>(Point(), AnimationPath::builtin("iok6432.def"), std::make_pair("", ""), []()
+		{
+			if(GAME->interface()->battleInt && GAME->interface()->battleInt->windowObject)
+				GAME->interface()->battleInt->windowObject->showBattleLogWindow();
+		});
+		logButton->setBorderColor(std::nullopt);
+		WidgetLayout::applyButton(logButton, logNode);
+		if(logNode["text"].isString())
+			logButton->setTextOverlay(LIBRARY->generaltexth->translate(logNode["text"].String()), WidgetLayout::font(logNode["font"], FONT_SMALL), WidgetLayout::color(logNode["color"], Colors::WHITE));
+	}
 
 	auto battle = owner.cb->getBattle(br.battleID);
 	const auto * attackerPlayer = GAME->server().client->gameInfo().getPlayerState(battle->sideToPlayer(BattleSide::ATTACKER));
@@ -119,6 +190,8 @@ BattleResultWindow::BattleResultWindow(const BattleResult & br, CPlayerInterface
 		repeat = std::make_shared<CButton>(Point(24, 505), AnimationPath::builtin("icn6432.def"), std::make_pair("", ""), [this](){ bRepeatf();}, EShortcut::GLOBAL_CANCEL);
 		repeat->setBorderColor(borderColor);
 		WidgetLayout::applyButton(repeat, layout["repeat"]);
+		if(layout["repeat"]["text"].isString())
+			repeat->setTextOverlay(LIBRARY->generaltexth->translate(layout["repeat"]["text"].String()), WidgetLayout::font(layout["repeat"]["font"], FONT_SMALL), WidgetLayout::color(layout["repeat"]["color"], Colors::WHITE));
 		addLabel(resultLabel(layout["applyLabel"], Point(232, 520), FONT_MEDIUM, ETextAlignment::CENTER, Colors::WHITE, LIBRARY->generaltexth->translate("vcmi.battleResultsWindow.applyResultsLabel")));
 	}
 	else if(layout["exitSolo"].isStruct())
@@ -128,7 +201,7 @@ BattleResultWindow::BattleResultWindow(const BattleResult & br, CPlayerInterface
 	for(auto side : {BattleSide::ATTACKER, BattleSide::DEFENDER})
 	{
 		const bool sideWon = br.winner == side;
-		const int s = static_cast<int>(side);
+		const int s = slotOf(side);
 		const Point fallback = side == BattleSide::ATTACKER ? Point(59, 124) : Point(sideWon ? 412 : 408, 124);
 		const ColorRGBA color = WidgetLayout::color(layout[sideWon ? "winColor" : "loseColor"], Colors::WHITE);
 		addLabel(resultLabel(resultSide(layout["sideResult"], s), fallback, FONT_SMALL, ETextAlignment::CENTER, color, LIBRARY->generaltexth->allTexts[sideWon ? 410 : 411]));
@@ -153,8 +226,30 @@ BattleResultWindow::BattleResultWindow(const BattleResult & br, CPlayerInterface
 	{
 		auto heroInfo = owner.cb->getBattle(br.battleID)->battleGetHeroInfo(i);
 		const std::array xs = {21, 392};
-		const JsonNode & portraitNode = resultSide(layout["portraits"], static_cast<int>(i));
+		const JsonNode & portraitNode = resultSide(layout["portraits"], slotOf(i));
 		const Point portrait = WidgetLayout::point(portraitNode, Point(xs[static_cast<int>(i)], 38));
+		if(portraitNode["hidden"].Bool() || skipSide(i))
+		{
+			if(heroInfo.portraitSource.isValid())
+				sideNames[static_cast<int>(i)] = heroInfo.name.toString(&GAME->translator());
+			continue;
+		}
+		// "round": 圆头像（目录 faceDir 下的圆图，没有就把大头像裁圆），w × h 框，"under" / "ring" 垫底、套环
+		if(portraitNode["round"].Bool() && heroInfo.portraitSource.isValid())
+		{
+			const auto * hero = battleInfo->getBattle()->getSideHero(i);
+			if(auto under = InkHud::Sprite::read(portraitNode["under"]).create())
+				inkParts.push_back(under);
+			auto face = hero ? InkHud::loadRoundFace(portraitNode["faceDir"].String(), hero) : nullptr;
+			const bool roundImage = face != nullptr;
+			if(!face)
+				face = ENGINE->renderHandler().loadImage(AnimationPath::builtin("PortraitsLarge"), heroInfo.getIconIndex(), 0, EImageBlitMode::COLORKEY);
+			inkParts.push_back(std::make_shared<CCoverImage>(face, Rect(portrait, Point(portraitNode["w"].Integer(), portraitNode["h"].Integer())), !roundImage));
+			if(auto ring = InkHud::Sprite::read(portraitNode["ring"]).create())
+				inkParts.push_back(ring);
+			sideNames[static_cast<int>(i)] = heroInfo.name.toString(&GAME->translator());
+			continue;
+		}
 		// 布局给了 "w" 时头像（修士和兵种大头像都是 58×64）按这个宽等比放大
 		const int portraitWidth = static_cast<int>(portraitNode["w"].Integer());
 		auto makePortrait = [&portrait, portraitWidth](const AnimationPath & path, size_t index)
@@ -191,15 +286,33 @@ BattleResultWindow::BattleResultWindow(const BattleResult & br, CPlayerInterface
 	}
 
 	//printing attacker and defender's names
-	addLabel(resultLabel(resultSide(layout["names"], 0), Point(89, 37), FONT_SMALL, ETextAlignment::TOPLEFT, Colors::WHITE, sideNames[0]));
-	addLabel(resultLabel(resultSide(layout["names"], 1), Point(381, 53), FONT_SMALL, ETextAlignment::BOTTOMRIGHT, Colors::WHITE, sideNames[1]));
+	for(auto side : {BattleSide::ATTACKER, BattleSide::DEFENDER})
+	{
+		if(skipSide(side))
+			continue;
+		const bool attacker = side == BattleSide::ATTACKER;
+		addLabel(resultLabel(resultSide(layout["names"], slotOf(side)), attacker ? Point(89, 37) : Point(381, 53), FONT_SMALL,
+			attacker ? ETextAlignment::TOPLEFT : ETextAlignment::BOTTOMRIGHT, Colors::WHITE, sideNames[static_cast<int>(side)]));
+	}
+
+	// "summary": 题字旁一行“对手 某某（流派 · 几级）　历时 N 轮”（翻译 cultivation.battleResult.summary，可带 {#色|字}）
+	if(layout["summary"].isStruct())
+	{
+		MetaString summary = MetaString::createFromTextID("cultivation.battleResult.summary");
+		summary.replaceRawString(sideNames[static_cast<int>(enemySide)]);
+		summary.replaceRawString(sideSubtitle(br, enemySide));
+		summary.replaceRawString(std::to_string(battleInfo->battleGetRound()));
+		addLabel(resultLabel(layout["summary"], Point(), FONT_SMALL, ETextAlignment::CENTERLEFT, Colors::WHITE, summary.toString(&GAME->translator())));
+	}
 
 	// 主将名下一行、头像角上的印（建在头像之后，压在头像上）
 	const JsonNode & subtitles = layout["subtitles"];
 	const JsonNode & sealLayout = layout["seals"];
 	for(auto side : {BattleSide::ATTACKER, BattleSide::DEFENDER})
 	{
-		const int s = static_cast<int>(side);
+		const int s = slotOf(side);
+		if(skipSide(side))
+			continue;
 		if(subtitles.isVector())
 			addLabel(resultLabel(resultSide(subtitles, s), Point(), FONT_SMALL, ETextAlignment::CENTER, Colors::WHITE, sideSubtitle(br, side)));
 		if(!sealLayout.isStruct())
@@ -212,11 +325,15 @@ BattleResultWindow::BattleResultWindow(const BattleResult & br, CPlayerInterface
 			key = "escaped";
 		else if(br.result == EBattleResult::SURRENDER && sealLayout["surrendered"].isString())
 			key = "surrendered";
+		if(resultSide(sealLayout["positions"], s)["hidden"].Bool())
+			continue;
 		const Point at = WidgetLayout::point(resultSide(sealLayout["positions"], s), Point());
 		seals.push_back(std::make_shared<CPicture>(WidgetLayout::image(sealLayout[key], ImagePath()), at));
 	}
 
 	addExperience(br, layout["experience"]);
+	addLevelUp(br);
+	addLoot(br, resultKey);
 
 	// 斗法回合数（第一回合开始时记 1，打完时就是打了几回合）
 	if(layout["rounds"].isStruct())
@@ -247,11 +364,60 @@ BattleResultWindow::BattleResultWindow(const BattleResult & br, CPlayerInterface
 		}
 
 		// 布局 "casualties": [{x: 中心, y: 头像顶, w: 最宽, gap: 最大间距}, …]
-		const JsonNode & row = resultSide(layout["casualties"], static_cast<int>(step));
+		const JsonNode & row = resultSide(layout["casualties"], slotOf(step));
 		const int centerX = row["x"].isNull() ? 235 : row["x"].Integer();
 		const int rowY = row["y"].isNull() ? 344 + static_cast<int>(step) * 97 : row["y"].Integer();
 		const int rowWidth = row["w"].isNull() ? maxCasualtiesWidth : row["w"].Integer();
 		const int rowGap = row["gap"].isNull() ? maxIconGap : row["gap"].Integer();
+
+		// "cell": 水墨大头像格，从 x 起左对齐、间距 pitch（放不下时收窄）；格里画框、兵种大头像、罩，
+		// 右下角写折损数（count.prefix 如“−”），格下写兵名、“余 N” / “全灭”（本方遁走时“余 N 散去”）
+		const JsonNode & cell = row["cell"];
+		if(cell.isStruct())
+		{
+			if(shownCasualties.empty())
+			{
+				addLabel(resultLabel(row["empty"], Point(centerX, rowY), FONT_SMALL, ETextAlignment::TOPLEFT, emptyColor, LIBRARY->generaltexth->translate("cultivation.battleResult.noLoss")));
+				continue;
+			}
+			const int n = static_cast<int>(shownCasualties.size());
+			const int cellW = cell["w"].Integer();
+			int pitch = row["pitch"].Integer();
+			if(n > 1 && (n - 1) * pitch + cellW > rowWidth)
+				pitch = (rowWidth - cellW) / (n - 1);
+			const Rect iconRect = WidgetLayout::rect(cell["icon"], Rect(0, 0, cellW, cell["h"].Integer()));
+			const JsonNode & countNode = cell["count"];
+			for(int k = 0; k < n; ++k)
+			{
+				const Point at(centerX + k * pitch, rowY);
+				const auto * creature = shownCasualties[k].first.toEntity(LIBRARY);
+				if(cell["frame"].isString())
+					inkParts.push_back(std::make_shared<CPicture>(WidgetLayout::image(cell["frame"], ImagePath()), at));
+				icons.push_back(std::make_shared<CAnimImage>(AnimationPath::builtin("TWCRPORT"), creature->getIconIndex(), Rect(at + iconRect.topLeft(), iconRect.dimensions())));
+				if(cell["overlay"].isString())
+					inkParts.push_back(std::make_shared<CPicture>(WidgetLayout::image(cell["overlay"], ImagePath()), at));
+				addLabel(offsetLabel(countNode, at, FONT_MEDIUM, ETextAlignment::BOTTOMRIGHT, countColor, countNode["prefix"].String() + std::to_string(shownCasualties[k].second)));
+
+				int alive = 0;
+				for(const auto * stack : battleInfo->battleGetAllStacks(true))
+					if(stack->unitSide() == step && stack->creatureId() == shownCasualties[k].first && stack->alive())
+						alive += stack->getCount();
+				std::string remain;
+				if(alive == 0)
+					remain = LIBRARY->generaltexth->translate("cultivation.battleResult.wiped");
+				else
+				{
+					const bool dispersed = step == mySide && resultKey == "escape";
+					MetaString text = MetaString::createFromTextID(dispersed ? "cultivation.battleResult.dispersed" : "cultivation.battleResult.remain");
+					text.replaceNumber(alive);
+					remain = text.toString(&GAME->translator());
+				}
+				const int middle = at.x + cellW / 2;
+				addLabel(offsetLabel(cell["name"], Point(middle, rowY), FONT_SMALL, ETextAlignment::CENTER, Colors::WHITE, creature->getNamePluralTranslated()));
+				addLabel(offsetLabel(cell["remain"], Point(middle, rowY), FONT_TINY, ETextAlignment::CENTER, Colors::WHITE, remain));
+			}
+			continue;
+		}
 
 		if(shownCasualties.empty())
 		{
@@ -311,7 +477,8 @@ BattleResultWindow::BattleResultWindow(const BattleResult & br, CPlayerInterface
 			boost::algorithm::replace_all(resultText, "\n\n", "\n");
 		boost::algorithm::trim_if(resultText, boost::algorithm::is_any_of("\n"));
 	}
-	description = std::make_shared<CTextBox>(resultText, WidgetLayout::rect(descLayout, Rect(69, 203, 330, 68)), 0, FONT_SMALL, ETextAlignment::CENTER, WidgetLayout::color(descLayout["color"], Colors::WHITE));
+	description = std::make_shared<CTextBox>(resultText, WidgetLayout::rect(descLayout, Rect(69, 203, 330, 68)), 0, WidgetLayout::font(descLayout["font"], FONT_SMALL),
+		WidgetLayout::alignment(descLayout["alignment"], ETextAlignment::CENTER), WidgetLayout::color(descLayout["color"], Colors::WHITE));
 	// 字太多放不下时出的滑条换皮（没有滑条时不起作用）
 	WidgetLayout::applySliderSkin(description->slider, descLayout["slider"]);
 
@@ -470,6 +637,178 @@ void BattleResultWindow::addExperience(const BattleResult & br, const JsonNode &
 		experienceFill = std::make_shared<CPicture>(WidgetLayout::image(bar["fill"], ImagePath()), at + WidgetLayout::point(bar["fillOffset"], Point()));
 		// 填充图按本级进度裁宽（引擎按逻辑像素裁）
 		experienceFill->srcRect = Rect(0, 0, static_cast<int>(experienceFill->pos.w * progress), experienceFill->pos.h);
+	}
+}
+
+void BattleResultWindow::addFigure(const BattleResult & br, const std::string & resultKey)
+{
+	const JsonNode & layout = resultLayout();
+	const JsonNode & figLayout = resultKey == "victory" || layout["figureLost"].isNull() ? layout["figure"] : layout["figureLost"];
+	const CGHeroInstance * hero = owner.cb->getBattle(br.battleID)->battleGetMyHero();
+	if(!figLayout.isStruct() || !hero)
+		return;
+
+	// 立绘按职业挑（同修士窗口：职业键可带或不带模组前缀，没有对应的用 "default"）；输了可另给一套灰暗的 "figureLost"
+	const std::string classKey = hero->getHeroClass()->getJsonKey();
+	const std::string shortKey = classKey.substr(classKey.find(':') + 1);
+	const JsonNode & classes = figLayout["classes"];
+	const JsonNode & chosen = !classes[classKey].isNull() ? classes[classKey] : (!classes[shortKey].isNull() ? classes[shortKey] : figLayout["default"]);
+	if(!chosen.isNull())
+		inkParts.push_back(std::make_shared<CPicture>(WidgetLayout::image(chosen, ImagePath()), WidgetLayout::point(figLayout, Point())));
+
+	// 竖排名字：一字一行，行距 step
+	const JsonNode & nameNode = layout["figureName"];
+	int nameEnd = 0;
+	if(nameNode.isStruct())
+	{
+		// "under": 名字底下的淡光（深色字压在立绘上也看得清）
+		if(auto under = InkHud::Sprite::read(nameNode["under"]).create())
+			inkParts.push_back(under);
+		const std::string name = LIBRARY->generaltexth->translate(hero->getNameTextID());
+		Point at = WidgetLayout::point(nameNode, Point());
+		const int step = nameNode["step"].Integer();
+		for(size_t i = 0; i < name.size();)
+		{
+			const size_t length = std::max<size_t>(1, TextOperations::getUnicodeCharacterSize(name[i]));
+			labels.push_back(std::make_shared<CLabel>(at.x, at.y, WidgetLayout::font(nameNode["font"], FONT_BIG), ETextAlignment::CENTER,
+				WidgetLayout::color(nameNode["color"], Colors::WHITE), name.substr(i, length)));
+			at.y += step;
+			i += length;
+		}
+		nameEnd = at.y - step / 2;
+	}
+
+	// 名下的印：赢了写加完修为后的等级（“八级”），输了按结局用印图（败 / 遁 / 和 写在图里）
+	const auto battle = owner.cb->getBattle(br.battleID);
+	const TExpType total = hero->exp + (resultKey == "victory" ? br.exp[battle->battleGetMySide()] : 0);
+	const ui32 levelAfter = std::max<ui32>(hero->level, LIBRARY->heroh->level(total));
+	const JsonNode & seal = layout["figureSeal"];
+	if(seal.isStruct() && seal["images"][resultKey].isString())
+	{
+		// "followName": y 是接在名字末字之后的距离（名字长短不一），否则是绝对位置
+		Point at = WidgetLayout::point(seal, Point());
+		if(seal["followName"].Bool())
+			at.y += nameEnd;
+		auto picture = std::make_shared<CPicture>(WidgetLayout::image(seal["images"][resultKey], ImagePath()), at);
+		inkParts.push_back(picture);
+		if(resultKey == "victory" && seal["label"].isStruct())
+		{
+			MetaString text = MetaString::createFromTextID("cultivation.battleResult.levelSeal");
+			text.replaceRawString(WidgetLayout::chineseNumber(static_cast<int>(levelAfter)));
+			if(auto l = offsetLabel(seal["label"], at, FONT_SMALL, ETextAlignment::CENTER, Colors::WHITE, text.toString(&GAME->translator())))
+				labels.push_back(l);
+		}
+	}
+
+	// 底下一句提示（墨刷小牌）：赢了且晋升时“可领悟一门功法”，输了按结局（客栈招回）
+	const JsonNode & note = layout["figureNote"];
+	const bool levelled = levelAfter > hero->level;
+	const std::string noteKey = resultKey == "victory" ? (levelled ? "levelUp" : "") : resultKey;
+	if(note.isStruct() && !noteKey.empty() && note["texts"][noteKey].isString())
+	{
+		const Point at = WidgetLayout::point(note, Point());
+		auto plaque = std::make_shared<CPicture>(WidgetLayout::image(note["image"], ImagePath()), at);
+		inkParts.push_back(plaque);
+		labels.push_back(std::make_shared<CLabel>(at.x + plaque->pos.w / 2, at.y + plaque->pos.h / 2, WidgetLayout::font(note["font"], FONT_SMALL), ETextAlignment::CENTER,
+			WidgetLayout::color(note["color"], Colors::WHITE), LIBRARY->generaltexth->translate(note["texts"][noteKey].String())));
+	}
+}
+
+void BattleResultWindow::addLevelUp(const BattleResult & br)
+{
+	const JsonNode & node = resultLayout()["levelUp"];
+	auto battle = owner.cb->getBattle(br.battleID);
+	const CGHeroInstance * hero = battle->battleGetMyHero();
+	if(!node.isStruct() || !hero || br.winner != battle->battleGetMySide())
+		return;
+	const ui32 levelAfter = LIBRARY->heroh->level(hero->exp + br.exp[battle->battleGetMySide()]);
+	if(levelAfter <= hero->level)
+		return;
+	if(auto stamp = InkHud::Sprite::read(node["stamp"]).create())
+		inkParts.push_back(stamp);
+	MetaString text = MetaString::createFromTextID("cultivation.battleResult.levelChange");
+	text.replaceRawString(WidgetLayout::chineseNumber(static_cast<int>(hero->level)));
+	text.replaceRawString(WidgetLayout::chineseNumber(static_cast<int>(levelAfter)));
+	if(auto l = resultLabel(node["text"], Point(), FONT_SMALL, ETextAlignment::CENTERLEFT, Colors::WHITE, text.toString(&GAME->translator())))
+		labels.push_back(l);
+}
+
+void BattleResultWindow::addLoot(const BattleResult & br, const std::string & resultKey)
+{
+	const JsonNode & node = resultLayout()["loot"];
+	if(!node.isStruct())
+		return;
+	auto battle = owner.cb->getBattle(br.battleID);
+	const BattleSide mySide = battle->battleGetMySide();
+	const BattleSide enemySide = mySide == BattleSide::ATTACKER ? BattleSide::DEFENDER : BattleSide::ATTACKER;
+	// 赢了且敌方修士是打败（不是遁走、议和）的：缴获他的法宝；输了：本方修士的法宝（败了失去，遁走、议和保住）
+	const CGHeroInstance * hero = nullptr;
+	if(resultKey == "victory")
+		hero = br.result == EBattleResult::NORMAL ? battle->getBattle()->getSideHero(enemySide) : nullptr;
+	else
+		hero = battle->getBattle()->getSideHero(mySide);
+	const JsonNode & keyNode = node[resultKey];
+	if(!hero || !keyNode.isStruct())
+		return;
+
+	std::vector<const CArtifactInstance *> arts;
+	for(const auto & [position, slot] : hero->artifactsWorn)
+	{
+		if(slot.locked || position == ArtifactPosition::SPELLBOOK || (position >= ArtifactPosition::MACH1 && position <= ArtifactPosition::MACH4))
+			continue;
+		if(const auto * art = slot.getArt())
+			arts.push_back(art);
+	}
+	for(const auto & slot : hero->artifactsInBackpack)
+		if(const auto * art = slot.getArt())
+			arts.push_back(art);
+	if(arts.empty())
+		return;
+
+	// 标题一行（翻译键，可带 %s 对手名、%d 件数）：如“尽归陆长庚　共 14 件”
+	if(keyNode["title"].isString())
+	{
+		MetaString title = MetaString::createFromTextID(keyNode["title"].String());
+		const auto * enemyHero = battle->getBattle()->getSideHero(enemySide);
+		title.replaceRawString(enemyHero ? LIBRARY->generaltexth->translate(enemyHero->getNameTextID()) : "");
+		title.replaceNumber(static_cast<int64_t>(arts.size()));
+		const JsonNode & titleNode = keyNode["titleLabel"].isStruct() ? keyNode["titleLabel"] : node["title"];
+		if(auto l = resultLabel(titleNode, Point(), FONT_SMALL, ETextAlignment::CENTERLEFT, Colors::WHITE, title.toString(&GAME->translator())))
+			labels.push_back(l);
+	}
+
+	const Point origin = WidgetLayout::point(keyNode, WidgetLayout::point(node, Point()));
+	const int pitch = node["pitch"].Integer();
+	const JsonNode & maxNode = keyNode["max"].isNull() ? node["max"] : keyNode["max"];
+	const int count = std::min<int>(arts.size(), maxNode.isNull() ? 6 : maxNode.Integer());
+	const Rect iconRect = WidgetLayout::rect(node["icon"], Rect(0, 0, 44, 44));
+	const JsonNode & frames = node["frames"];
+	for(int k = 0; k < count; ++k)
+	{
+		const auto * type = arts[k]->getType();
+		const Point at = origin + Point(k * pitch, 0);
+		std::string grade = "treasure";
+		if(type->aClass == EArtifactClass::ART_MINOR)
+			grade = "minor";
+		else if(type->aClass == EArtifactClass::ART_MAJOR)
+			grade = "major";
+		else if(type->aClass == EArtifactClass::ART_RELIC || type->aClass == EArtifactClass::ART_SPECIAL)
+			grade = "relic";
+		if(frames[grade].isString())
+			inkParts.push_back(std::make_shared<CPicture>(WidgetLayout::image(frames[grade], ImagePath()), at));
+		icons.push_back(std::make_shared<CAnimImage>(AnimationPath::builtin("ARTIFACT"), type->getIconIndex(), Rect(at + iconRect.topLeft(), iconRect.dimensions())));
+		if(keyNode["overlay"].isString())
+			inkParts.push_back(std::make_shared<CPicture>(WidgetLayout::image(keyNode["overlay"], ImagePath()), at));
+		const JsonNode & nameNode = node["name"];
+		const ColorRGBA nameColor = WidgetLayout::color(node["nameColors"][grade], WidgetLayout::color(nameNode["color"], Colors::WHITE));
+		if(auto l = offsetLabel(nameNode, at + Point(node["cellW"].Integer() / 2, 0), FONT_TINY, ETextAlignment::CENTER, nameColor, type->getNameTranslated()))
+			labels.push_back(l);
+		// 每件角上的小印（失 / 保），印图和字都按结局给
+		if(keyNode["mark"].isString())
+		{
+			const JsonNode & mark = node["mark"];
+			inkParts.push_back(std::make_shared<CPicture>(WidgetLayout::image(keyNode["mark"], ImagePath()), at + WidgetLayout::point(mark, Point())));
+		}
 	}
 }
 
