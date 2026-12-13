@@ -587,17 +587,6 @@ int inkTextWidth(EFonts font, const std::string & text)
 	return static_cast<int>(ENGINE->renderHandler().loadFont(font)->getStringWidth(text));
 }
 
-std::string artifactClassKey(EArtifactClass value)
-{
-	switch(value)
-	{
-		case EArtifactClass::ART_TREASURE: return "treasure";
-		case EArtifactClass::ART_MINOR: return "minor";
-		case EArtifactClass::ART_MAJOR: return "major";
-		case EArtifactClass::ART_RELIC: return "relic";
-		default: return "special";
-	}
-}
 }
 
 /// 水墨版附加件，布局 "ink"：
@@ -722,7 +711,7 @@ void CHeroWindow::buildInk()
 		if(!art)
 			continue;
 		inkParts.push_back(std::make_shared<CLabel>(static_cast<int>(entry["x"].Integer()), static_cast<int>(entry["y"].Integer()), WidgetLayout::font(names["font"], FONT_TINY),
-			ETextAlignment::TOPCENTER, WidgetLayout::color(names["colors"][artifactClassKey(art->getType()->aClass)], Colors::WHITE), art->getType()->getNameTranslated(), 76));
+			ETextAlignment::TOPCENTER, WidgetLayout::color(names["colors"][InkHud::artifactClassKey(art->getType())], Colors::WHITE), art->getType()->getNameTranslated(), 76));
 	}
 
 	// 计数：功法 已悟 / 上限，储物袋 件数 / 容量，麾下修士 人数 / 上限

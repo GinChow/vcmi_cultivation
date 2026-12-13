@@ -147,6 +147,14 @@ CHeroArea::CHeroArea(int x, int y, const CGHeroInstance * hero)
 	}
 }
 
+void CHeroArea::hidePortrait(const Point & size)
+{
+	if(portrait)
+		portrait->disable();
+	pos.w = size.x;
+	pos.h = size.y;
+}
+
 void CHeroArea::addClickCallback(ClickFunctor callback)
 {
 	clickFunctor = callback;

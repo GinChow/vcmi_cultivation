@@ -41,6 +41,15 @@ class CExchangeWindow : public CStatusbarWindow, public IGarrisonHolder, public 
 	std::array<std::shared_ptr<MoraleLuckBox>, 2> luck;
 
 	std::shared_ptr<CButton> quit;
+	/// 水墨版（布局给了才有）：返回键、副标题、圆头像与环、名字、一行概况、每边四维图标、储物袋件数
+	std::shared_ptr<CButton> backButton;
+	std::shared_ptr<CLabel> subtitle;
+	std::vector<std::shared_ptr<CIntObject>> faceParts;
+	std::array<std::shared_ptr<CLabel>, 2> names;
+	std::array<std::shared_ptr<CLabel>, 2> lines;
+	std::array<std::shared_ptr<CLabel>, 2> backpackCounts;
+	/// 身上法器名（按品级上色），每次刷新法器时重建
+	std::array<std::vector<std::shared_ptr<CLabel>>, 2> artifactNames;
 	std::array<std::shared_ptr<CButton>, 2> questlogButton;
 
 	std::shared_ptr<CGarrisonInt> garr;

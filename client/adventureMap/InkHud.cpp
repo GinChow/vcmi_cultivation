@@ -31,6 +31,7 @@
 #include "../../lib/callback/CCallback.h"
 #include "../../lib/cultivation/CultivationLogic.h"
 #include "../../lib/cultivation/CultivationRules.h"
+#include "../../lib/entities/artifact/CArtifact.h"
 #include "../../lib/entities/faction/CFaction.h"
 #include "../../lib/entities/faction/CTown.h"
 #include "../../lib/entities/hero/CHero.h"
@@ -141,6 +142,18 @@ std::string InkHud::heroRealmText(const CGHeroInstance * hero)
 	const int realm = CultivationLogic::heroRealm(*rules, hero);
 	const int layer = (static_cast<int>(hero->level) - 1) % rules->heroLevelsPerRealm + 1;
 	return translated("vcmi.inkHud.realm." + std::to_string(realm)) + WidgetLayout::chineseNumber(layer) + translated("vcmi.inkHud.layer");
+}
+
+std::string InkHud::artifactClassKey(const CArtifact * artifact)
+{
+	switch(artifact->aClass)
+	{
+		case EArtifactClass::ART_TREASURE: return "treasure";
+		case EArtifactClass::ART_MINOR: return "minor";
+		case EArtifactClass::ART_MAJOR: return "major";
+		case EArtifactClass::ART_RELIC: return "relic";
+		default: return "special";
+	}
 }
 
 std::string InkHud::heroSchoolText(const CGHeroInstance * hero)

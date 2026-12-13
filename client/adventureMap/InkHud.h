@@ -19,6 +19,7 @@ class CGHeroInstance;
 class CGTownInstance;
 class CStackInstance;
 class CCreature;
+class CArtifact;
 VCMI_LIB_NAMESPACE_END
 
 class IImage;
@@ -62,6 +63,8 @@ std::string heroSchoolText(const CGHeroInstance * hero);
 int stackTier(const CStackInstance * stack);
 /// 兵种阶位 1～5（同上，按兵种算）；空指针为 0
 int creatureTier(const CCreature * creature);
+/// 法器品级的布局键：treasure / minor / major / relic / special（水墨窗口按它给法器名上色）
+std::string artifactClassKey(const CArtifact * artifact);
 /// 建筑名去掉末尾的“汉字数字 + 阶/级/层”（“迎客峰一级”→“迎客峰”），用于列表、题签、窗口标题；没有这类后缀时原样返回
 std::string buildingShortName(const std::string & name);
 }

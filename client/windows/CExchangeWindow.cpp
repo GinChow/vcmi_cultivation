@@ -25,12 +25,15 @@
 #include "../widgets/Buttons.h"
 #include "../widgets/TextControls.h"
 #include "../widgets/WidgetLayout.h"
+#include "../widgets/MiscWidgets.h"
+#include "../adventureMap/InkHud.h"
 
 #include "render/IRenderHandler.h"
 
 #include "../../lib/CSkillHandler.h"
 #include "../../lib/GameLibrary.h"
 #include "../../lib/callback/CCallback.h"
+#include "../../lib/entities/artifact/CArtifact.h"
 #include "../../lib/entities/hero/CHeroHandler.h"
 #include "../../lib/filesystem/Filesystem.h"
 #include "../../lib/mapObjects/CGHeroInstance.h"
@@ -73,6 +76,18 @@ static const JsonNode & exchangeSide(const JsonNode & node, int side)
 	if(node.isVector() && side < node.Vector().size())
 		return node.Vector()[side];
 	return empty;
+}
+
+/// 布局 "hide": [名字…] 里列出的项不显示（水墨版只留概念图里有的：名字另画，功法、专精、修为、灵力、士气、幸运、单格移兵箭头、储物袋大窗键、方头像都藏起）
+static bool exchangeHidden(const std::string & key)
+{
+	const JsonNode & hide = exchangeLayout()["hide"];
+	if(!hide.isVector())
+		return false;
+	for(const auto & entry : hide.Vector())
+		if(entry.isString() && entry.String() == key)
+			return true;
+	return false;
 }
 
 /// 第 side 位修士第 index 个功法格左上角：布局 "secondarySkills": [{x, y, step}, …]
@@ -125,7 +140,13 @@ CExchangeWindow::CExchangeWindow(ObjectInstanceID hero1, ObjectInstanceID hero2,
 	for(int g = 0; g < 4; ++g)
 	{
 		const JsonNode & icon = exchangeSide(primLayout["icons"], g);
-		if (!icon.isNull())
+		// 每边各一套图标："sideIcons": [[左 4 个 {x,y,w,h}], [右 4 个]]
+		if(primLayout["sideIcons"].isVector())
+		{
+			for(int side : {0, 1})
+				primSkillImages.push_back(std::make_shared<CAnimImage>(skillAnim, g, WidgetLayout::rect(exchangeSide(exchangeSide(primLayout["sideIcons"], side), g), Rect(0, 0, 18, 18))));
+		}
+		else if (!icon.isNull())
 			primSkillImages.push_back(std::make_shared<CAnimImage>(skillAnim, g, WidgetLayout::rect(icon, Rect(389, 12 + 26 * g, 22, 22))));
 		else if (qeLayout)
 			primSkillImages.push_back(std::make_shared<CAnimImage>(skillAnim, g, Rect(389, 12 + 26 * g, 22, 22)));
@@ -147,7 +168,7 @@ CExchangeWindow::CExchangeWindow(ObjectInstanceID hero1, ObjectInstanceID hero2,
 		}
 
 
-		for(int m=0; m < std::min(static_cast<int>(hero->secSkills.size()), 8); ++m)
+		for(int m=0; !exchangeHidden("secondarySkills") && m < std::min(static_cast<int>(hero->secSkills.size()), 8); ++m)
 			secSkills[leftRight].push_back(std::make_shared<CSecSkillPlace>(exchangeSecSkillPos(leftRight, m, qeLayout), CSecSkillPlace::ImageSize::SMALL,
 				hero->secSkills[m].first, hero->secSkills[m].second));
 
@@ -245,14 +266,100 @@ CExchangeWindow::CExchangeWindow(ObjectInstanceID hero1, ObjectInstanceID hero2,
 		luck[b] = std::make_shared<MoraleLuckBox>(false,  Rect(sidePoint("luck", b, Point(212 + 490 * b, 39)), Point(32, 32)), true);
 	}
 
+	// 水墨版：圆头像（盖在修士可点区上，方头像藏起）、名字、“流派 · 几级 · 境界”、储物袋件数，标题旁的“某某 与 某某”
+	for(int side : {0, 1})
+	{
+		const CGHeroInstance * hero = heroInst.at(side);
+		const JsonNode & face = exchangeSide(layout["faces"], side);
+		if(face.isStruct())
+		{
+			const int size = face["size"].isNumber() ? static_cast<int>(face["size"].Integer()) : 44;
+			const Point faceAt = WidgetLayout::point(face, Point());
+			heroAreas[side]->moveTo(faceAt + pos.topLeft());
+			heroAreas[side]->hidePortrait(Point(size, size));
+			if(auto under = InkHud::Sprite::read(face["under"]).create())
+				faceParts.push_back(under);
+			if(auto round = InkHud::loadRoundFace(face["faceDir"].String(), hero))
+				faceParts.push_back(std::make_shared<CCoverImage>(round, Rect(faceAt, Point(size, size))));
+			else
+			{
+				const int inner = size * 82 / 100;
+				faceParts.push_back(std::make_shared<CCoverImage>(ENGINE->renderHandler().loadImage(AnimationPath::builtin("PortraitsLarge"), hero->getIconIndex(), 0, EImageBlitMode::COLORKEY),
+					Rect(faceAt + Point((size - inner) / 2, (size - inner) / 2), Point(inner, inner)), true));
+			}
+			if(auto ring = InkHud::Sprite::read(face["ring"]).create())
+				faceParts.push_back(ring);
+		}
+		const JsonNode & nameNode = exchangeSide(layout["names"], side);
+		if(nameNode.isStruct())
+			names[side] = WidgetLayout::label(nameNode, Point(), FONT_BIG, ETextAlignment::TOPLEFT, Colors::WHITE, GAME->translator().translate(hero->getNameTextID()));
+		const JsonNode & lineNode = exchangeSide(layout["lines"], side);
+		if(lineNode.isStruct())
+		{
+			MetaString line = MetaString::createFromTextID("vcmi.inkExchange.line");
+			line.replaceRawString(InkHud::heroSchoolText(hero));
+			line.replaceRawString(WidgetLayout::chineseNumber(hero->level));
+			line.replaceRawString(InkHud::heroRealmText(hero));
+			lines[side] = WidgetLayout::label(lineNode, Point(), FONT_TINY, ETextAlignment::TOPLEFT, Colors::WHITE, line.toString(&GAME->translator()));
+		}
+		const JsonNode & countNode = exchangeSide(layout["backpackCount"], side);
+		if(countNode.isStruct())
+			backpackCounts[side] = WidgetLayout::label(countNode, Point(), FONT_SMALL, ETextAlignment::TOPLEFT, Colors::WHITE, "");
+	}
+	if(layout["subtitle"].isStruct())
+	{
+		MetaString text = MetaString::createFromTextID("vcmi.inkExchange.subtitle");
+		text.replaceRawString(GAME->translator().translate(heroInst[0]->getNameTextID()));
+		text.replaceRawString(GAME->translator().translate(heroInst[1]->getNameTextID()));
+		subtitle = WidgetLayout::label(layout["subtitle"], Point(), FONT_SMALL, ETextAlignment::TOPLEFT, Colors::WHITE, text.toString(&GAME->translator()));
+	}
+	for(int side : {0, 1})
+	{
+		if(exchangeHidden("titles"))
+			titles[side]->disable();
+		if(exchangeHidden("specialty"))
+		{
+			specImages[side]->disable();
+			specialtyAreas[side]->disable();
+		}
+		if(exchangeHidden("experience"))
+		{
+			expImages[side]->disable();
+			expValues[side]->disable();
+			experienceAreas[side]->disable();
+		}
+		if(exchangeHidden("mana"))
+		{
+			manaImages[side]->disable();
+			manaValues[side]->disable();
+			spellPointsAreas[side]->disable();
+		}
+		if(exchangeHidden("morale"))
+			morale[side]->disable();
+		if(exchangeHidden("luck"))
+			luck[side]->disable();
+	}
+
 	quit = std::make_shared<CButton>(Point(732, 567), AnimationPath::builtin("IOKAY.DEF"), LIBRARY->generaltexth->zelp[600], std::bind(&CExchangeWindow::close, this), EShortcut::GLOBAL_ACCEPT);
 	WidgetLayout::applyButton(quit, layout["quit"]);
 	if(questionID.getNum() > 0)
 		quit->addCallback([=](){ GAME->interface()->cb->selectionMade(0, questionID); });
+	// 水墨版左上角返回键：与“确定”同一回调
+	if(layout["back"].isStruct())
+	{
+		backButton = std::make_shared<CButton>(WidgetLayout::point(layout["back"], Point()), WidgetLayout::animation(layout["back"]["image"], AnimationPath()),
+			LIBRARY->generaltexth->zelp[600], std::bind(&CExchangeWindow::close, this));
+		if(questionID.getNum() > 0)
+			backButton->addCallback([=](){ GAME->interface()->cb->selectionMade(0, questionID); });
+	}
 
 	// An ally who started the exchange with us decides when it ends, the server then closes this window
 	if(questionID.getNum() > 0 && heroInst[0]->tempOwner != GAME->interface()->playerID)
+	{
 		quit->block(true);
+		if(backButton)
+			backButton->block(true);
+	}
 
 	questlogButton[0] = std::make_shared<CButton>(Point( qeLayout ? 8 : 10, qeLayout ? 39 : 44), AnimationPath::builtin("hsbtns4.def"), CButton::tooltip(LIBRARY->generaltexth->translate("core.heroscrn.0")), std::bind(&CExchangeWindow::questLogShortcut, this));
 	questlogButton[1] = std::make_shared<CButton>(Point(740, qeLayout ? 39 : 44), AnimationPath::builtin("hsbtns4.def"), CButton::tooltip(LIBRARY->generaltexth->translate("core.heroscrn.0")), std::bind(&CExchangeWindow::questLogShortcut, this));
@@ -273,14 +380,21 @@ CExchangeWindow::CExchangeWindow(ObjectInstanceID hero1, ObjectInstanceID hero2,
 	garr = std::make_shared<CGarrisonInt>(WidgetLayout::point(garrisonLayout, Point(69, qeLayout ? 120 : 131)),
 		garrisonLayout["interval"].isNull() ? 4 : garrisonLayout["interval"].Integer(),
 		WidgetLayout::point(garrisonLayout["offset"], Point(418, 0)), heroInst[0], heroInst[1], true, true);
+	// 兵格水墨样式（同修士界面）："garrison": {"ink": {…}}
+	if(garrisonLayout["ink"].isStruct())
+		garr->setInkStyle(garrisonLayout["ink"]);
 	auto splitButtonCallback = [&](){ garr->splitClick(); };
 	const std::array<Point, 2> splitPos = {Point(10, qeLayout ? 122 : 132), Point(744, qeLayout ? 122 : 132)};
 	for(int side : {0, 1})
 	{
 		const JsonNode & splitLayout = exchangeSide(layout["split"], side);
-		garr->addSplitBtn(std::make_shared<CButton>(WidgetLayout::point(splitLayout, splitPos[side]),
+		auto splitButton = std::make_shared<CButton>(WidgetLayout::point(splitLayout, splitPos[side]),
 			WidgetLayout::animation(splitLayout["image"], AnimationPath::builtin("TSBTNS.DEF")),
-			CButton::tooltip(LIBRARY->generaltexth->translate("core.tcommand.3")), splitButtonCallback, EShortcut::HERO_ARMY_SPLIT));
+			CButton::tooltip(LIBRARY->generaltexth->translate("core.tcommand.3")), splitButtonCallback, EShortcut::HERO_ARMY_SPLIT);
+		// 水墨版不画拆分键（按住 Shift 拖兵即拆分，快捷键照旧）
+		if(exchangeHidden("split"))
+			splitButton->disable();
+		garr->addSplitBtn(splitButton);
 	}
 
 	if(qeLayout)
@@ -331,6 +445,17 @@ CExchangeWindow::CExchangeWindow(ObjectInstanceID hero1, ObjectInstanceID hero2,
 			backpackButtonRight->setOverlay(std::make_shared<CPicture>(ImagePath::builtin("heroWindow/backpackButtonIcon")));
 		}
 
+		// 布局 "moveAllTogether": true 时“全给左 / 右”两键连麾下一起给（源头至少留一队），单给麾下的两键不画
+		if(layout["moveAllTogether"].Bool())
+		{
+			buttonMoveArtifactsFromLeftToRight->addCallback([this](){ controller.moveArmy(true, std::nullopt); });
+			buttonMoveArtifactsFromRightToLeft->addCallback([this](){ controller.moveArmy(false, std::nullopt); });
+			buttonMoveArtifactsFromLeftToRight->setHelp(CButton::tooltipLocalized("vcmi.inkExchange.moveAll"));
+			buttonMoveArtifactsFromRightToLeft->setHelp(CButton::tooltipLocalized("vcmi.inkExchange.moveAll"));
+			buttonMoveUnitsFromLeftToRight->disable();
+			buttonMoveUnitsFromRightToLeft->disable();
+		}
+
 		auto leftHeroBlock = heroInst[0]->tempOwner != GAME->interface()->cb->getPlayerID();
 		auto rightHeroBlock = heroInst[1]->tempOwner != GAME->interface()->cb->getPlayerID();
 
@@ -369,6 +494,16 @@ CExchangeWindow::CExchangeWindow(ObjectInstanceID hero1, ObjectInstanceID hero2,
 					CButton::tooltip(LIBRARY->generaltexth->translate("vcmi.quickExchange.moveUnit")),
 					[this, i]() { creatureArrowButtonCallback(true, SlotID(i)); }));
 			moveUnitFromLeftToRightButtons.back()->block(leftHeroBlock);
+			if(exchangeHidden("unitArrows"))
+			{
+				moveUnitFromRightToLeftButtons.back()->disable();
+				moveUnitFromLeftToRightButtons.back()->disable();
+			}
+		}
+		if(exchangeHidden("backpackButtons"))
+		{
+			backpackButtonLeft->disable();
+			backpackButtonRight->disable();
 		}
 	}
 
@@ -505,8 +640,8 @@ void CExchangeWindow::updateArtifacts()
 		}
 
 		int slots = 8;
-		bool isMoreSkillsThanSlots = hero->secSkills.size() > slots;
-		for(int m=0; m < std::min(static_cast<int>(hero->secSkills.size()), 8); ++m)
+		bool isMoreSkillsThanSlots = hero->secSkills.size() > slots && !secSkills[leftRight].empty();
+		for(int m=0; m < std::min(static_cast<int>(hero->secSkills.size()), static_cast<int>(secSkills[leftRight].size())); ++m)
 		{
 			if(m == slots - 1)
 			{
@@ -532,6 +667,21 @@ void CExchangeWindow::updateArtifacts()
 			secSkills[leftRight][m]->setSkill(id, level);
 		}
 
+		if(backpackCounts[leftRight])
+			backpackCounts[leftRight]->setText(std::to_string(hero->artifactsInBackpack.size()));
+		// 布局 "artifactNames": {"font", "maxWidth", "colors": {品级: 色}, "slots": [[左 {slot, x, y}…], [右…]]}，字居中写在 (x, y) 下方
+		const JsonNode & namesLayout = exchangeLayout()["artifactNames"];
+		artifactNames[leftRight].clear();
+		for(const JsonNode & entry : exchangeSide(namesLayout["slots"], leftRight).Vector())
+		{
+			const auto * art = hero->getArt(ArtifactPosition(static_cast<int>(entry["slot"].Integer())));
+			if(!art)
+				continue;
+			artifactNames[leftRight].push_back(std::make_shared<CLabel>(static_cast<int>(entry["x"].Integer()), static_cast<int>(entry["y"].Integer()),
+				WidgetLayout::font(namesLayout["font"], FONT_TINY), ETextAlignment::TOPCENTER,
+				WidgetLayout::color(namesLayout["colors"][InkHud::artifactClassKey(art->getType())], Colors::WHITE), art->getType()->getNameTranslated(),
+				namesLayout["maxWidth"].isNumber() ? static_cast<int>(namesLayout["maxWidth"].Integer()) : 0));
+		}
 		expValues[leftRight]->setText(TextOperations::formatMetric(hero->exp, 3));
 		manaValues[leftRight]->setText(TextOperations::formatMetric(hero->mana, 3));
 

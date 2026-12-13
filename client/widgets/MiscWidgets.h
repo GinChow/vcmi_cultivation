@@ -281,6 +281,8 @@ public:
 	using ClickFunctor = std::function<void()>;
 
 	CHeroArea(int x, int y, const CGHeroInstance * hero);
+	/// 不画方头像、可点区改成 size 大小（上面另画圆头像时用）
+	void hidePortrait(const Point & size);
 	void addClickCallback(ClickFunctor callback);
 	void addRClickCallback(ClickFunctor callback);
 	void clickPressed(const Point & cursorPosition) override;
