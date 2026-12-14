@@ -42,6 +42,7 @@
 #include "../../../lib/cultivation/CultivationRules.h"
 #include "../../../lib/entities/ResourceTypeHandler.h"
 #include "../../../lib/mapObjects/CGHeroInstance.h"
+#include "../../../lib/mapObjects/CGCreature.h"
 #include "../../../lib/mapObjects/CGTownInstance.h"
 #include "../../../lib/json/JsonNode.h"
 #include "../../../lib/networkPacks/PacksForServer.h"
@@ -1365,6 +1366,20 @@ bool hasTechniqueSpells(const CGHeroInstance * hero)
 	return false;
 }
 
+std::vector<SpellID> techniqueSpells(const CGHeroInstance * hero)
+{
+	std::vector<SpellID> result;
+	if(!hero)
+		return result;
+	for(const auto & slot : techniqueSlots(hero).active)
+	{
+		SpellID spell;
+		if(slot.learned && techniqueActive(slot.skill, &spell) && spell.hasValue() && hero->canCastThisSpell(spell.toSpell()))
+			result.push_back(spell);
+	}
+	return result;
+}
+
 int techniqueReach(const CSpell * spell)
 {
 	if(!spell)
@@ -1389,6 +1404,24 @@ CultivationGain cultivationGain(const CGHeroInstance * hero, int64_t experience)
 	}
 	gain.full = gain.after >= rules->heroMaxProgress;
 	return gain;
+}
+
+WildExperience wildExperience(const CGHeroInstance * hero, const CArmedInstance * enemy, const std::map<CreatureID, si32> & casualties)
+{
+	WildExperience result;
+	if(!heroCultivates(hero) || !dynamic_cast<const CGCreature *>(enemy))
+		return result;
+	const auto rules = p5Rules();
+	const int realm = CultivationLogic::heroRealm(*rules, hero);
+	for(const auto & [id, count] : casualties)
+	{
+		const CCreature * creature = id.toCreature();
+		if(creature->hasBonusOfType(BonusType::SIEGE_WEAPON))
+			continue;
+		const int64_t exp = static_cast<int64_t>(creature->valOfBonuses(BonusType::STACK_HEALTH)) * count;
+		(CultivationLogic::wildUnitGivesExp(*rules, realm, creature) ? result.counted : result.voided) += exp;
+	}
+	return result;
 }
 
 void askStartSeclusion(const CGHeroInstance * hero)

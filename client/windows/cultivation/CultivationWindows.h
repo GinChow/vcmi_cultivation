@@ -186,6 +186,8 @@ bool techniqueActive(SecondarySkill skill, SpellID * spell = nullptr);
 bool hasTechniqueSpells(const CGHeroInstance * hero);
 /// 功法法术的射程（battleEffects.technique.reach）；不是功法时 -1
 int techniqueReach(const CSpell * spell);
+/// 已领悟、能施放的主动功法法术，按功法格（解锁表）排位；斗法快捷栏用
+std::vector<SpellID> techniqueSpells(const CGHeroInstance * hero);
 
 /// 一场战斗的经验折成多少修为（同服务器 grantCultivation：余数结转、满了作废、闭关中不涨）
 struct CultivationGain
@@ -196,6 +198,15 @@ struct CultivationGain
 	bool full = false;
 };
 CultivationGain cultivationGain(const CGHeroInstance * hero, int64_t experience);
+
+/// 斗法结算：打败野外妖兽时，计入修为的经验与因妖兽境界过低作废的经验（同服务器 BattleResultProcessor 的 S3 逐单位判断）。
+/// enemy 不是野外妖兽、或英雄不按修为成长时两项都是 0
+struct WildExperience
+{
+	int64_t counted = 0;
+	int64_t voided = 0;
+};
+WildExperience wildExperience(const CGHeroInstance * hero, const CArmedInstance * enemy, const std::map<CreatureID, si32> & casualties);
 
 /// 修士窗口的闭关键：本地先查条件，弹 9.4 确认框，确认后发 CultivationAction
 void askStartSeclusion(const CGHeroInstance * hero);

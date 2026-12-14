@@ -47,6 +47,9 @@ private:
 	const CGHeroInstance * hero;
 	CPlayerInterface * owner;
 	bool battleTab;                                ///< true 斗法页签，false 行旅页签
+	/// 功法模式（修仙英雄 + 布局有 "technique" 节，P5 第二轮 2026-12-15）：不画四系造诣、筛选签、“诸系”“一阶”标签和四级对照，
+	/// 右栏改写灵力、冷却、射程、作用（取自法术 battleEffects.technique），斗法功法的范围图按功法半径画
+	bool techniqueMode = false;
 	SpellSchool school = SpellSchool::ANY;         ///< 筛选：ANY 全部，否则只看这一系
 	int page = 0;
 	SpellID selected = SpellID::NONE;

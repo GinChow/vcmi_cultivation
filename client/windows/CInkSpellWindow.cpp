@@ -13,6 +13,7 @@
 #include "CSpellWindow.h"
 #include "InfoWindows.h"
 #include "InkTownWidgets.h"
+#include "cultivation/CultivationWindows.h"
 #include "../CPlayerInterface.h"
 #include "../PlayerLocalState.h"
 #include "../GameEngine.h"
@@ -215,6 +216,44 @@ bool spellBefore(const CSpell * a, const CSpell * b)
 	return TextOperations::compareLocalizedStrings(a->getNameTranslated(), b->getNameTranslated());
 }
 
+/// 功法模式：修仙英雄，且布局有 "technique" 节（功法模式用的底图、左栏说明、右栏四行说明）
+bool techniqueHero(const CGHeroInstance * hero)
+{
+	return inkLayout()["technique"].isStruct() && CultivationUI::heroCultivates(hero);
+}
+
+ImagePath windowBackground(const CGHeroInstance * hero)
+{
+	const JsonNode & node = techniqueHero(hero) ? inkLayout()["technique"]["background"] : inkLayout()["background"];
+	return ImagePath::fromJson(node.isNull() ? inkLayout()["background"] : node);
+}
+
+/// 功法参数（gen.py 写的 levels.base.battleEffects.technique：kind、reach、radius、cooldown、squadOnly……）
+const JsonNode & techniqueEffect(const CSpell * spell)
+{
+	return spell->getLevelInfo(0).battleEffects["technique"];
+}
+
+int effectNumber(const JsonNode & effect, const char * key, int fallback = 0)
+{
+	return effect[key].isNumber() ? static_cast<int>(effect[key].Integer()) : fallback;
+}
+
+/// 作用对象一句：单体（敌方单位 / 敌方编队）、选一处半径 n、肉身周围 n、护盾（自身 / 自身或友方编队）
+std::string techniqueArea(const CSpell * spell)
+{
+	const JsonNode & effect = techniqueEffect(spell);
+	const std::string kind = effect["kind"].String();
+	const int radius = effectNumber(effect, "radius", 1);
+	if(kind == "rain")
+		return format("technique.area.rain", {}, {radius});
+	if(kind == "quake")
+		return format("technique.area.quake", {}, {radius});
+	if(kind == "shield")
+		return inkText(effectNumber(effect, "reach") > 0 ? "technique.area.ally" : "technique.area.self");
+	return inkText(effect["squadOnly"].Bool() ? "technique.area.squad" : "technique.area.strike");
+}
+
 uint64_t nowMs()
 {
 	return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
@@ -250,10 +289,11 @@ void CInkSpellWindow::show(const CGHeroInstance * hero, CPlayerInterface * owner
 }
 
 CInkSpellWindow::CInkSpellWindow(const CGHeroInstance * hero, CPlayerInterface * owner, bool battleTab)
-	: CWindowObject(PLAYER_COLORED, ImagePath::fromJson(inkLayout()["background"]))
+	: CWindowObject(PLAYER_COLORED, windowBackground(hero))
 	, hero(hero)
 	, owner(owner)
 	, battleTab(battleTab)
+	, techniqueMode(techniqueHero(hero))
 	, alive(std::make_shared<bool>(true))
 {
 	OBJECT_CONSTRUCTION;
@@ -280,7 +320,7 @@ CInkSpellWindow::CInkSpellWindow(const CGHeroInstance * hero, CPlayerInterface *
 	const auto state = owner->localState->getSpellbookSettings();
 	const SpellSchool last = battleTab ? state.spellbookLastTabBattle : state.spellbookLastTabAdvmap;
 	for(const auto & [id, key] : SCHOOLS)
-		if(id == last)
+		if(id == last && !techniqueMode)
 			school = last;
 	page = battleTab ? state.spellbookLastPageBattle : state.spellbookLastPageAdvmap;
 	build();
@@ -450,6 +490,15 @@ void CInkSpellWindow::buildHero()
 	parts.push_back(label(layout["name"], heroName));
 	parts.push_back(label(layout["line"], format("line", {InkHud::heroSchoolText(hero), InkHud::heroRealmText(hero)})));
 
+	// 功法模式：左栏不写四系造诣，改一段功法说明（"technique"."hint"{x,y,w,h,font,color}）
+	if(techniqueMode)
+	{
+		const JsonNode & hint = layout["technique"]["hint"];
+		parts.push_back(std::make_shared<CMultiLineLabel>(Rect(number(hint["x"]), number(hint["y"]), number(hint["w"], 128), number(hint["h"], 200)),
+			WidgetLayout::font(hint["font"], FONT_TINY), ETextAlignment::TOPLEFT, WidgetLayout::color(hint["color"], Colors::WHITE), inkText("technique.hint")));
+		return;
+	}
+
 	// 四系造诣：级别、本页签里的门数；点一行只看该系，再点回到全部
 	const JsonNode & schools = layout["schools"];
 	const Rect rowBox(number(schools["x"]), number(schools["y"]), number(schools["w"]), number(schools["h"]));
@@ -486,7 +535,9 @@ void CInkSpellWindow::buildTabs()
 			selecting([this, isBattle](){ switchTab(isBattle); })));
 		parts.push_back(label(tab["count"], std::to_string(spellList(isBattle, SpellSchool::ANY).size()), at));
 	}
-	for(const JsonNode & chip : layout["chips"].Vector())
+	// 功法没有系：功法模式不摆筛选签
+	static const JsonVector noChips;
+	for(const JsonNode & chip : techniqueMode ? noChips : layout["chips"].Vector())
 	{
 		const std::string key = chip["key"].String();
 		SpellSchool id = SpellSchool::ANY;
@@ -552,10 +603,19 @@ void CInkSpellWindow::buildList()
 		const int level = hero->getSpellSchoolLevel(spell, &used);
 		const Point subAt = at + Point(number(sub["dx"]), number(sub["dy"]));
 		const auto & dots = sub["dots"];
-		if(!dots[key].isNull())
+		if(!techniqueMode && !dots[key].isNull())
 			parts.push_back(std::make_shared<CPicture>(ImagePath::fromJson(dots[key]), subAt + Point(0, 4)));
 		const auto lines = descriptionLines(spell, level);
-		const std::string subText = format("rowSub", {inkText("school." + key), inkText("level." + std::to_string(level)), lines.empty() ? "" : lines.front()});
+		std::string subText;
+		if(techniqueMode && techniqueEffect(spell).isStruct())
+		{
+			// 功法：射程 · 冷却 · 说明首句（不画系别圆点）
+			const int reach = effectNumber(techniqueEffect(spell), "reach");
+			const std::string reachText = reach > 0 ? format("technique.reachShort", {}, {reach}) : inkText("technique.self");
+			subText = format("technique.rowSub", {reachText, lines.empty() ? "" : lines.front()}, {effectNumber(techniqueEffect(spell), "cooldown")});
+		}
+		else
+			subText = format("rowSub", {inkText("school." + key), inkText("level." + std::to_string(level)), lines.empty() ? "" : lines.front()});
 		const EFonts subFont = WidgetLayout::font(sub["font"], FONT_TINY);
 		parts.push_back(std::make_shared<CLabel>(subAt.x + 10, subAt.y, subFont, ETextAlignment::TOPLEFT, WidgetLayout::color(sub["color"], Colors::WHITE),
 			fitWidth(subFont, subText, number(sub["w"], 200))));
@@ -624,9 +684,17 @@ void CInkSpellWindow::buildDetail()
 	// 标签：系别、斗法 / 行旅、阶、性质、单体 / 群体（斗法才有）
 	const auto & range = spell->getLevelInfo(level).range;
 	const bool massive = range.empty();
-	std::vector<std::string> tags = {key, spell->isCombat() ? "battle" : "adventure", "circle" + std::to_string(circle)};
+	const bool technique = techniqueMode && techniqueEffect(spell).isStruct();
+	// 功法没有系、只有一阶：功法模式不贴“诸系”“一阶”
+	std::vector<std::string> tags = technique ? std::vector<std::string>{spell->isCombat() ? "battle" : "adventure"}
+		: std::vector<std::string>{key, spell->isCombat() ? "battle" : "adventure", "circle" + std::to_string(circle)};
 	tags.push_back(spell->isDamage() ? "damage" : (spell->isPositive() ? "positive" : (spell->isNegative() ? "negative" : "neutral")));
-	if(spell->isCombat())
+	if(technique)
+	{
+		const std::string kind = techniqueEffect(spell)["kind"].String();
+		tags.push_back(kind == "rain" || kind == "quake" ? "mass" : "single");
+	}
+	else if(spell->isCombat())
 		tags.push_back(massive || range != std::vector<int>{0} ? "mass" : "single");
 	const JsonNode & tagNode = detail["tags"];
 	int tagX = number(tagNode["x"]);
@@ -643,18 +711,44 @@ void CInkSpellWindow::buildDetail()
 	const std::string heroName = GAME->translator().translate(hero->getNameTextID());
 	const std::string schoolName = inkText("school." + usedKey) + (usedKey == "all" ? "" : "系");
 	const std::string levelName = inkText("level." + std::to_string(level));
-	parts.push_back(label(detail["mastery"], level > 0
-		? format("mastery", {levelName, heroName, schoolName, levelName, levelName})
-		: format("masteryNone", {heroName, schoolName})));
+	if(technique)
+		parts.push_back(label(detail["mastery"], format("technique.line", {InkHud::heroSchoolText(hero)})));
+	else
+		parts.push_back(label(detail["mastery"], level > 0
+			? format("mastery", {levelName, heroName, schoolName, levelName, levelName})
+			: format("masteryNone", {heroName, schoolName})));
 	const JsonNode & desc = detail["description"];
 	parts.push_back(std::make_shared<CMultiLineLabel>(Rect(number(desc["x"]), number(desc["y"]), number(desc["w"]), number(desc["h"])),
 		WidgetLayout::font(desc["font"], FONT_SMALL), ETextAlignment::TOPLEFT, WidgetLayout::color(desc["color"], Colors::WHITE), joined(descriptionLines(spell, level))));
 
-	// 四级对照：当前造诣那行高亮；伤害类写各级伤害，其余写各级说明
+	// 四级对照：当前造诣那行高亮；伤害类写各级伤害，其余写各级说明。
+	// 功法只有一级：同一位置改写四行 灵力 / 冷却 / 射程 / 作用，下面一句说明（"technique"."tableHint"）
 	const JsonNode & levels = detail["levels"];
 	const Point levelsAt(number(levels["x"]), number(levels["y"]));
 	const double levelStep = real(levels["step"], 34);
-	for(int l = 0; l <= 3; ++l)
+	if(technique)
+	{
+		const JsonNode & effect = techniqueEffect(spell);
+		const int reach = effectNumber(effect, "reach");
+		const int cooldown = effectNumber(effect, "cooldown");
+		const std::array<std::pair<std::string, std::string>, 4> rows = {{
+			{inkText("technique.row.mana"), std::to_string(owner->cb->getSpellCost(spell, hero))},
+			{inkText("technique.row.cooldown"), cooldown > 0 ? format("technique.cooldown", {}, {cooldown}) : inkText("technique.none")},
+			{inkText("technique.row.reach"), reach > 0 ? format("technique.reach", {}, {reach}) : inkText("technique.self")},
+			{inkText("technique.row.area"), techniqueArea(spell)},
+		}};
+		for(size_t l = 0; l < rows.size(); ++l)
+		{
+			const Point at = levelsAt + Point(0, static_cast<int>(std::lround(levelStep * l)));
+			parts.push_back(label(levels["name"], rows[l].first, at, levels["name"]["learntColor"]));
+			const JsonNode & textNode = levels["text"];
+			const Point textAt = at + Point(number(textNode["dx"]), number(textNode["dy"]));
+			parts.push_back(std::make_shared<CLabel>(textAt.x, textAt.y + 3, WidgetLayout::font(levels["damage"]["font"], FONT_SMALL), ETextAlignment::TOPLEFT,
+				WidgetLayout::color(textNode["currentColor"], Colors::WHITE), rows[l].second));
+		}
+		parts.push_back(label(layout["technique"]["tableHint"], inkText("technique.tableHint")));
+	}
+	for(int l = 0; l <= 3 && !technique; ++l)
 	{
 		const Point at = levelsAt + Point(0, static_cast<int>(std::lround(levelStep * l)));
 		const bool current = l == level;
@@ -685,6 +779,33 @@ void CInkSpellWindow::buildDetail()
 	std::string target;
 	if(!spell->isCombat())
 		target = inkText("target.adventure");
+	else if(technique)
+	{
+		// 功法：中心格是目标（震地是肉身自己，画友方色），半径内画命中色；护盾画友方色
+		const JsonNode & effect = techniqueEffect(spell);
+		const std::string kind = effect["kind"].String();
+		const int radius = (kind == "rain" || kind == "quake") ? std::clamp(effectNumber(effect, "radius", 1), 1, 2) : 0;
+		const ImagePath on = ImagePath::fromJson(kind == "shield" ? rangeNode["ally"] : rangeNode["on"]);
+		const ImagePath ally = ImagePath::fromJson(rangeNode["ally"]);
+		const ImagePath off = ImagePath::fromJson(rangeNode["off"]);
+		const Point center(number(rangeNode["cx"]), number(rangeNode["cy"]));
+		const double sx = real(rangeNode["stepX"], 23);
+		const double sy = real(rangeNode["stepY"], 19);
+		const int hw = number(rangeNode["hexW"], 22);
+		const int hh = number(rangeNode["hexH"], 25);
+		const int rings = std::max(1, radius);
+		for(int r = -rings; r <= rings; ++r)
+			for(int q = -rings; q <= rings; ++q)
+			{
+				const int distance = std::max({std::abs(q), std::abs(r), std::abs(q + r)});
+				if(distance > rings)
+					continue;
+				const Point at(static_cast<int>(std::lround(center.x + sx * (q + r / 2.0) - hw / 2.0)), static_cast<int>(std::lround(center.y + sy * r - hh / 2.0)));
+				const ImagePath & image = (kind == "quake" && distance == 0) ? ally : (distance <= radius ? on : off);
+				parts.push_back(std::make_shared<CPicture>(image, at));
+			}
+		target = techniqueArea(spell);
+	}
 	else
 	{
 		const ImagePath on = ImagePath::fromJson(spell->isPositive() ? rangeNode["ally"] : rangeNode["on"]);
@@ -726,9 +847,10 @@ void CInkSpellWindow::buildDetail()
 	const Point targetOffset = spell->isCombat() ? Point() : Point(0, number(rangeNode["cy"]) - number(rangeNode["label"]["y"]) - 6);
 	parts.push_back(label(rangeNode["label"], target, targetOffset, JsonNode(), ETextAlignment::CENTER));
 
-	// 三格数值：灵力消耗；每轮限一次（行旅：施展于行旅之中）；预计伤害或功法威力
+	// 三格数值：灵力消耗；每轮限一次（行旅：施展于行旅之中）；预计伤害或功法威力（功法模式不画：灵力已在上面四行里，伤害按肉身法力另算）
 	const JsonNode & stats = detail["stats"];
-	const auto & xs = stats["x"].Vector();
+	static const JsonVector noStats;
+	const auto & xs = technique ? noStats : stats["x"].Vector();
 	const int statY = number(stats["y"]);
 	const auto damage = owner->cb->estimateSpellDamage(spell, hero);
 	const std::array<std::pair<std::string, std::string>, 3> cells = {{

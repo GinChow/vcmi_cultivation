@@ -663,6 +663,20 @@ void BattleResultWindow::addCultivation(const BattleResult & br, const JsonNode 
 	if(auto l = resultLabel(node["value"], Point(), FONT_SMALL, ETextAlignment::CENTERLEFT, Colors::WHITE, value.toString(&GAME->translator())))
 		labels.push_back(l);
 
+	// 低境妖兽的经验作废（S3）时写一句原因："reason"{x,y,font,alignment,color}。全部作废与部分作废分两句（P5 第二轮，2026-12-15）
+	if(node["reason"].isStruct() && br.winner == battle->battleGetMySide())
+	{
+		// 对方部队直接从战斗信息取（battleGetArmyObject 对敌方有访问检查，客户端拿不到）
+		const BattleSide loserSide = CBattleInfoEssentials::otherSide(br.winner);
+		const auto wild = CultivationUI::wildExperience(hero, battle->getBattle()->getSideArmy(loserSide), br.casualties[loserSide]);
+		if(wild.voided > 0)
+		{
+			const std::string reason = LIBRARY->generaltexth->translate(wild.counted > 0 ? "cultivation.battleResult.voidedPart" : "cultivation.battleResult.voidedAll");
+			if(auto l = resultLabel(node["reason"], Point(), FONT_TINY, ETextAlignment::CENTERLEFT, Colors::WHITE, reason))
+				labels.push_back(l);
+		}
+	}
+
 	const JsonNode & bar = node["bar"];
 	if(!bar.isStruct())
 		return;
