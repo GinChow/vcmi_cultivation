@@ -68,10 +68,13 @@
 #include "../PlayerLocalState.h"
 #include "../../lib/gameState/CGameState.h"
 #include "../../lib/gameState/SThievesGuildInfo.h"
+#include "../../lib/gameState/InfoAboutArmy.h"
+#include "../../lib/CPlayerState.h"
 #include "../../lib/gameState/TavernHeroesPool.h"
 #include "../../lib/gameState/UpgradeInfo.h"
 #include "../../lib/texts/CGeneralTextHandler.h"
 #include "../../lib/texts/TextOperations.h"
+#include "../../lib/texts/MetaString.h"
 #include "../../lib/IGameSettings.h"
 #include "../../lib/ConditionalWait.h"
 #include "../../lib/CConfigHandler.h"
@@ -2088,13 +2091,27 @@ void CUniversityWindow::CItem::update()
 	level = std::make_shared<CLabel>(22, 57, FONT_SMALL, ETextAlignment::CENTER, Colors::WHITE, LIBRARY->generaltexth->translate("core.skilllev.0"));
 }
 
+/// 问道台（学府）水墨版布局：gameWindows.json 的 "university"."ink"（没有这节时按原版）
+static const JsonNode & universityInkLayout()
+{
+	return WidgetLayout::cached("config/widgets/gameWindows.json")["university"]["ink"];
+}
+
 CUniversityWindow::CUniversityWindow(const CGHeroInstance * _hero, BuildingID building, const IMarket * _market, const std::function<void()> & onWindowClosed)
-	: CWindowObject(PLAYER_COLORED_BORDERED_STATUSBAR, getUniversityBackground(_market->availableItemsIds(EMarketMode::RESOURCE_SKILL).size())),
+	: CWindowObject(universityInkLayout().isStruct() ? WidgetLayout::windowOptions(universityInkLayout()["window"], PLAYER_COLORED) : PLAYER_COLORED_BORDERED_STATUSBAR,
+		universityInkLayout().isStruct() ? ImagePath::fromJson(universityInkLayout()["background"]) : getUniversityBackground(_market->availableItemsIds(EMarketMode::RESOURCE_SKILL).size())),
 	hero(_hero),
 	onWindowClosed(onWindowClosed),
 	market(_market)
 {
 	OBJECT_CONSTRUCTION;
+	if(universityInkLayout().isStruct())
+	{
+		ink = true;
+		inkBuilding = building;
+		buildInk();
+		return;
+	}
 
 
 	std::string titleStr = LIBRARY->generaltexth->allTexts[602];
@@ -2156,8 +2173,257 @@ const CGHeroInstance * CUniversityWindow::getHero() const
 
 void CUniversityWindow::updateSecondarySkills()
 {
+	if(ink)
+	{
+		buildInk();
+		return;
+	}
 	for (auto const & item : items)
 		item->update();
+}
+
+/// 功法说明去掉首行“{名字}”
+static std::string inkSkillDescription(SecondarySkill skill, int level)
+{
+	std::string description = LIBRARY->skillh->getById(skill)->getDescriptionTranslated(level);
+	if(boost::starts_with(description, "{"))
+	{
+		const size_t end = description.find('}');
+		if(end != std::string::npos)
+			description.erase(0, end + 1);
+	}
+	boost::trim(description);
+	return description;
+}
+
+static std::string inkUniversityText(const std::string & key)
+{
+	return LIBRARY->generaltexth->translate("vcmi.inkUniversity." + key);
+}
+
+/// 水墨问道台（概念图 25，2026-12-14）。左栏：本处画面、修士圆脸与名字流派等级、已悟功法几门与图标、灵石；
+/// 右边：可传的几门功法卡（图标、名字、初级、效果首条、价钱；已会的压“已”印、学不了的变灰），点卡选中；
+/// 下面选中那门的说明与“学后占几格”，左下“离开”、右下“学习 · 价钱”。学完由 updateSecondarySkills 重建。
+void CUniversityWindow::buildInk()
+{
+	OBJECT_CONSTRUCTION;
+	inkParts.clear();
+	const JsonNode & layout = universityInkLayout();
+	auto num = [](const JsonNode & node, int fallback = 0) { return node.isNull() ? fallback : static_cast<int>(node.Float()); };
+	auto label = [this, &num](const JsonNode & node, const std::string & text, const Point & offset = Point(), int maxWidth = 0)
+	{
+		auto result = std::make_shared<CLabel>(num(node["x"]) + offset.x, num(node["y"]) + offset.y, WidgetLayout::font(node["font"], FONT_SMALL),
+			WidgetLayout::alignment(node["alignment"], ETextAlignment::TOPLEFT), WidgetLayout::color(node["color"], Colors::WHITE), text, maxWidth);
+		inkParts.push_back(result);
+		return result;
+	};
+	auto * cb = GAME->interface()->cb.get();
+	const int cost = cb->getSettings().getInteger(EGameSettings::MARKETS_UNIVERSITY_GOLD_COST);
+	const int gold = cb->getResourceAmount(EGameResID::GOLD);
+	const int maxSkills = cb->getSettings().getInteger(EGameSettings::HEROES_SKILL_PER_HERO);
+	const int knownCount = static_cast<int>(hero->secSkills.size());
+	std::vector<SecondarySkill> goods;
+	for(const auto & item : market->availableItemsIds(EMarketMode::RESOURCE_SKILL))
+		goods.push_back(item.as<SecondarySkill>());
+	auto learnable = [this](SecondarySkill skill) { return !hero->getSecSkillLevel(skill) && hero->canLearnSkill(skill); };
+	// 选中：上次选的还能学就留着，否则挑第一门能学的
+	if(inkSelected == SecondarySkill::NONE || std::find(goods.begin(), goods.end(), inkSelected) == goods.end() || !learnable(inkSelected))
+	{
+		inkSelected = goods.empty() ? SecondarySkill::NONE : goods.front();
+		for(const auto & skill : goods)
+			if(learnable(skill))
+			{
+				inkSelected = skill;
+				break;
+			}
+	}
+	std::weak_ptr<bool> token = inkAlive;
+
+	// 题字：宗门里用建筑名，野外学府用物件名；后跟一句
+	std::string titleText = inkUniversityText("title");
+	if(auto town = dynamic_cast<const CGTownInstance *>(market))
+	{
+		if(town->getTown()->buildings.count(inkBuilding))
+			titleText = town->getTown()->buildings.at(inkBuilding)->getNameTranslated();
+	}
+	else if(auto uni = dynamic_cast<const CGUniversity *>(market))
+		titleText = uni->getObjectName().toString(&GAME->translator());
+	auto title = label(layout["title"], titleText);
+	MetaString subtitle = MetaString::createFromRawString(inkUniversityText("subtitle"));
+	subtitle.replaceNumber(static_cast<int>(goods.size()));
+	subtitle.replaceRawString(TextOperations::formatMetric(cost, 6));
+	const JsonNode & subNode = layout["subtitle"];
+	label(subNode, subtitle.toString(&GAME->translator()), Point(num(layout["title"]["x"]) + static_cast<int>(title->getWidth()) + num(subNode["gap"]) - num(subNode["x"]), 0));
+	const JsonNode & closeNode = layout["close"];
+	inkParts.push_back(std::make_shared<CButton>(WidgetLayout::point(closeNode, Point()), AnimationPath::fromJson(closeNode["image"]), LIBRARY->generaltexth->zelp[632],
+		[this](){ close(); }));
+
+	// 左栏：本处画面（宗门建筑图标 / 野外物件图）居中放进框里
+	const Rect pictureArea = WidgetLayout::rect(layout["picture"], Rect());
+	std::shared_ptr<CIntObject> picture;
+	if(auto town = dynamic_cast<const CGTownInstance *>(market))
+		picture = std::make_shared<CAnimImage>(town->getTown()->faction->getId().toFaction()->town->clientInfo.buildingsIcons, inkBuilding.getNum());
+	else if(auto uni = dynamic_cast<const CGUniversity *>(market); uni && uni->appearance)
+		picture = std::make_shared<CAnimImage>(uni->appearance->animationFile, 0, 0, 0, 0, CShowableAnim::MAP_OBJECT_MODE);
+	if(picture)
+	{
+		picture->center(pos.topLeft() + pictureArea.center());
+		inkParts.push_back(picture);
+	}
+
+	// 修士：圆脸、名字、流派 · 几级
+	const JsonNode & faceNode = layout["face"];
+	const int faceSize = num(faceNode["size"], 47);
+	const Point faceAt = WidgetLayout::point(faceNode, Point());
+	if(auto under = InkHud::Sprite::read(faceNode["under"]).create())
+		inkParts.push_back(under);
+	if(auto round = InkHud::loadRoundFace(faceNode["faceDir"].String(), hero))
+		inkParts.push_back(std::make_shared<CCoverImage>(round, Rect(faceAt, Point(faceSize, faceSize))));
+	else
+	{
+		const int inner = faceSize * 82 / 100;
+		inkParts.push_back(std::make_shared<CCoverImage>(ENGINE->renderHandler().loadImage(AnimationPath::builtin("PortraitsLarge"), hero->getIconIndex(), 0, EImageBlitMode::COLORKEY),
+			Rect(faceAt + Point((faceSize - inner) / 2, (faceSize - inner) / 2), Point(inner, inner)), true));
+	}
+	label(layout["heroName"], GAME->translator().translate(hero->getNameTextID()));
+	MetaString heroLine = MetaString::createFromRawString(inkUniversityText("heroLine"));
+	heroLine.replaceRawString(hero->getHeroClass()->getNameTranslated());
+	heroLine.replaceRawString(WidgetLayout::chineseNumber(hero->level));
+	label(layout["heroLine"], heroLine.toString(&GAME->translator()));
+
+	// 已悟功法 n / 上限 与各门小图标（一排几枚，满了换行）
+	const JsonNode & known = layout["known"];
+	MetaString knownText = MetaString::createFromRawString(inkUniversityText("known"));
+	knownText.replaceNumber(knownCount);
+	knownText.replaceNumber(maxSkills);
+	label(known["label"], knownText.toString(&GAME->translator()));
+	const int perRow = num(known["perRow"], 5);
+	const int iconStep = num(known["step"], 34);
+	int index = 0;
+	for(const auto & entry : hero->secSkills)
+	{
+		const Point at(num(known["x"]) + iconStep * (index % perRow), num(known["y"]) + iconStep * (index / perRow));
+		inkParts.push_back(std::make_shared<CSecSkillPlace>(at, CSecSkillPlace::ImageSize::SMALL, entry.first, entry.second));
+		index++;
+	}
+	const int knownRows = std::max(1, (index + perRow - 1) / perRow);
+
+	// 灵石：接在功法图标下面
+	const JsonNode & goldNode = layout["gold"];
+	const int goldY = num(known["y"]) + iconStep * knownRows + num(goldNode["gap"]);
+	label(goldNode["label"], inkUniversityText("gold"), Point(0, goldY));
+	inkParts.push_back(std::make_shared<CAnimImage>(AnimationPath::builtin("SMALRES"), GameResID(GameResID::GOLD).getNum(), 0,
+		num(goldNode["icon"]["x"]), goldY + num(goldNode["icon"]["y"])));
+	label(goldNode["value"], TextOperations::formatMetric(gold, 8), Point(0, goldY));
+
+	// 择一门领悟
+	auto pick = label(layout["pick"], inkUniversityText("pick"));
+	const JsonNode & pickNote = layout["pickNote"];
+	label(pickNote, inkUniversityText("pickNote"), Point(static_cast<int>(pick->getWidth()) + num(pickNote["gap"]), 0));
+
+	// 功法卡
+	const JsonNode & cards = layout["cards"];
+	const int count = static_cast<int>(goods.size());
+	const int cardW = num(cards["w"]);
+	const int cardH = num(cards["h"]);
+	const int step = count > 0 ? std::min(num(cards["step"]), (num(cards["span"]) - cardW) / std::max(1, count - 1)) : 0;
+	for(int i = 0; i < count; ++i)
+	{
+		const SecondarySkill skill = goods[i];
+		const bool isKnown = hero->getSecSkillLevel(skill) > 0;
+		const bool canLearn = learnable(skill);
+		const bool on = skill == inkSelected && canLearn;
+		const Point at(num(cards["x"]) + step * i, num(cards["y"]));
+		inkParts.push_back(std::make_shared<CPicture>(ImagePath::fromJson(on ? cards["imageOn"] : canLearn ? cards["image"] : cards["imageOff"]), at));
+		const JsonNode & icon = cards["icon"];
+		auto iconImage = ENGINE->renderHandler().loadImage(AnimationPath::builtin("SECSK82"), skill.toSkill()->getIconIndex(0), 0, EImageBlitMode::COLORKEY);
+		if(!canLearn)
+			iconImage->setEffectColor(ColorRGBA(60, 56, 50, 255));
+		inkParts.push_back(std::make_shared<CCoverImage>(iconImage, Rect(at + Point(num(icon["dx"]), num(icon["dy"])), Point(num(icon["w"]), num(icon["h"])))));
+		const JsonNode & name = cards["name"];
+		auto nameLabel = label(name, skill.toEntity(LIBRARY)->getNameTranslated(), at + Point(cardW / 2, 0));
+		nameLabel->setColor(WidgetLayout::color(on ? name["colorOn"] : canLearn ? name["color"] : name["colorOff"], Colors::WHITE));
+		auto levelLabel = label(cards["level"], LIBRARY->generaltexth->translate("core.skilllev.0"), at + Point(cardW / 2, 0));
+		if(!canLearn)
+			levelLabel->setColor(WidgetLayout::color(cards["dimColor"], Colors::WHITE));
+		// 效果：说明的第一条
+		std::string effect = inkSkillDescription(skill, 1);
+		boost::replace_all(effect, "；", "\n");
+		boost::replace_all(effect, "。", "\n");
+		effect = effect.substr(0, effect.find('\n'));
+		const JsonNode & effectNode = cards["effect"];
+		inkParts.push_back(std::make_shared<CMultiLineLabel>(Rect(at + Point(num(effectNode["x"]), num(effectNode["y"])), Point(cardW - 2 * num(effectNode["x"]), num(effectNode["h"]))),
+			WidgetLayout::font(effectNode["font"], FONT_TINY), ETextAlignment::TOPCENTER, WidgetLayout::color(canLearn ? effectNode["color"] : cards["dimColor"], Colors::WHITE), effect));
+		const JsonNode & bottom = cards["bottom"];
+		if(isKnown)
+		{
+			const JsonNode & seal = cards["seal"];
+			inkParts.push_back(std::make_shared<CPicture>(ImagePath::fromJson(seal["image"]), at.x + num(seal["x"]), at.y + num(seal["y"])));
+			MetaString knownBy = MetaString::createFromRawString(inkUniversityText("knownBy"));
+			knownBy.replaceRawString(GAME->translator().translate(hero->getNameTextID()));
+			label(bottom, knownBy.toString(&GAME->translator()), at + Point(cardW / 2, 0))->setColor(WidgetLayout::color(cards["dimColor"], Colors::WHITE));
+		}
+		else if(!canLearn)
+			label(bottom, inkUniversityText(knownCount >= maxSkills ? "full" : "cannot"), at + Point(cardW / 2, 0))->setColor(WidgetLayout::color(cards["dimColor"], Colors::WHITE));
+		else
+		{
+			// 价钱：灵石图标 + 数，整体居中；灵石不够时数字转朱砂
+			const JsonNode & price = cards["price"];
+			const std::string value = TextOperations::formatMetric(cost, 6);
+			const EFonts font = WidgetLayout::font(price["font"], FONT_SMALL);
+			const int textW = static_cast<int>(ENGINE->renderHandler().loadFont(font)->getStringWidth(value));
+			const int iconW = num(price["iconW"], 20);
+			const int startX = at.x + (cardW - iconW - 4 - textW) / 2;
+			inkParts.push_back(std::make_shared<CAnimImage>(AnimationPath::builtin("SMALRES"), GameResID(GameResID::GOLD).getNum(), 0, startX, at.y + num(price["iconY"])));
+			inkParts.push_back(std::make_shared<CLabel>(startX + iconW + 4, at.y + num(price["y"]), font, ETextAlignment::TOPLEFT,
+				WidgetLayout::color(gold >= cost ? price["color"] : price["shortColor"], Colors::WHITE), value));
+		}
+		inkParts.push_back(std::make_shared<CInkHotspot>(Rect(at, Point(cardW, cardH)), [this, token, skill, canLearn]()
+		{
+			if(auto live = token.lock(); live && *live && canLearn)
+			{
+				inkSelected = skill;
+				buildInk();
+			}
+		}, [skill]()
+		{
+			CRClickPopup::createAndPush(LIBRARY->skillh->getById(skill)->getDescriptionTranslated(1), std::make_shared<CComponent>(ComponentType::SEC_SKILL, skill, 1));
+		}, skill.toEntity(LIBRARY)->getNameTranslated()));
+	}
+
+	// 选中那门的说明
+	const bool canLearnSelected = inkSelected != SecondarySkill::NONE && learnable(inkSelected);
+	if(inkSelected != SecondarySkill::NONE)
+	{
+		label(layout["detailTitle"], inkSelected.toEntity(LIBRARY)->getNameTranslated() + "　·　" + LIBRARY->generaltexth->translate("core.skilllev.0"));
+		std::string detail = inkSkillDescription(inkSelected, 1);
+		boost::replace_all(detail, "\n", " ");
+		MetaString after = MetaString::createFromRawString(inkUniversityText(canLearnSelected ? "after" : (hero->getSecSkillLevel(inkSelected) ? "afterKnown" : "afterCannot")));
+		after.replaceNumber(knownCount + 1);
+		after.replaceNumber(maxSkills);
+		detail += "\n" + after.toString(&GAME->translator());
+		const JsonNode & detailNode = layout["detail"];
+		inkParts.push_back(std::make_shared<CMultiLineLabel>(WidgetLayout::rect(detailNode, Rect()), WidgetLayout::font(detailNode["font"], FONT_SMALL), ETextAlignment::TOPLEFT,
+			WidgetLayout::color(detailNode["color"], Colors::WHITE), detail));
+	}
+
+	// 按钮：离开 / 学习 · 价钱（学不了或灵石不够时灰掉）
+	const JsonNode & leaveNode = layout["leave"];
+	inkParts.push_back(std::make_shared<CButton>(WidgetLayout::point(leaveNode, Point()), AnimationPath::fromJson(leaveNode["image"]), LIBRARY->generaltexth->zelp[632],
+		[this](){ close(); }, EShortcut::GLOBAL_CANCEL));
+	const JsonNode & learnNode = layout["learn"];
+	auto learn = std::make_shared<CButton>(WidgetLayout::point(learnNode, Point()), AnimationPath::fromJson(learnNode["image"]), CButton::tooltip(inkUniversityText("learn")),
+		[this, token]()
+		{
+			if(auto live = token.lock(); live && *live && inkSelected != SecondarySkill::NONE)
+				makeDeal(inkSelected);
+		}, EShortcut::GLOBAL_ACCEPT);
+	MetaString learnText = MetaString::createFromRawString(inkUniversityText("learnCost"));
+	learnText.replaceRawString(TextOperations::formatMetric(cost, 6));
+	learn->setTextOverlay(learnText.toString(&GAME->translator()), WidgetLayout::font(learnNode["font"], FONT_MEDIUM), WidgetLayout::color(learnNode["color"], Colors::WHITE));
+	learn->block(!canLearnSelected || gold < cost);
+	inkParts.push_back(learn);
+	redraw();
 }
 
 void CUniversityWindow::makeDeal(SecondarySkill skill)
@@ -2420,12 +2686,30 @@ bool CGarrisonWindow::holdsGarrison(const CArmedInstance * army)
 	return garr->upperArmy() == army || garr->lowerArmy() == army;
 }
 
+/// 点化台（山丘要塞）水墨版布局：gameWindows.json 的 "hillFort"."ink"（没有这节时按原版）
+static const JsonNode & hillFortInkLayout()
+{
+	return WidgetLayout::cached("config/widgets/gameWindows.json")["hillFort"]["ink"];
+}
+
+static std::string inkHillFortText(const std::string & key)
+{
+	return LIBRARY->generaltexth->translate("vcmi.inkHillFort." + key);
+}
+
 CHillFortWindow::CHillFortWindow(const CGHeroInstance * visitor, const CGObjectInstance * object)
-	: CWindowObject(PLAYER_COLORED, ImagePath::builtin("APHLFTBK")),
+	: CWindowObject(hillFortInkLayout().isStruct() ? WidgetLayout::windowOptions(hillFortInkLayout()["window"], PLAYER_COLORED) : PLAYER_COLORED,
+		hillFortInkLayout().isStruct() ? ImagePath::fromJson(hillFortInkLayout()["background"]) : ImagePath::builtin("APHLFTBK")),
 	fort(object),
 	hero(visitor)
 {
 	OBJECT_CONSTRUCTION;
+	if(hillFortInkLayout().isStruct())
+	{
+		ink = true;
+		buildInk();
+		return;
+	}
 
 	title = std::make_shared<CLabel>(325, 32, FONT_BIG, ETextAlignment::CENTER, Colors::YELLOW, fort->getObjectName().toString(&GAME->translator()));
 
@@ -2465,8 +2749,218 @@ bool CHillFortWindow::holdsGarrison(const CArmedInstance * army)
 	return hero == army;
 }
 
+/// 水墨点化台（概念图 26，2026-12-14）。七列（每队一列）：上面本队头像、名字，金箭头，下面点化后的头像（压“精”印）与名字，
+/// 价钱（缺的那项转朱砂并注“缺几”）、“点化”键；已是点化后的写“已点化”，点化不了的写一句，空格写“空”。
+/// 底部：全部点化（只算付得起的那几队）的总价、现有几样资源，左“离开”右“全部点化”。兵变了由 updateGarrisons 重建。
+void CHillFortWindow::buildInk()
+{
+	OBJECT_CONSTRUCTION;
+	inkParts.clear();
+	const JsonNode & layout = hillFortInkLayout();
+	auto num = [](const JsonNode & node, int fallback = 0) { return node.isNull() ? fallback : static_cast<int>(node.Float()); };
+	auto label = [this, &num](const JsonNode & node, const std::string & text, const Point & offset = Point(), int maxWidth = 0)
+	{
+		auto result = std::make_shared<CLabel>(num(node["x"]) + offset.x, num(node["y"]) + offset.y, WidgetLayout::font(node["font"], FONT_SMALL),
+			WidgetLayout::alignment(node["alignment"], ETextAlignment::TOPLEFT), WidgetLayout::color(node["color"], Colors::WHITE), text, maxWidth);
+		inkParts.push_back(result);
+		return result;
+	};
+	const TResources myRes = GAME->interface()->cb->getResourceAmount();
+	const std::string heroName = GAME->translator().translate(hero->getNameTextID());
+
+	// 题字与一句
+	auto title = label(layout["title"], fort->getObjectName().toString(&GAME->translator()));
+	MetaString subtitle = MetaString::createFromRawString(inkHillFortText("subtitle"));
+	subtitle.replaceRawString(heroName);
+	const JsonNode & subNode = layout["subtitle"];
+	label(subNode, subtitle.toString(&GAME->translator()), Point(num(layout["title"]["x"]) + static_cast<int>(title->getWidth()) + num(subNode["gap"]), 0));
+	const JsonNode & closeNode = layout["close"];
+	inkParts.push_back(std::make_shared<CButton>(WidgetLayout::point(closeNode, Point()), AnimationPath::fromJson(closeNode["image"]), CButton::tooltip(),
+		[this](){ close(); }, EShortcut::GLOBAL_ACCEPT));
+
+	// 兵格：阶位底色 + 头像 + 下半渐隐 + 人数
+	const JsonNode & grid = layout["grid"];
+	const int gridSize = num(grid["size"], 67);
+	auto addCreature = [this, &grid, gridSize, &num](const CCreature * creature, int count, const Point & at, bool upgraded)
+	{
+		const int tier = upgraded ? static_cast<int>(grid["frames"].Vector().size()) - 1 : InkHud::creatureTier(creature);
+		const auto & frames = grid["frames"].Vector();
+		if(tier >= 0 && tier < static_cast<int>(frames.size()))
+			inkParts.push_back(std::make_shared<CPicture>(ImagePath::fromJson(frames[tier]), at));
+		const int inset = num(grid["inset"], 3);
+		inkParts.push_back(std::make_shared<CCoverImage>(ENGINE->renderHandler().loadImage(AnimationPath::builtin("TWCRPORT"), creature->getIconIndex(), 0, EImageBlitMode::COLORKEY),
+			Rect(at + Point(inset, inset), Point(gridSize - inset * 2, gridSize - inset * 2))));
+		const auto & shades = grid["shades"].Vector();
+		if(tier >= 0 && tier < static_cast<int>(shades.size()))
+			inkParts.push_back(std::make_shared<CPicture>(ImagePath::fromJson(shades[tier]), at));
+		const JsonNode & countNode = grid["count"];
+		inkParts.push_back(std::make_shared<CLabel>(at.x + gridSize + num(countNode["x"], -4), at.y + gridSize + num(countNode["y"], -3), WidgetLayout::font(countNode["font"], FONT_SMALL),
+			ETextAlignment::BOTTOMRIGHT, WidgetLayout::color(countNode["color"], Colors::WHITE), TextOperations::formatMetric(count, 4)));
+	};
+	// 价钱一行：资源图标 + 数（缺的转朱砂并注“缺几”）
+	const JsonNode & priceNode = layout["price"];
+	auto addPrice = [this, &priceNode, &num, &myRes](GameResID res, int value, const Point & at, bool showShort, EFonts font)
+	{
+		inkParts.push_back(std::make_shared<CAnimImage>(AnimationPath::builtin("SMALRES"), res.getNum(), 0, at.x, at.y + num(priceNode["iconDy"])));
+		const bool lacking = showShort && myRes[res] < value;
+		auto amount = std::make_shared<CLabel>(at.x + num(priceNode["textDx"], 24), at.y, font, ETextAlignment::TOPLEFT,
+			WidgetLayout::color(lacking ? priceNode["shortColor"] : priceNode["color"], Colors::WHITE), TextOperations::formatMetric(value, 6));
+		inkParts.push_back(amount);
+		if(lacking)
+		{
+			MetaString lack = MetaString::createFromRawString(inkHillFortText("lack"));
+			lack.replaceNumber(value - myRes[res]);
+			inkParts.push_back(std::make_shared<CLabel>(amount->pos.x - pos.x + static_cast<int>(amount->getWidth()) + 3, at.y + num(priceNode["lackDy"], 2),
+				WidgetLayout::font(priceNode["lackFont"], FONT_TINY), ETextAlignment::TOPLEFT, WidgetLayout::color(priceNode["shortColor"], Colors::WHITE), lack.toString(&GAME->translator())));
+		}
+	};
+
+	const JsonNode & columns = layout["columns"];
+	const auto & columnX = columns["x"].Vector();
+	const int columnY = num(columns["y"]);
+	const int columnW = num(columns["w"]);
+	TResources jointSum;
+	std::set<GameResID> usedResources;
+	for(int i = 0; i < static_cast<int>(slotsCount); ++i)
+	{
+		const SlotID slot(i);
+		const Point at(i < static_cast<int>(columnX.size()) ? static_cast<int>(columnX[i].Float()) : 0, columnY);
+		const int center = at.x + columnW / 2;
+		State state = getState(slot);
+		currState[i] = state;
+		inkParts.push_back(std::make_shared<CPicture>(ImagePath::fromJson(state == State::EMPTY ? columns["emptyImage"] : columns["image"]), at));
+		if(state == State::EMPTY)
+		{
+			label(columns["empty"], inkHillFortText("empty"), Point(center, at.y));
+			continue;
+		}
+		const CStackInstance * stack = hero->getStackPtr(slot);
+		const CCreature * creature = stack->getCreature();
+		const int count = hero->getStackCount(slot);
+		addCreature(creature, count, at + WidgetLayout::point(columns["from"], Point()), false);
+		label(columns["fromName"], creature->getNameSingularTranslated(), Point(center, at.y), columnW - 6);
+
+		UpgradeInfo info(creature->getId());
+		GAME->interface()->cb->fillUpgradeInfo(hero, slot, info);
+		const bool upgradable = state == State::MAKE_UPGRADE || state == State::UNAFFORDABLE;
+		if(state == State::ALREADY_UPGRADED && !info.hasUpgrades())
+		{
+			// 点化后的形态（或本就无从点化）：看它是不是同阶别的兵种的点化结果（凡人入道成炼气这类跨阶的不算）
+			bool isUpgradeOfSomething = false;
+			for(const auto & other : LIBRARY->creh->objects)
+				if(other && other->upgrades.count(creature->getId()) && other->getLevel() == creature->getLevel())
+				{
+					isUpgradeOfSomething = true;
+					break;
+				}
+			if(isUpgradeOfSomething)
+			{
+				inkParts.push_back(std::make_shared<CPicture>(ImagePath::fromJson(columns["arrowDim"]["image"]), at.x + num(columns["arrowDim"]["x"]), at.y + num(columns["arrowDim"]["y"])));
+				addCreature(creature, count, at + WidgetLayout::point(columns["to"], Point()), true);
+				inkParts.push_back(std::make_shared<CPicture>(ImagePath::fromJson(columns["seal"]["image"]), at.x + num(columns["seal"]["x"]), at.y + num(columns["seal"]["y"])));
+				label(columns["done"], inkHillFortText("done"), Point(center, at.y));
+			}
+			else
+			{
+				label(columns["dash"], "—", Point(center, at.y));
+				inkParts.push_back(std::make_shared<CMultiLineLabel>(Rect(at + WidgetLayout::point(columns["note"], Point()), Point(columnW - 2 * num(columns["note"]["x"]), num(columns["note"]["h"], 40))),
+					WidgetLayout::font(columns["note"]["font"], FONT_TINY), ETextAlignment::TOPCENTER, WidgetLayout::color(columns["note"]["color"], Colors::WHITE), inkHillFortText("noUpgrade")));
+			}
+			continue;
+		}
+		if(state == State::UNAVAILABLE || !info.canUpgrade())
+		{
+			label(columns["dash"], "—", Point(center, at.y));
+			inkParts.push_back(std::make_shared<CMultiLineLabel>(Rect(at + WidgetLayout::point(columns["note"], Point()), Point(columnW - 2 * num(columns["note"]["x"]), num(columns["note"]["h"], 40))),
+				WidgetLayout::font(columns["note"]["font"], FONT_TINY), ETextAlignment::TOPCENTER, WidgetLayout::color(columns["note"]["color"], Colors::WHITE), inkHillFortText("unavailable")));
+			continue;
+		}
+
+		// 能点化：金箭头、点化后的头像与名字、价钱、“点化”键
+		const CCreature * target = info.getUpgrade().toCreature();
+		inkParts.push_back(std::make_shared<CPicture>(ImagePath::fromJson(columns["arrow"]["image"]), at.x + num(columns["arrow"]["x"]), at.y + num(columns["arrow"]["y"])));
+		addCreature(target, count, at + WidgetLayout::point(columns["to"], Point()), true);
+		inkParts.push_back(std::make_shared<CPicture>(ImagePath::fromJson(columns["seal"]["image"]), at.x + num(columns["seal"]["x"]), at.y + num(columns["seal"]["y"])));
+		label(columns["toName"], target->getNameSingularTranslated(), Point(center, at.y), columnW - 6);
+		const TResources cost = info.getUpgradeCosts() * count;
+		if(state == State::MAKE_UPGRADE)
+			jointSum += cost;
+		int row = 0;
+		// 灵石排第一（倒着数资源号）
+		for(int res = static_cast<int>(cost.size()) - 1; res >= 0 && row < 2; --res)
+		{
+			if(!cost[res])
+				continue;
+			addPrice(GameResID(res), cost[res], at + WidgetLayout::point(columns["cost"], Point()) + Point(0, num(columns["cost"]["step"]) * row), true,
+				WidgetLayout::font(priceNode["font"], FONT_SMALL));
+			usedResources.insert(GameResID(res));
+			row++;
+		}
+		if(row == 0)
+			label(columns["free"], LIBRARY->generaltexth->allTexts[344], Point(center, at.y));
+		const JsonNode & buttonNode = columns["button"];
+		auto button = std::make_shared<CButton>(at + WidgetLayout::point(buttonNode, Point()), AnimationPath::fromJson(buttonNode["image"]), CButton::tooltip(getTextForSlot(slot)),
+			[this, i](){ makeDeal(SlotID(i)); }, vstd::next(EShortcut::SELECT_INDEX_1, i));
+		button->block(state != State::MAKE_UPGRADE);
+		inkParts.push_back(button);
+	}
+
+	// 全部点化：只算付得起的那几队
+	bool anyUpgradable = false;
+	for(int i = 0; i < static_cast<int>(slotsCount); ++i)
+		anyUpgradable |= currState[i] == State::MAKE_UPGRADE;
+	currState[slotsCount] = !anyUpgradable ? State::ALREADY_UPGRADED : jointSum.canBeAfforded(myRes) ? State::MAKE_UPGRADE : State::UNAFFORDABLE;
+
+	const JsonNode & total = layout["total"];
+	label(total["label"], inkHillFortText("total"));
+	int x = num(total["x"]);
+	for(int res = static_cast<int>(jointSum.size()) - 1; res >= 0; --res)
+	{
+		if(!jointSum[res])
+			continue;
+		addPrice(GameResID(res), jointSum[res], Point(x, num(total["y"])), true, WidgetLayout::font(total["font"], FONT_MEDIUM));
+		x += num(total["step"]);
+	}
+	bool anyShort = false;
+	for(int i = 0; i < static_cast<int>(slotsCount); ++i)
+		anyShort |= currState[i] == State::UNAFFORDABLE;
+	if(!anyUpgradable)
+		label(total["none"], inkHillFortText(anyShort ? "totalShort" : "totalNone"));
+	else if(x == num(total["x"]))
+		label(total["none"], LIBRARY->generaltexth->allTexts[344]);
+
+	// 现有：本页用到的几样资源（没有要价时列灵石）
+	if(usedResources.empty())
+		usedResources.insert(GameResID(GameResID::GOLD));
+	std::string have;
+	for(auto it = usedResources.rbegin(); it != usedResources.rend(); ++it)
+	{
+		if(!have.empty())
+			have += "　·　";
+		have += it->toResource()->getNameTranslated() + " " + TextOperations::formatMetric(myRes[*it], 8);
+	}
+	MetaString haveText = MetaString::createFromRawString(inkHillFortText("have"));
+	haveText.replaceRawString(have);
+	label(layout["have"], haveText.toString(&GAME->translator()));
+
+	const JsonNode & leaveNode = layout["leave"];
+	inkParts.push_back(std::make_shared<CButton>(WidgetLayout::point(leaveNode, Point()), AnimationPath::fromJson(leaveNode["image"]), CButton::tooltip(),
+		[this](){ close(); }, EShortcut::GLOBAL_CANCEL));
+	const JsonNode & allNode = layout["upgradeAll"];
+	auto all = std::make_shared<CButton>(WidgetLayout::point(allNode, Point()), AnimationPath::fromJson(allNode["image"]), CButton::tooltip(LIBRARY->generaltexth->allTexts[432]),
+		[this](){ makeDeal(SlotID(slotsCount)); }, EShortcut::RECRUITMENT_UPGRADE_ALL);
+	all->block(currState[slotsCount] != State::MAKE_UPGRADE);
+	inkParts.push_back(all);
+	redraw();
+}
+
 void CHillFortWindow::updateGarrisons()
 {
+	if(ink)
+	{
+		buildInk();
+		return;
+	}
 	constexpr std::array slotImages = { "APHLF1R.DEF", "APHLF1Y.DEF", "APHLF1G.DEF" };
 	constexpr std::array allImages =  { "APHLF4R.DEF", "APHLF4Y.DEF", "APHLF4G.DEF" };
 
@@ -2659,13 +3153,19 @@ static const JsonNode & thievesGuildLayout()
 }
 
 CThievesGuildWindow::CThievesGuildWindow(const CGObjectInstance * _owner):
-	CWindowObject(WidgetLayout::windowOptions(thievesGuildLayout()["window"], PLAYER_COLORED | BORDERED), ImagePath::builtin("TpRank")),
+	CWindowObject(thievesGuildLayout()["ink"].isStruct() ? PLAYER_COLORED : WidgetLayout::windowOptions(thievesGuildLayout()["window"], PLAYER_COLORED | BORDERED),
+		thievesGuildLayout()["ink"].isStruct() ? ImagePath::fromJson(thievesGuildLayout()["ink"]["background"]) : ImagePath::builtin("TpRank")),
 	owner(_owner)
 {
 	OBJECT_CONSTRUCTION;
 
 	SThievesGuildInfo tgi; //info to be displayed
 	GAME->interface()->cb->getThievesGuildInfo(tgi, owner);
+	if(thievesGuildLayout()["ink"].isStruct())
+	{
+		buildInk(tgi);
+		return;
+	}
 
 	exitb = std::make_shared<CButton>(Point(748, 556), AnimationPath::builtin("TPMAGE1"), CButton::tooltip(LIBRARY->generaltexth->allTexts[600]), [&](){ close();}, EShortcut::GLOBAL_RETURN);
 	statusbar = CGStatusBar::create(3, 555, ImagePath::builtin("TStatBar.bmp"), 742);
@@ -2810,6 +3310,260 @@ CThievesGuildWindow::CThievesGuildWindow(const CGObjectInstance * _owner):
 
 		counter++;
 	}
+}
+
+static std::string inkGuildText(const std::string & key)
+{
+	return LIBRARY->generaltexth->translate("vcmi.inkGuild." + key);
+}
+
+/// 水墨天机阁（概念图 22，2026-12-14）。左栏各家宗门卡（最强修士圆脸、旗、阵营名、我方 / 盟友 / 敌、阵营首字印）与说明；
+/// 右边群雄榜：列是名次（第一、第二……），九行统计在名次格里插各家旗，座数不够的行写“需天机阁 N 座”；
+/// 下面三行按家（与左栏同序）：最强修士（圆脸、名字、流派与四维）、心性、最强兵种。底部注脚与“返回”。
+void CThievesGuildWindow::buildInk(const SThievesGuildInfo & tgi)
+{
+	const JsonNode & ink = thievesGuildLayout()["ink"];
+	auto * cb = GAME->interface()->cb.get();
+	const PlayerColor me = GAME->interface()->playerID;
+
+	const auto closeHint = CButton::tooltip(LIBRARY->generaltexth->allTexts[600]);
+	const JsonNode & backNode = ink["back"];
+	inkParts.push_back(std::make_shared<CButton>(WidgetLayout::point(backNode, Point()), AnimationPath::fromJson(backNode["image"]), closeHint,
+		[this](){ close(); }, EShortcut::GLOBAL_CANCEL));
+	const JsonNode & closeNode = ink["close"];
+	exitb = std::make_shared<CButton>(WidgetLayout::point(closeNode, Point()), AnimationPath::fromJson(closeNode["image"]), closeHint,
+		[this](){ close(); }, EShortcut::GLOBAL_RETURN);
+
+	auto label = [this](const JsonNode & node, const std::string & text, const Point & offset = Point(), int maxWidth = 0)
+	{
+		auto result = std::make_shared<CLabel>(static_cast<int>(node["x"].Float()) + offset.x, static_cast<int>(node["y"].Float()) + offset.y,
+			WidgetLayout::font(node["font"], FONT_SMALL), WidgetLayout::alignment(node["alignment"], ETextAlignment::TOPLEFT),
+			WidgetLayout::color(node["color"], Colors::WHITE), text, maxWidth);
+		inkParts.push_back(result);
+		return result;
+	};
+	auto format = [](const std::string & key, std::vector<int> numbers, std::vector<std::string> strings = {})
+	{
+		MetaString text = MetaString::createFromRawString(inkGuildText(key));
+		for(const auto & s : strings)
+			text.replaceRawString(s);
+		for(int n : numbers)
+			text.replaceNumber(n);
+		return text.toString(&GAME->translator());
+	};
+
+	// 座数：酒肆 / 宗门里的天机阁按本方天机阁座数看；贼窝一览无遗
+	const bool den = owner && owner->ID == Obj::DEN_OF_THIEVES;
+	const int guilds = den ? 20 : cb->getPlayerState(me)->valOfBonuses(BonusType::THIEVES_GUILD_ACCESS);
+	std::string ownerName;
+	if(const auto * town = dynamic_cast<const CGTownInstance *>(owner))
+		ownerName = LIBRARY->generaltexth->translate(town->getNameTextID());
+	else if(owner)
+		ownerName = owner->getObjectName().toString(&GAME->translator());
+	label(ink["subtitle"], den ? format("subtitleDen", {}, {ownerName}) : format("subtitle", {guilds}, {ownerName}));
+
+	// 各家颜色：玩家色号 → 水墨色（旗图按同一顺序出了 8 帧）
+	const JsonNode & palette = ink["playerColors"];
+	auto playerColor = [&palette](PlayerColor color)
+	{
+		const int index = color.getNum();
+		return index >= 0 && index < static_cast<int>(palette.Vector().size()) ? WidgetLayout::color(palette.Vector()[index], Colors::WHITE) : Colors::WHITE;
+	};
+	const AnimationPath flags = AnimationPath::fromJson(ink["flags"]["image"]);
+	const Point flagSize(static_cast<int>(ink["flags"]["w"].Float()), static_cast<int>(ink["flags"]["h"].Float()));
+
+	auto factionOf = [cb](PlayerColor color) -> const Faction *
+	{
+		const auto & infos = cb->getStartInfo()->playerInfos;
+		auto it = infos.find(color);
+		if(it == infos.end() || !it->second.castle.hasValue())
+			return nullptr;
+		return it->second.castle.toEntity(LIBRARY);
+	};
+	const std::string faceDir = ink["faceDir"].String();
+	auto addFace = [this, &faceDir](const InfoAboutHero & hero, const Rect & area)
+	{
+		if(auto round = InkHud::loadRoundFace(faceDir, hero.portraitSource.hasValue() ? hero.portraitSource.toHeroType() : nullptr))
+			inkParts.push_back(std::make_shared<CCoverImage>(round, area));
+		else
+		{
+			const int inner = area.w * 82 / 100;
+			inkParts.push_back(std::make_shared<CCoverImage>(ENGINE->renderHandler().loadImage(AnimationPath::builtin("PortraitsLarge"), hero.getIconIndex(), 0, EImageBlitMode::COLORKEY),
+				Rect(area.topLeft() + Point((area.w - inner) / 2, (area.h - inner) / 2), Point(inner, inner)), true));
+		}
+	};
+	auto heroDetail = [&format](const InfoAboutHero & hero)
+	{
+		std::string text = hero.hclass ? hero.hclass->getNameTranslated() : std::string();
+		if(hero.details && hero.details->primskills.size() >= 4)
+		{
+			const auto & p = hero.details->primskills;
+			text += (text.empty() ? "" : "　") + format("prim", {p[0], p[1], p[2], p[3]});
+		}
+		return text;
+	};
+
+	// 左栏：各家宗门卡（多于 6 家时用矮卡）
+	const JsonNode & players = ink["players"];
+	const bool compact = tgi.playerColors.size() > static_cast<size_t>(players["maxFull"].Float());
+	const JsonNode & card = compact ? players["compact"] : players["full"];
+	const int cardX = static_cast<int>(players["x"].Float());
+	const int cardW = static_cast<int>(players["w"].Float());
+	const int cardH = static_cast<int>(card["h"].Float());
+	const int cardStep = static_cast<int>(card["step"].Float());
+	int cardY = static_cast<int>(players["y"].Float());
+	for(const PlayerColor & color : tgi.playerColors)
+	{
+		const bool mine = color == me;
+		const ColorRGBA tint = playerColor(color);
+		inkParts.push_back(std::make_shared<TransparentFilledRectangle>(Rect(cardX, cardY, cardW, cardH), WidgetLayout::color(players["fill"], ColorRGBA(14, 13, 12, 153))));
+		if(mine)
+			inkParts.push_back(std::make_shared<TransparentFilledRectangle>(Rect(cardX, cardY, cardW, cardH), ColorRGBA(0, 0, 0, 0), WidgetLayout::color(players["ownLine"], ColorRGBA(232, 191, 98, 128))));
+		inkParts.push_back(std::make_shared<TransparentFilledRectangle>(Rect(cardX, cardY, static_cast<int>(players["bar"].Float()), cardH), tint));
+
+		const Point at(cardX, cardY);
+		const int faceSize = static_cast<int>(card["face"]["size"].Float());
+		const Rect faceArea(at + WidgetLayout::point(card["face"], Point()), Point(faceSize, faceSize));
+		auto best = tgi.colorToBestHero.find(color);
+		if(best != tgi.colorToBestHero.end() && best->second.portraitSource.hasValue())
+			addFace(best->second, faceArea);
+		else
+			inkParts.push_back(std::make_shared<TransparentFilledRectangle>(faceArea, ColorRGBA(255, 255, 255, 12)));
+		inkParts.push_back(std::make_shared<CAnimImage>(flags, color.getNum(), 0, cardX + static_cast<int>(card["flag"]["x"].Float()), cardY + static_cast<int>(card["flag"]["y"].Float())));
+
+		const Faction * faction = factionOf(color);
+		const std::string name = faction ? faction->getNameTranslated() : inkGuildText("unknownSect");
+		label(card["name"], name, at, static_cast<int>(card["seal"]["x"].Float()) - static_cast<int>(card["name"]["x"].Float()) - 4);
+		const PlayerRelations relation = cb->getPlayerRelations(me, color);
+		const std::string relationKey = relation == PlayerRelations::SAME_PLAYER ? "own" : relation == PlayerRelations::ALLIES ? "ally" : "enemy";
+		auto relationLabel = label(card["relation"], inkGuildText("relation." + relationKey), at);
+		relationLabel->setColor(WidgetLayout::color(players["relationColors"][relationKey], Colors::WHITE));
+
+		// 阵营首字印
+		if(!name.empty())
+		{
+			const JsonNode & seal = card["seal"];
+			const int size = static_cast<int>(seal["size"].Float());
+			const Rect sealArea(at + WidgetLayout::point(seal, Point()), Point(size, size));
+			inkParts.push_back(std::make_shared<TransparentFilledRectangle>(sealArea, tint, ColorRGBA(255, 230, 200, 90)));
+			const std::string first = name.substr(0, TextOperations::getUnicodeCharacterSize(name[0]));
+			inkParts.push_back(std::make_shared<CLabel>(sealArea.center().x, sealArea.center().y, WidgetLayout::font(seal["font"], FONT_SMALL), ETextAlignment::CENTER,
+				WidgetLayout::color(seal["color"], Colors::WHITE), first));
+		}
+		cardY += cardStep;
+	}
+	const JsonNode & note = ink["note"];
+	inkParts.push_back(std::make_shared<CMultiLineLabel>(Rect(cardX, cardY + static_cast<int>(note["dy"].Float()), cardW, static_cast<int>(note["h"].Float())),
+		WidgetLayout::font(note["font"], FONT_TINY), ETextAlignment::TOPLEFT, WidgetLayout::color(note["color"], Colors::WHITE), inkGuildText("note")));
+
+	// 右边群雄榜：列 = 名次。四家以内每列等宽 step，多了按表宽均分
+	const JsonNode & table = ink["table"];
+	const int columns = static_cast<int>(tgi.playerColors.size());
+	const int tableX = static_cast<int>(table["x"].Float());
+	const int tableW = static_cast<int>(table["w"].Float());
+	const int step = std::min(static_cast<int>(table["step"].Float()), columns > 0 ? tableW / columns : tableW);
+	auto columnCenter = [tableX, step](int column) { return tableX + step * column + step / 2; };
+	for(int column = 0; column < columns; ++column)
+		label(table["header"], "第" + WidgetLayout::chineseNumber(column + 1), Point(columnCenter(column), 0));
+
+	constexpr std::vector< std::vector< PlayerColor > > SThievesGuildInfo::* fields[] =
+		{ &SThievesGuildInfo::numOfTowns, &SThievesGuildInfo::numOfHeroes,       &SThievesGuildInfo::gold,
+		  &SThievesGuildInfo::woodOre,    &SThievesGuildInfo::mercSulfCrystGems, &SThievesGuildInfo::obelisks,
+		  &SThievesGuildInfo::artifacts,  &SThievesGuildInfo::army,              &SThievesGuildInfo::income };
+	constexpr int fieldLevels[] = {0, 0, 2, 2, 3, 3, 4, 4, 5};   // 各行要几座天机阁（CGameState::obtainPlayersStats）
+	const JsonNode & rows = ink["rows"];
+	const int rowTop = static_cast<int>(rows["y"].Float());
+	const int rowStep = static_cast<int>(rows["step"].Float());
+	const int flagGap = static_cast<int>(ink["flags"]["gap"].Float());
+	const int lockedCenter = tableX + std::max(columns, 2) * step / 2;
+	for(int row = 0; row < static_cast<int>(std::size(fields)); ++row)
+	{
+		const int y = rowTop + rowStep * row;
+		const auto & places = tgi.*fields[row];
+		label(rows["label"], inkGuildText("row." + std::to_string(row)), Point(0, y))->setColor(
+			WidgetLayout::color(places.empty() ? rows["lockedLabelColor"] : rows["label"]["color"], Colors::WHITE));
+		if(places.empty())
+		{
+			label(rows["locked"], format("needGuilds", {fieldLevels[row]}), Point(lockedCenter, y));
+			continue;
+		}
+		for(int place = 0; place < static_cast<int>(places.size()) && place < columns; ++place)
+		{
+			// 同名次并列：一排旗居中，太多时收紧间距
+			const int count = static_cast<int>(places[place].size());
+			const int spacing = count > 1 ? std::min(flagSize.x + flagGap, (step - 8 - flagSize.x) / (count - 1)) : 0;
+			int x = columnCenter(place) - (flagSize.x + spacing * (count - 1)) / 2;
+			for(const PlayerColor & color : places[place])
+			{
+				inkParts.push_back(std::make_shared<CAnimImage>(flags, color.getNum(), 0, x, y + static_cast<int>(rows["flagDy"].Float())));
+				x += spacing;
+			}
+		}
+	}
+
+	// 按家三行：最强修士、心性、最强兵种（列与左栏同序）。列太窄时只画头像，名字放右键
+	const bool narrow = step < static_cast<int>(table["narrowBelow"].Float());
+	const JsonNode & heroRow = ink["heroRow"];
+	label(heroRow["label"], inkGuildText("row.hero"));
+	const JsonNode & characterRow = ink["characterRow"];
+	label(characterRow["label"], inkGuildText("row.character"));
+	const JsonNode & creatureRow = ink["creatureRow"];
+	label(creatureRow["label"], inkGuildText("row.creature"));
+	if(tgi.colorToBestHero.empty())
+		label(heroRow["locked"], format("needGuilds", {1}), Point(lockedCenter, 0));
+	if(tgi.personality.empty())
+		label(characterRow["locked"], format("needGuilds", {3}), Point(lockedCenter, 0));
+	if(tgi.bestCreature.empty())
+		label(creatureRow["locked"], format("needGuilds", {4}), Point(lockedCenter, 0));
+
+	for(int column = 0; column < columns; ++column)
+	{
+		const PlayerColor color = tgi.playerColors[column];
+		const int center = columnCenter(column);
+		auto best = tgi.colorToBestHero.find(color);
+		if(best != tgi.colorToBestHero.end() && best->second.portraitSource.hasValue())
+		{
+			const InfoAboutHero & hero = best->second;
+			const JsonNode & face = heroRow["face"];
+			const int size = static_cast<int>(face["size"].Float());
+			const Point faceAt(narrow ? center - size / 2 : center + static_cast<int>(face["dx"].Float()), static_cast<int>(face["y"].Float()));
+			addFace(hero, Rect(faceAt, Point(size, size)));
+			inkParts.push_back(std::make_shared<CAnimImage>(flags, color.getNum(), 0, faceAt.x + size - flagSize.x / 2, faceAt.y + static_cast<int>(heroRow["flagDy"].Float())));
+			const std::string name = hero.name.toString(&GAME->translator());
+			const std::string detail = heroDetail(hero);
+			if(!narrow)
+			{
+				label(heroRow["name"], name, Point(center, 0), step - static_cast<int>(heroRow["name"]["x"].Float()) - step / 2 - 4);
+				label(heroRow["detail"], detail, Point(center, 0), step - static_cast<int>(heroRow["detail"]["x"].Float()) - step / 2 - 4);
+			}
+			inkParts.push_back(std::make_shared<CInkHotspot>(Rect(faceAt, Point(size, size)), nullptr,
+				[name, detail](){ CRClickPopup::createAndPush(name + "\n" + detail); }, name));
+		}
+		auto character = tgi.personality.find(color);
+		if(character != tgi.personality.end())
+		{
+			const std::string key = character->second == EAiTactic::NONE ? "none" : character->second == EAiTactic::WARRIOR ? "warrior"
+				: character->second == EAiTactic::BUILDER ? "builder" : character->second == EAiTactic::EXPLORER ? "explorer" : "random";
+			label(characterRow["value"], inkGuildText("character." + key), Point(center, 0), step - 6);
+		}
+		auto creature = tgi.bestCreature.find(color);
+		if(creature != tgi.bestCreature.end() && creature->second != CreatureID::NONE)
+		{
+			const JsonNode & portrait = creatureRow["portrait"];
+			const int size = static_cast<int>(portrait["size"].Float());
+			const Point at(narrow ? center - size / 2 : center + static_cast<int>(portrait["dx"].Float()), static_cast<int>(portrait["y"].Float()));
+			inkParts.push_back(std::make_shared<CCoverImage>(ENGINE->renderHandler().loadImage(AnimationPath::builtin("TWCRPORT"), creature->second.toCreature()->getIconIndex(), 0, EImageBlitMode::COLORKEY),
+				Rect(at, Point(size, size))));
+			inkParts.push_back(std::make_shared<TransparentFilledRectangle>(Rect(at, Point(size, size)), ColorRGBA(0, 0, 0, 0), WidgetLayout::color(portrait["line"], ColorRGBA(232, 191, 98, 110))));
+			inkParts.push_back(std::make_shared<CAnimImage>(flags, color.getNum(), 0, at.x + size - flagSize.x / 2, at.y + static_cast<int>(creatureRow["flagDy"].Float())));
+			const std::string name = creature->second.toCreature()->getNameSingularTranslated();
+			if(!narrow)
+				label(creatureRow["name"], name, Point(center, 0), step - static_cast<int>(creatureRow["name"]["x"].Float()) - step / 2 - 4);
+			inkParts.push_back(std::make_shared<CInkHotspot>(Rect(at, Point(size, size)), nullptr,
+				[name](){ CRClickPopup::createAndPush(name); }, name));
+		}
+	}
+	label(ink["foot"], inkGuildText("foot"));
 }
 
 CObjectListWindow::CItem::CItem(CObjectListWindow * _parent, size_t _id, std::string _text)

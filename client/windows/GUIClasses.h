@@ -463,6 +463,14 @@ class CUniversityWindow final : public CStatusbarWindow, public IMarketHolder
 
 	std::function<void()> onWindowClosed;
 
+	/// 水墨版（概念图 25，gameWindows.json "university"."ink"）：一窗里选功法、看说明、学习
+	bool ink = false;
+	BuildingID inkBuilding;
+	SecondarySkill inkSelected = SecondarySkill::NONE;
+	std::shared_ptr<bool> inkAlive = std::make_shared<bool>(true);
+	std::vector<std::shared_ptr<CIntObject>> inkParts;
+	void buildInk();
+
 public:
 	static ImagePath getUniversityBackground(size_t skillCount);
 	static ImagePath getUniversityConfirmBackground(int costElements);
@@ -553,6 +561,11 @@ private:
 
 	std::shared_ptr<CGarrisonInt> garr;
 
+	/// 水墨版（概念图 26，gameWindows.json "hillFort"."ink"）
+	bool ink = false;
+	std::vector<std::shared_ptr<CIntObject>> inkParts;
+	void buildInk();
+
 	std::string getDefForSlot(SlotID slot);
 	std::string getTextForSlot(SlotID slot);
 
@@ -563,6 +576,8 @@ public:
 	void updateGarrisons() override;//update buttons after garrison changes
 	bool holdsGarrison(const CArmedInstance * army) override;
 };
+
+struct SThievesGuildInfo;
 
 class CThievesGuildWindow : public CStatusbarWindow
 {
@@ -584,6 +599,10 @@ class CThievesGuildWindow : public CStatusbarWindow
 	std::vector<std::shared_ptr<CLabel>> primSkillValues;
 	std::vector<std::shared_ptr<CAnimImage>> bestCreatures;
 	std::vector<std::shared_ptr<CLabel>> personalities;
+
+	/// 水墨整屏版（概念图 22）：gameWindows.json "thievesGuild"."ink" 有时用
+	std::vector<std::shared_ptr<CIntObject>> inkParts;
+	void buildInk(const SThievesGuildInfo & tgi);
 public:
 	CThievesGuildWindow(const CGObjectInstance * _owner);
 };
