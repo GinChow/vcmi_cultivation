@@ -68,6 +68,42 @@ TResources SeclusionBehavior::reservation(const Nullkiller * aiNk)
 	return TResources();
 }
 
+TResources SeclusionBehavior::breakthroughDemand(const Nullkiller * aiNk)
+{
+	const auto rules = CultivationLogic::rules(*aiNk->cc);
+	if(!rules->heroCultivationEnabled())
+		return TResources();
+	const CGHeroInstance * best = nullptr;
+	for(const auto * hero : aiNk->cc->getHeroesInfo())
+	{
+		if(!CultivationLogic::heroCultivates(*rules, hero) || hero->cultivation.inSeclusion())
+			continue;
+		if(CultivationLogic::heroRealm(*rules, hero) + 1 >= std::min<int>(rules->realmCount(), rules->heroBreakthrough.size()))
+			continue;
+		if(hero->cultivation.progress * 100 < rules->heroMaxProgress * NEAR_FULL_PERCENT)
+			continue;
+		if(!best || CultivationLogic::heroRealm(*rules, hero) > CultivationLogic::heroRealm(*rules, best)
+			|| (CultivationLogic::heroRealm(*rules, hero) == CultivationLogic::heroRealm(*rules, best) && hero->cultivation.progress > best->cultivation.progress))
+			best = hero;
+	}
+	if(!best)
+		return TResources();
+	for(const auto * town : aiNk->cc->getTownsInfo())
+	{
+		if(auto cost = breakthroughCost(aiNk, best, town))
+		{
+			TResources demand = *cost;
+			if(readyForBreakthrough(aiNk, best))
+			{
+				demand -= aiNk->cc->getResourceAmount();
+				demand.positive();
+			}
+			return demand;
+		}
+	}
+	return TResources();
+}
+
 bool SeclusionBehavior::townThreatened(const Nullkiller * aiNk, const CGTownInstance * town)
 {
 	const auto & threat = aiNk->dangerHitMap->getTileThreat(town->visitablePos()).fastestDanger;

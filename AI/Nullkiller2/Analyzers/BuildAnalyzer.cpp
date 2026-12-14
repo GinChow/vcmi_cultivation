@@ -14,6 +14,7 @@
 #include "../../../lib/entities/building/CBuilding.h"
 #include "../../../lib/IGameSettings.h"
 #include "../AIUtility.h"
+#include "../Behaviors/SeclusionBehavior.h"
 
 namespace NK2AI
 {
@@ -89,6 +90,16 @@ void BuildAnalyzer::update()
 		for(const auto & biToBuild : tdi.toBuild)
 			logAi->trace("Building preferences %s", biToBuild.toString());
 #endif
+	}
+
+	// 修仙英雄突破要的材料也算进“需要的资源”（P4 境界节奏），这样占矿、捡资源、市场交易都会往缺的材料上偏。
+	// 不加进各城的建造清单，城建判断不受影响
+	const TResources breakthrough = Goals::SeclusionBehavior::breakthroughDemand(aiNk);
+	if(!breakthrough.empty())
+	{
+		requiredResources += breakthrough;
+		totalDevelopmentCost += breakthrough;
+		logAi->trace("Breakthrough materials wanted: %s", breakthrough.toString());
 	}
 
 	std::ranges::sort(developmentInfos, [](const TownDevelopmentInfo & tdi1, const TownDevelopmentInfo & tdi2) -> bool

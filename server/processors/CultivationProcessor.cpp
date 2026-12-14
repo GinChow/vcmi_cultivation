@@ -971,12 +971,28 @@ void CultivationProcessor::advanceHeroes(PlayerColor player)
 		if(changed)
 			sendHero(hero, state);
 
-		logGlobal->info("Cultivation hero: %s day %d realm %d progress %d/%d mana %d/%d sectTown %d seclusion %d stats %d/%d/%d/%d owner %d",
+		// 修为已满、还能突破时记下这家现在付不付得起闭关费用、缺什么（跑局统计“满修为缺材料”，境界节奏方案）
+		std::string afford;
+		if(!hero->cultivation.inSeclusion() && hero->cultivation.progress >= r->heroMaxProgress
+			&& CultivationLogic::heroRealm(*r, hero) + 1 < std::min<int>(r->realmCount(), r->heroBreakthrough.size()))
+		{
+			const PlayerState * owner = gameHandler->gameInfo().getPlayerState(hero->getOwner(), false);
+			for(const auto * town : owner ? owner->getTowns() : std::vector<const CGTownInstance *>())
+			{
+				if(!CultivationLogic::isCultivationTown(town))
+					continue;
+				ResourceSet missing = CultivationLogic::breakthroughCost(hero, town) - owner->resources;
+				missing.positive();
+				afford = missing.empty() ? " afford 1" : " afford 0 missing " + missing.toString();
+				break;
+			}
+		}
+		logGlobal->info("Cultivation hero: %s day %d realm %d progress %d/%d mana %d/%d sectTown %d seclusion %d stats %d/%d/%d/%d owner %d%s",
 			hero->getNameTextID(), gameHandler->gameInfo().getCalendar().getCurrentDay(), CultivationLogic::heroRealm(*r, hero), hero->cultivation.progress, r->heroMaxProgress,
 			hero->mana, hero->manaLimit(), sectTown ? 1 : 0, hero->cultivation.seclusionTurnsLeft,
 			// 四维记英雄自身的（不含法宝等临时来源）：法宝当天捡到 / 交出时，突破核对不会被它干扰（P4）
 			hero->getBasePrimarySkillValue(PrimarySkill::ATTACK), hero->getBasePrimarySkillValue(PrimarySkill::DEFENSE),
-			hero->getBasePrimarySkillValue(PrimarySkill::SPELL_POWER), hero->getBasePrimarySkillValue(PrimarySkill::KNOWLEDGE), hero->getOwner().getNum());
+			hero->getBasePrimarySkillValue(PrimarySkill::SPELL_POWER), hero->getBasePrimarySkillValue(PrimarySkill::KNOWLEDGE), hero->getOwner().getNum(), afford);
 	}
 }
 
