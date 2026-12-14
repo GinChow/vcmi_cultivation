@@ -339,6 +339,14 @@ CultivationRules::CultivationRules(const JsonNode & config)
 	researchProjects = parseIntVector(researchNode["projects"]);
 	researchHeroBonusPercent = static_cast<int>(researchNode["heroBonusPercent"].Integer());
 	researchHeroRealmBonus = static_cast<int>(researchNode["heroRealmBonus"].Integer());
+	researchRealmHeroReq.assign(stages.size(), -1);
+	for(const auto & [key, value] : researchNode["realmHeroReq"].Struct())
+	{
+		int realm = realmIndexByKey(config["realms"], key);
+		int req = realmIndexByKey(config["realms"], value.String());
+		if(realm > 0 && realm < static_cast<int>(researchRealmHeroReq.size()) && req >= 0)
+			researchRealmHeroReq[realm] = req;
+	}
 
 	transfer.resize(stages.size());
 	for(const auto & t : config["transfer"].Vector())

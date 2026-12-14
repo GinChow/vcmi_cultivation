@@ -58,7 +58,7 @@ public:
 	/// 功法解锁表里 fromRealm..toRealm（含两端）各境界的功法（《英雄技能体系》第三节），按境界顺序
 	static std::vector<SecondarySkill> heroTechniques(const CultivationRules & rules, int school, int fromRealm, int toRealm);
 	static int maxHeroRealm(const IGameInfoCallback & cb, PlayerColor player);
-	/// 本宗英雄能撑起的研究境界上限：英雄最高境界 + researchHeroRealmBonus（研究资格还要再和藏经阁取小）
+	/// 本宗英雄能撑起的研究境界上限：要求英雄境界（research.realmHeroReq，没配时为境界 − heroRealmBonus）不超过英雄最高境界的最高一境（研究资格还要再和藏经阁取小）
 	static int researchHeroCap(const IGameInfoCallback & cb, PlayerColor player);
 	static int maxLibraryLevel(const IGameInfoCallback & cb, PlayerColor player);
 	static int researchSlots(const IGameInfoCallback & cb, PlayerColor player);

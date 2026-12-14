@@ -184,7 +184,14 @@ int CultivationLogic::maxHeroRealm(const IGameInfoCallback & cb, PlayerColor pla
 int CultivationLogic::researchHeroCap(const IGameInfoCallback & cb, PlayerColor player)
 {
 	const int realm = maxHeroRealm(cb, player);
-	return realm > 0 ? realm + rules(cb)->researchHeroRealmBonus : 0;
+	if(realm <= 0)
+		return 0;
+	auto r = rules(cb);
+	int cap = 0;
+	for(int research = 1; research < r->realmCount(); ++research)
+		if(r->researchHeroRequirement(research) <= realm)
+			cap = research;
+	return cap;
 }
 
 int CultivationLogic::maxLibraryLevel(const IGameInfoCallback & cb, PlayerColor player)

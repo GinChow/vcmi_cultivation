@@ -189,7 +189,16 @@ public:
 	std::vector<int> researchSpeedPercent; ///< 藏经阁 1–5 级
 	std::vector<int> researchProjects; ///< 藏经阁 1–5 级
 	int researchHeroBonusPercent = 0;
-	int researchHeroRealmBonus = 0; ///< 研究资格 = min(本宗英雄最高境界 + 这个数, 藏经阁)（2026-12-14 境界节奏方案 R1 取 1）
+	int researchHeroRealmBonus = 0; ///< 研究资格 = min(本宗英雄最高境界 + 这个数, 藏经阁)（2026-12-14 境界节奏方案 R1 取 1）；realmHeroReq 有值时不用
+	/// 研究各境界要求本宗英雄至少到的境界，下标 = 研究的境界，-1 = 没配、用 heroRealmBonus（规则表 research.realmHeroReq：{"spirit": "core", ...}；2026-12-14 用户拍板：研究化神只要金丹英雄，其余仍是低一境）
+	std::vector<int> researchRealmHeroReq;
+	/// 研究某境界要求的英雄境界
+	int researchHeroRequirement(int realm) const
+	{
+		if(realm >= 0 && realm < static_cast<int>(researchRealmHeroReq.size()) && researchRealmHeroReq[realm] >= 0)
+			return researchRealmHeroReq[realm];
+		return realm - researchHeroRealmBonus;
+	}
 
 	std::vector<TransferStage> transfer; ///< 下标 = 境界（[0] 为空）
 	std::vector<Mercenary> mercenaries;

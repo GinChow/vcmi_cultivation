@@ -97,6 +97,19 @@ std::string realmName(int realm)
 	return realm >= 0 && realm < static_cast<int>(names.size()) ? names[realm] : std::to_string(realm);
 }
 
+/// 研究资格里英雄境界的要求（按规则表 research.realmHeroReq 生成）：一般是“修士低一境”，例外逐条写出，如“化神只需金丹修士”
+static std::string researchHeroRule(const CultivationRules & rules)
+{
+	std::string result = "各境需修士低一境";
+	for(int realm = 1; realm < rules.realmCount(); ++realm)
+	{
+		const int req = rules.researchHeroRequirement(realm);
+		if(req != realm - 1)
+			result += "，" + realmName(realm) + "只需" + realmName(std::max(1, req)) + "修士";
+	}
+	return result;
+}
+
 static const JsonNode & skinNode()
 {
 	return WidgetLayout::cached("config/widgets/cultivationWindows.json");
@@ -788,7 +801,7 @@ void CultivationResearchWindow::rebuildSkinned()
 
 	paint.title(pos.w, "藏经阁 · " + numeral(level) + "层");
 	paint.text(pos.w / 2, 70, "立项 " + std::to_string(used) + " / " + std::to_string(slots) + "（全宗合计） · 上限：藏经阁至" + CultivationUI::realmName(libraryCap)
-		+ "、修士高一境至" + CultivationUI::realmName(heroCap) + "，取较低者 · 必须逐境研究", "gray", FONT_SMALL, ETextAlignment::CENTER);
+		+ "、修士可撑起至" + CultivationUI::realmName(heroCap) + "（" + CultivationUI::researchHeroRule(*r) + "），取较低者 · 必须逐境研究", "gray", FONT_SMALL, ETextAlignment::CENTER);
 
 	static const std::map<CultivationLogic::EResearchCheck, std::string> reasons = {
 		{CultivationLogic::EResearchCheck::ALL_RESEARCHED, "已研究到化神"},
@@ -941,7 +954,7 @@ void CultivationResearchWindow::rebuildGreybox()
 		"藏经阁 · " + std::to_string(level) + " 层"));
 	content.push_back(std::make_shared<CLabel>(20, 40, FONT_SMALL, ETextAlignment::TOPLEFT, Colors::WHITE,
 		"立项 " + std::to_string(used) + "/" + std::to_string(slots) + "（全宗藏经阁合计）    研究上限：藏经阁最高可到"
-		+ CultivationUI::realmName(libraryCap) + "，英雄最高境界高一境为" + CultivationUI::realmName(heroCap) + "，取较低者；必须逐境研究"));
+		+ CultivationUI::realmName(libraryCap) + "，本宗英雄可撑起至" + CultivationUI::realmName(heroCap) + "（" + CultivationUI::researchHeroRule(*r) + "），取较低者；必须逐境研究"));
 
 	static const std::map<CultivationLogic::EResearchCheck, std::string> reasons = {
 		{CultivationLogic::EResearchCheck::ALL_RESEARCHED, "已研究到化神"},
