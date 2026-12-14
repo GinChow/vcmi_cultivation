@@ -122,6 +122,12 @@ True if the unit is absolutely immune to the given spell.
 
 - returns `boolean`
 
+### hasActed
+
+True if the unit has already acted in the current round. A unit that is waiting has not acted yet.
+
+- returns `boolean`
+
 ### isSummoned
 
 True if the stack was summoned during battle (e.g. by Summon Elementals).

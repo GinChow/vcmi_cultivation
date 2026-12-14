@@ -130,6 +130,8 @@ bool Rewardable::Interface::grantRewardBeforeLevelup(IGameEventCallback & gameEv
 			// 修仙英雄没有经验等级：知识之树一类“升一级”奖励改给修为（每级 levelRewardProgress 点，按当前境界折成经验）
 			const int realm = CultivationLogic::heroRealm(*cultivationRules, hero);
 			expToGive += static_cast<TExpType>(info.reward.heroLevel) * cultivationRules->heroLevelRewardProgress * CultivationLogic::heroExpPerPoint(*cultivationRules, realm);
+			logGlobal->info("Cultivation hero: %s level reward x%d from %s -> %d exp, realm %d", hero->getNameTextID(), info.reward.heroLevel,
+				std::to_string(getObject()->getObjGroupIndex().getNum()) + ":" + std::to_string(getObject()->getObjTypeIndex().getNum()), static_cast<int64_t>(expToGive), realm);
 		}
 		else
 			expToGive += hero->experienceToGainLevels(info.reward.heroLevel);

@@ -167,6 +167,11 @@ public:
 	};
 	/// 突破到下一境界的闭关费用（主资源按英雄流派换成具体资源）与回合
 	static ResourceSet breakthroughCost(const CGHeroInstance * hero, const CGTownInstance * town);
+	/// 离这座城最近的敌方英雄（同一层，按格的切比雪夫距离）；没有时 -1。闭关日志用，看电脑是不是在前线吃紧时闭关（P4）
+	static int nearestEnemyHeroDistance(const IGameInfoCallback & cb, const CGTownInstance * town);
+	/// 电脑玩家闭关前的前线检查：AI_SECLUSION_ENEMY_DISTANCE 格内有敌方英雄时先不闭关（城被打就得出关，闭关费用作废），之后的回合再试
+	static constexpr int AI_SECLUSION_ENEMY_DISTANCE = 10;
+	static bool aiSeclusionSafe(const IGameInfoCallback & cb, const CGTownInstance * town);
 	static int breakthroughTurns(const CultivationRules & rules, const CGHeroInstance * hero);
 	static ESeclusionCheck canStartSeclusion(const CGHeroInstance * hero, const CGTownInstance * town, const ResourceSet & available);
 	/// 招贤价格（灵石 + 英雄本流派主资源）；规则未启用英雄修为时为原版 2500 灵石

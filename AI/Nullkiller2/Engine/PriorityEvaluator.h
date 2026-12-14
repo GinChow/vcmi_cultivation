@@ -44,6 +44,7 @@ public:
 	const HitMapInfo & getEnemyHeroDanger(const int3 & tile, uint8_t turn) const;
 	uint64_t townArmyGrowth(const CGTownInstance * town) const;
 	float getManaRecoveryArmyReward(const CGHeroInstance * hero) const;
+	float getBreakthroughArmyReward(const CGHeroInstance * hero, const CGTownInstance * town) const;
 };
 
 struct DLL_EXPORT EvaluationContext

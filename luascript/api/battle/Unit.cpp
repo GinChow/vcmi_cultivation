@@ -67,6 +67,8 @@ void UnitProxy::registerMethods(MethodRegistrar & R)
 	R.function<&UnitProxy::hasAbsoluteImmunity>("hasAbsoluteImmunity",
 		{{"spell", "Spell to test absolute immunity against."}}, {},
 		"True if the unit is absolutely immune to the given spell.");
+	R.function<&UnitProxy::hasActed>("hasActed", {},
+		"True if the unit has already acted in the current round. A unit that is waiting has not acted yet.");
 	R.method<&Unit::isSummoned>("isSummoned", {},
 		"True if the stack was summoned during battle (e.g. by Summon Elementals).");
 	R.method<&ACreature::isLiving, Unit>("isLiving", {},
@@ -151,6 +153,11 @@ BattleHexArray UnitProxy::getSurroundingHexes(const Unit & unit)
 bool UnitProxy::hasAbsoluteImmunity(const Unit & unit, const spells::Spell & spell)
 {
 	return unit.hasAbsoluteImmunity(spell.getId());
+}
+
+bool UnitProxy::hasActed(const Unit & unit)
+{
+	return unit.moved();
 }
 
 LuaUnitState UnitProxy::copy(const Unit & unit)

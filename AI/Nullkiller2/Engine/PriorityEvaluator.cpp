@@ -28,6 +28,7 @@
 #include "../Goals/AdventureSpellCast.h"
 #include "../Goals/BuildThis.h"
 #include "../Goals/StayAtTown.h"
+#include "../Behaviors/SeclusionBehavior.h"
 #include "../Goals/ExchangeSwapTownHeroes.h"
 #include "../Goals/DismissHero.h"
 #include "../../../lib/spells/CSpell.h"
@@ -453,6 +454,17 @@ uint64_t RewardEvaluator::townArmyGrowth(const CGTownInstance * town) const
 	}
 
 	return result;
+}
+
+float RewardEvaluator::getBreakthroughArmyReward(const CGHeroInstance * hero, const CGTownInstance * town) const
+{
+	static constexpr float BREAKTHROUGH_MIN_REWARD = 10000;
+	if(!hero || hero->getVisitedTown() == town || !Goals::SeclusionBehavior::readyForBreakthrough(aiNk, hero))
+		return 0;
+	const auto cost = Goals::SeclusionBehavior::breakthroughCost(aiNk, hero, town);
+	if(!cost || !aiNk->cc->getResourceAmount().canAfford(*cost))
+		return 0;
+	return std::max<float>(BREAKTHROUGH_MIN_REWARD, hero->getArmyStrength());
 }
 
 float RewardEvaluator::getManaRecoveryArmyReward(const CGHeroInstance * hero) const
@@ -988,6 +1000,10 @@ public:
 
 		if(stayAtTown.town->mageGuildLevel() > 0)
 			evaluationContext.armyReward += evaluationContext.evaluator.getManaRecoveryArmyReward(stayAtTown.getHero());
+
+		// 修仙英雄回城闭关突破（P4，Behaviors/SeclusionBehavior.h）：突破后肉身四项翻倍、四维 +5、学新功法，
+		// 按英雄所带军队的价值计（至少 BREAKTHROUGH_MIN_REWARD），钱不够时不加（SeclusionBehavior 只在够钱时给任务）
+		evaluationContext.armyReward += evaluationContext.evaluator.getBreakthroughArmyReward(stayAtTown.getHero(), stayAtTown.town);
 
 		if (vstd::isAlmostZero(evaluationContext.armyReward))
 			evaluationContext.isDefend = true;

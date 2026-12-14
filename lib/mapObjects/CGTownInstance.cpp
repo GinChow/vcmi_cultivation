@@ -429,7 +429,8 @@ void CGTownInstance::offerSeclusion(IGameEventCallback & gameEvents, const CGHer
 		return;
 	if(!owner->isHuman())
 	{
-		startSeclusion(gameEvents, h);
+		if(CultivationLogic::aiSeclusionSafe(*cb, this))
+			startSeclusion(gameEvents, h);
 		return;
 	}
 	const ResourceSet cost = CultivationLogic::breakthroughCost(h, this);
@@ -464,8 +465,9 @@ void CGTownInstance::startSeclusion(IGameEventCallback & gameEvents, const CGHer
 	gameEvents.sendAndApply(pack);
 	SetMovePoints smp(hero->id, 0);
 	gameEvents.sendAndApply(smp);
-	logGlobal->info("Cultivation hero: %s starts seclusion in %s for %d turns, realm %d -> %d, paid %s, day %d",
-		hero->getNameTextID(), getNameTextID(), turns, realm, realm + 1, cost.toString(), cb->getCalendar().getCurrentDay());
+	logGlobal->info("Cultivation hero: %s starts seclusion in %s for %d turns, realm %d -> %d, paid %s, day %d, owner %d, nearest enemy hero %d",
+		hero->getNameTextID(), getNameTextID(), turns, realm, realm + 1, cost.toString(), cb->getCalendar().getCurrentDay(),
+		hero->getOwner().getNum(), CultivationLogic::nearestEnemyHeroDistance(*cb, this));
 }
 
 void CGTownInstance::blockingDialogAnswered(IGameEventCallback & gameEvents, const CGHeroInstance * hero, int32_t answer, const JsonNode & visitState) const

@@ -655,6 +655,37 @@ CultivationLogic::ESeclusionCheck CultivationLogic::canStartSeclusion(const CGHe
 	return ESeclusionCheck::OK;
 }
 
+int CultivationLogic::nearestEnemyHeroDistance(const IGameInfoCallback & cb, const CGTownInstance * town)
+{
+	if(!town)
+		return -1;
+	const int3 at = town->visitablePos();
+	int best = -1;
+	for(const auto & color : PlayerColor::ALL_PLAYERS())
+	{
+		const PlayerState * ps = cb.getPlayerState(color, false);
+		if(!ps || cb.getPlayerRelations(color, town->getOwner()) != PlayerRelations::ENEMIES)
+			continue;
+		for(const auto * hero : ps->getHeroes())
+		{
+			const int3 pos = hero->visitablePos();
+			if(pos.z != at.z)
+				continue;
+			const int d = std::max(std::abs(pos.x - at.x), std::abs(pos.y - at.y));
+			if(best < 0 || d < best)
+				best = d;
+		}
+	}
+	return best;
+}
+
+bool CultivationLogic::aiSeclusionSafe(const IGameInfoCallback & cb, const CGTownInstance * town)
+{
+	// 2026-12-14 P4：80 天三局里，开始闭关时 10 格内有敌方英雄的 9 次中 3 次被迫出关，其余 37 次中 2 次
+	const int distance = nearestEnemyHeroDistance(cb, town);
+	return distance < 0 || distance > AI_SECLUSION_ENEMY_DISTANCE;
+}
+
 std::string CultivationLogic::realmName(int realm)
 {
 	static const std::vector<std::string> names = {"凡人", "炼气", "筑基", "金丹", "元婴", "化神"};

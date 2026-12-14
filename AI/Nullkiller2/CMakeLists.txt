@@ -66,6 +66,7 @@ set(Nullkiller2_SRCS
 		Behaviors/GatherArmyBehavior.cpp
 		Behaviors/ClusterBehavior.cpp
 		Behaviors/StayAtTownBehavior.cpp
+		Behaviors/SeclusionBehavior.cpp
 		Behaviors/ExplorationBehavior.cpp
 		Helpers/ArmyFormation.cpp
 		Helpers/ExplorationHelper.cpp
@@ -149,6 +150,7 @@ set(Nullkiller2_HEADERS
 		Behaviors/GatherArmyBehavior.h
 		Behaviors/ClusterBehavior.h
 		Behaviors/StayAtTownBehavior.h
+		Behaviors/SeclusionBehavior.h
 		Behaviors/ExplorationBehavior.h
 		Helpers/ArmyFormation.h
 		Helpers/ExplorationHelper.h

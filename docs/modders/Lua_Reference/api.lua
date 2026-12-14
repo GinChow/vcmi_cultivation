@@ -1738,6 +1738,10 @@ function Unit:isInvincible() end
 ---@return boolean
 function Unit:hasAbsoluteImmunity(spell) end
 
+---True if the unit has already acted in the current round. A unit that is waiting has not acted yet.
+---@return boolean
+function Unit:hasActed() end
+
 ---True if the stack was summoned during battle (e.g. by Summon Elementals).
 ---@return boolean
 function Unit:isSummoned() end

@@ -695,14 +695,15 @@ void CultivationProcessor::autoManage(PlayerColor player)
 	if(!ps)
 		return;
 
-	// 闭关：修为已满、回合开始时站在本宗城镇的英雄，钱够就闭关突破（P2）
+	// 闭关：修为已满、回合开始时站在本宗城镇的英雄，钱够就闭关突破（P2）；附近有敌方英雄时先不闭关（P4，aiSeclusionSafe）
 	if(r->heroCultivationEnabled())
 	{
 		for(const auto * hero : ps->getHeroes())
 		{
 			const CGTownInstance * town = CultivationLogic::heroSectTown(hero);
 			const PlayerState * fresh = gameHandler->gameInfo().getPlayerState(player, false);
-			if(town && CultivationLogic::canStartSeclusion(hero, town, fresh->resources) == CultivationLogic::ESeclusionCheck::OK)
+			if(town && CultivationLogic::canStartSeclusion(hero, town, fresh->resources) == CultivationLogic::ESeclusionCheck::OK
+				&& CultivationLogic::aiSeclusionSafe(gameHandler->gameInfo(), town))
 				startSeclusion(hero, town);
 		}
 	}
@@ -887,8 +888,9 @@ bool CultivationProcessor::startSeclusion(const CGHeroInstance * hero, const CGT
 	state.seclusionTurns = turns;
 	state.seclusionTown = town->id;
 	state.quietTown = ObjectInstanceID();
-	logGlobal->info("Cultivation hero: %s starts seclusion in %s for %d turns, realm %d -> %d, paid %s, day %d",
-		hero->getNameTextID(), town->getNameTextID(), turns, realm, realm + 1, cost.toString(), gameHandler->gameInfo().getCalendar().getCurrentDay());
+	logGlobal->info("Cultivation hero: %s starts seclusion in %s for %d turns, realm %d -> %d, paid %s, day %d, owner %d, nearest enemy hero %d",
+		hero->getNameTextID(), town->getNameTextID(), turns, realm, realm + 1, cost.toString(), gameHandler->gameInfo().getCalendar().getCurrentDay(),
+		hero->getOwner().getNum(), CultivationLogic::nearestEnemyHeroDistance(gameHandler->gameInfo(), town));
 	sendHero(hero, state);
 	{ SetMovePoints smp(hero->id, 0); gameHandler->sendAndApply(smp); }
 	return true;
@@ -947,11 +949,12 @@ void CultivationProcessor::advanceHeroes(PlayerColor player)
 		if(changed)
 			sendHero(hero, state);
 
-		logGlobal->info("Cultivation hero: %s day %d realm %d progress %d/%d mana %d/%d sectTown %d seclusion %d stats %d/%d/%d/%d",
+		logGlobal->info("Cultivation hero: %s day %d realm %d progress %d/%d mana %d/%d sectTown %d seclusion %d stats %d/%d/%d/%d owner %d",
 			hero->getNameTextID(), gameHandler->gameInfo().getCalendar().getCurrentDay(), CultivationLogic::heroRealm(*r, hero), hero->cultivation.progress, r->heroMaxProgress,
 			hero->mana, hero->manaLimit(), sectTown ? 1 : 0, hero->cultivation.seclusionTurnsLeft,
-			hero->getPrimSkillLevel(PrimarySkill::ATTACK), hero->getPrimSkillLevel(PrimarySkill::DEFENSE),
-			hero->getPrimSkillLevel(PrimarySkill::SPELL_POWER), hero->getPrimSkillLevel(PrimarySkill::KNOWLEDGE));
+			// 四维记英雄自身的（不含法宝等临时来源）：法宝当天捡到 / 交出时，突破核对不会被它干扰（P4）
+			hero->getBasePrimarySkillValue(PrimarySkill::ATTACK), hero->getBasePrimarySkillValue(PrimarySkill::DEFENSE),
+			hero->getBasePrimarySkillValue(PrimarySkill::SPELL_POWER), hero->getBasePrimarySkillValue(PrimarySkill::KNOWLEDGE), hero->getOwner().getNum());
 	}
 }
 
@@ -978,8 +981,8 @@ void CultivationProcessor::breakthrough(const CGHeroInstance * hero)
 	const int realm = CultivationLogic::heroRealm(*r, hero);
 	logGlobal->info("Cultivation hero: %s breakthrough to realm %d, day %d, points %d/%d/%d/%d, stats %d/%d/%d/%d",
 		hero->getNameTextID(), realm, gameHandler->gameInfo().getCalendar().getCurrentDay(), rolled[0], rolled[1], rolled[2], rolled[3],
-		hero->getPrimSkillLevel(PrimarySkill::ATTACK), hero->getPrimSkillLevel(PrimarySkill::DEFENSE),
-		hero->getPrimSkillLevel(PrimarySkill::SPELL_POWER), hero->getPrimSkillLevel(PrimarySkill::KNOWLEDGE));
+		hero->getBasePrimarySkillValue(PrimarySkill::ATTACK), hero->getBasePrimarySkillValue(PrimarySkill::DEFENSE),
+		hero->getBasePrimarySkillValue(PrimarySkill::SPELL_POWER), hero->getBasePrimarySkillValue(PrimarySkill::KNOWLEDGE));
 
 	// 突破自动学会新境界的功法（《英雄技能体系》第三节、E6）
 	std::vector<SecondarySkill> learned;

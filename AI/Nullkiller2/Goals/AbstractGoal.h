@@ -79,7 +79,8 @@ namespace Goals
 		EXPLORATION_POINT,
 		EXPLORE_NEIGHBOUR_TILE,
 		ATTACK_ONE_WAY_PORTAL_GUARD,
-		ONE_WAY_PORTAL_PROBE
+		ONE_WAY_PORTAL_PROBE,
+		SECLUSION_BEHAVIOR // 修仙英雄回城闭关（P4，Behaviors/SeclusionBehavior.h）
 	};
 
 	class DLL_EXPORT TSubgoal : public std::shared_ptr<AbstractGoal>

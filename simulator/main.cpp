@@ -71,7 +71,7 @@ class Simulation final : public IGameServer, public IClient
 		static const std::set<std::string> watched = {
 			"CULTIVATION_FLAW", "CULTIVATION_GOLDEN", "CULTIVATION_SHIELD", "CULTIVATION_QUAKE_WEAK", "CULTIVATION_SILENCE",
 			"CULTIVATION_TECHNIQUE_COOLDOWN", "CULTIVATION_SEAL_MARK", "CULTIVATION_SWORD_MARK", "CULTIVATION_SUBSTITUTE", "CULTIVATION_ELIXIR",
-			"CULTIVATION_DEFENSE", "CULTIVATION_REALM", "CULTIVATION_HERO_POWER"};
+			"CULTIVATION_DEFENSE", "CULTIVATION_REALM", "CULTIVATION_HERO_POWER", "CULTIVATION_INTERCEPT"};
 		JsonNode result;
 		result.setType(JsonNode::JsonType::DATA_STRUCT);
 		if(!unit)
@@ -84,6 +84,27 @@ class Simulation final : public IGameServer, public IClient
 				name = name.substr(name.find(':') + 1);
 			if(watched.count(name))
 				result[name].Integer() += bonus->val;
+		}
+		return result;
+	}
+
+	/// 限时（nTurns）修仙加成的剩余回合：键 = 类型（去掉模组前缀）@stacking，同键取最长（P4：核对“持续 N 次行动”）
+	static JsonNode cultivationTurns(const battle::Unit * unit)
+	{
+		JsonNode result;
+		result.setType(JsonNode::JsonType::DATA_STRUCT);
+		const auto bonuses = unit->getBonuses(Selector::all);
+		for(const auto & bonus : *bonuses)
+		{
+			if(!(bonus->duration & BonusDuration::N_TURNS))
+				continue;
+			std::string name = LIBRARY->bth->bonusToString(bonus->type);
+			if(name.find("CULTIVATION_") == std::string::npos)
+				continue;
+			if(name.find(':') != std::string::npos)
+				name = name.substr(name.find(':') + 1);
+			auto & node = result[name + "@" + bonus->stacking];
+			node.Integer() = std::max<int64_t>(node.Integer(), bonus->turnsRemain);
 		}
 		return result;
 	}
@@ -114,6 +135,7 @@ class Simulation final : public IGameServer, public IClient
 		row["source_hex"].Integer() = source ? source->getPosition().toInt() : -1;
 		row["source_count"].Integer() = source ? source->getCount() : 0;
 		row["target_marks"] = cultivationMarks(target);
+		row["target_turns"] = cultivationTurns(target);
 		row["source_marks"] = cultivationMarks(source);
 		// 原版攻防里不来自英雄的部分（防御姿态等）；伤害公式扣掉了来自英雄的四维（sectFormula.lua）
 		const auto ownPrimary = [](const battle::Unit * unit, PrimarySkill skill)
@@ -156,6 +178,8 @@ class Simulation final : public IGameServer, public IClient
 				row["hexes"].Vector().emplace_back(hex.toInt());
 			row["summoned"].Bool() = unit->isSummoned();
 			row["marks"] = cultivationMarks(unit.get());
+			row["turns"] = cultivationTurns(unit.get());
+			row["acted"].Bool() = unit->moved(); // 本回合是否已行动（等待中的算未行动）
 			snapshot.Vector().push_back(row);
 		}
 		return snapshot;
@@ -290,20 +314,31 @@ public:
 		return result;
 	}
 
-	/// "test": {"bodyBonuses": [{"side": 0, "type": "CULTIVATION_SILENCE", "val": 1}]}：开战后给该方英雄肉身加一条整场有效的加成
+	/// "test": {"bodyBonuses": [{"side": 0, "type": "CULTIVATION_SILENCE", "val": 1}]}：开战后给该方英雄肉身加一条整场有效的加成；
+	/// "unitBonuses": [{"side": 1, "creature": "cultivation-core:bodyQi", "type": "CULTIVATION_INTERCEPT", "val": 15}]：给该方编队（可按兵种筛，不含肉身）加（P4）
 	void applyTestOptions(BattleInfo & battle)
 	{
-		for(const auto & entry : testOptions["bodyBonuses"].Vector())
+		const auto give = [&battle](const JsonNode & entry, bool body)
 		{
 			const auto side = static_cast<BattleSide>(entry["side"].Integer());
 			auto type = LIBRARY->identifiers()->getIdentifier(ModScope::scopeGame(), "bonus", entry["type"].String(), false);
 			if(!type)
 				throw std::runtime_error("Unknown test bonus type " + entry["type"].String());
 			for(const auto & stack : battle.stacks)
-				if(stack->unitSide() == side && stack->unitSlot() == SlotID::COMMANDER_SLOT_PLACEHOLDER)
-					stack->addNewBonus(std::make_shared<Bonus>(BonusDuration::ONE_BATTLE, BonusType(*type), BonusSource::OTHER,
-						static_cast<int>(entry["val"].Integer()), BonusSourceID()));
-		}
+			{
+				const bool isBody = stack->unitSlot() == SlotID::COMMANDER_SLOT_PLACEHOLDER;
+				if(stack->unitSide() != side || isBody != body)
+					continue;
+				if(!entry["creature"].isNull() && stack->unitType()->getJsonKey() != entry["creature"].String())
+					continue;
+				stack->addNewBonus(std::make_shared<Bonus>(BonusDuration::ONE_BATTLE, BonusType(*type), BonusSource::OTHER,
+					static_cast<int>(entry["val"].Integer()), BonusSourceID()));
+			}
+		};
+		for(const auto & entry : testOptions["bodyBonuses"].Vector())
+			give(entry, true);
+		for(const auto & entry : testOptions["unitBonuses"].Vector())
+			give(entry, false);
 	}
 
 public:

@@ -260,6 +260,34 @@ static double lastingValue(const IBonusBearer * unit, BonusType type, const Bonu
 	return total;
 }
 
+/// 修仙宗门的护盾（cultivation-core 模组定义的加成 CULTIVATION_SHIELD）：先替单位吸收伤害，按吸收量折成每人额外生命。
+/// 不计入的话战斗 AI 看不出护盾功法（护体剑罡、金刚护体）的价值，从不施放。2026-12-14 Claude，《英雄技能体系》P4
+static double cultivationShieldPerCreature(const ACreature & creature)
+{
+	static std::mutex mutex;
+	static const void * owner = nullptr;
+	static std::optional<BonusType> shieldType;
+	{
+		std::scoped_lock lock(mutex);
+		if(owner != LIBRARY)
+		{
+			const auto id = LIBRARY->identifiers()->getIdentifier(ModScope::scopeGame(), "bonus", "CULTIVATION_SHIELD", true);
+			shieldType = id ? std::optional<BonusType>(static_cast<BonusType>(*id)) : std::nullopt;
+			owner = LIBRARY;
+		}
+	}
+	if(!shieldType)
+		return 0;
+
+	double total = 0;
+	for(const auto matchingBonuses = creature.getBonusBearer()->getBonusesOfType(*shieldType); const auto & bonus : *matchingBonuses)
+		total += bonus->val; // 护盾只在持续回合内有效，但通常在被打时就吸收完，按全额计
+
+	const auto * unit = dynamic_cast<const battle::Unit *>(&creature);
+	const int count = unit ? std::max(1, unit->getCount()) : 1;
+	return total / count;
+}
+
 /// Part of a primary skill that comes from bonuses due to expire, discounted by how soon they do.
 /// Skills are read as a single total, so what a spell added has to be subtracted back out of it
 static double expiringSkill(const IBonusBearer * unit, PrimarySkill skill)
@@ -458,7 +486,7 @@ double CombatValue::valueOf(const ACreature & creature, double uptime, int count
 
 	const double output = (ownOutput + retaliationOutput) * offenseMultiplier(creature) * situationalOffense(creature, context);
 	const double defense = defenseAt(effectiveDefense(creature)) * (1.0 + retaliationSuffered(creature));
-	const double hitPoints = creature.getMaxHealth() + regeneratedHitPoints(creature, count);
+	const double hitPoints = creature.getMaxHealth() + regeneratedHitPoints(creature, count) + cultivationShieldPerCreature(creature);
 	const double effectiveHitPoints = hitPoints / defense * survivalMultiplier(creature) * situationalSurvival(creature, context);
 
 	return combine(output, effectiveHitPoints, uptime);

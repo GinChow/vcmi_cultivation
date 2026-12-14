@@ -26,6 +26,7 @@
 #include "../Behaviors/GatherArmyBehavior.h"
 #include "../Behaviors/RecruitHeroBehavior.h"
 #include "../Behaviors/StayAtTownBehavior.h"
+#include "../Behaviors/SeclusionBehavior.h"
 #include "../Goals/Invalid.h"
 #include "Goals/RecruitHero.h"
 #include "ResourceTrader.h"
@@ -612,6 +613,12 @@ void Nullkiller::makeTurn()
 	pathfinderTurnStorageMisses.store(0);
 	const int MAX_DEPTH = 10;
 	resetState();
+	// 修仙英雄待突破时先把闭关费用留出来，建造、招兵只用剩下的（P4，Behaviors/SeclusionBehavior.h）
+	if(const auto reserve = SeclusionBehavior::reservation(this); !reserve.empty())
+	{
+		lockResources(reserve);
+		logAi->info("Reserving %s for hero breakthrough", reserve.toString());
+	}
 	Goals::TGoalVec tasks;
 	tracePlayerStatus(true);
 	bool resourcesTradedThisTurn = false;
@@ -636,6 +643,7 @@ void Nullkiller::makeTurn()
 		decompose(tasks, sptr(EscapeBehavior()), 1);
 		decompose(tasks, sptr(GatherArmyBehavior()), MAX_DEPTH);
 		// decompose(tasks, sptr(StayAtTownBehavior()), MAX_DEPTH);
+		decompose(tasks, sptr(SeclusionBehavior()), 1);
 
 		decompose(tasks, sptr(ExplorationBehavior()), MAX_DEPTH);
 
