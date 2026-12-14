@@ -161,7 +161,7 @@ public:
 	static bool wildUnitGivesExp(const CultivationRules & rules, int heroRealm, const CCreature * creature);
 	/// 打败这支野外妖兽能给这名英雄多少点修为（S3 作废的单位不算、不超过本境界剩下的修为；闭关中、修为已满为 0；不含学识加成）
 	static int wildCultivationGain(const CultivationRules & rules, const CGHeroInstance * hero, const CArmedInstance * monster);
-	/// 是不是成长妖兽群（兵种带境界标记的野外妖兽，S1）
+	/// 是不是成长妖兽群（兵种在规则表 wild.growth.species 里，S1）
 	static bool isGrowthGroup(const CArmedInstance * monster);
 	/// 成长妖兽群的境界（各单位境界的最高值）；不是成长群返回 -1
 	static int growthGroupRealm(const CArmedInstance * monster);

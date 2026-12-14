@@ -746,6 +746,11 @@ std::shared_ptr<CGCreature> ObjectManager::chooseGuard(si32 strength, bool zoneG
 	strength = strength1 + strength2;
 	if (strength < generator.getConfig().minGuardStrength)
 		return nullptr; //no guard at all
+
+	// 修仙宗门争霸（2026-12-14 正式地图模板）：守军按兵种 AI 估值（= 等效战力 × 100）配数量，原版公式的强度量级太大，按区的系数换算
+	const bool scaledGuards = zone.getGuardScale() != 1.0f;
+	if(scaledGuards)
+		strength = std::max(1, static_cast<int>(std::lround(strength * zone.getGuardScale())));
 	
 	CreatureID creId = CreatureID::NONE;
 	int amount = 0;
@@ -769,6 +774,27 @@ std::shared_ptr<CGCreature> ObjectManager::chooseGuard(si32 strength, bool zoneG
 		amount = strength / creId.toEntity(LIBRARY)->getAIValue();
 		if (amount >= 4)
 			amount = static_cast<int>(amount * zone.getRand().nextDouble(0.75, 1.25));
+	}
+	else if(scaledGuards)
+	{
+		// 换算后的强度落在区里兵种的常规范围外：取本区允许兵种里估值不超过强度的最强一种（都超过就取最弱的），至少 1 只，不退回原版青龙
+		const CCreature * best = nullptr;
+		const CCreature * weakest = nullptr;
+		for(auto const & cre : LIBRARY->creh->objects)
+		{
+			if(cre->special || !cre->getAIValue() || !vstd::contains(zone.getMonsterTypes(), cre->getFactionID()))
+				continue;
+			if(!weakest || cre->getAIValue() < weakest->getAIValue())
+				weakest = cre.get();
+			if(cre->getAIValue() <= strength && (!best || cre->getAIValue() > best->getAIValue()))
+				best = cre.get();
+		}
+		if(!best)
+			best = weakest;
+		if(!best)
+			return nullptr;
+		creId = best->getId();
+		amount = std::max(1, strength / best->getAIValue());
 	}
 	else //just pick any available creature
 	{

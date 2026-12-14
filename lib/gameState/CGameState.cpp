@@ -25,6 +25,8 @@
 #include "../CStopWatch.h"
 #include "../IGameSettings.h"
 #include "../cultivation/CultivationRules.h"
+#include "../cultivation/CultivationLogic.h"
+#include "../entities/ResourceTypeHandler.h"
 #include "../StartInfo.h"
 #include "../TerrainHandler.h"
 #include "../BattleFieldHandler.h"
@@ -256,6 +258,7 @@ void CGameState::init(const IMapService * mapService, StartInfo * si, IGameRando
 	initTownNames(randomGenerator);
 	placeHeroesInTowns();
 	initMapObjects(gameRandomizer);
+	initCultivationVeinMines();
 	buildBonusSystemTree();
 	initVisitingAndGarrisonedHeroes();
 	initFogOfWar();
@@ -1067,6 +1070,51 @@ void CGameState::initTowns(vstd::RNG & randomGenerator)
 			vti->possibleSpells.erase(vti->possibleSpells.begin() + index);
 			spellWeights.erase(spellWeights.begin() + index);
 		}
+	}
+}
+
+/// 修仙宗门争霸（2026-12-14 正式地图模板）：出生区的“本脉矿”（core:mine 的 veinMine，出图时产息壤占位）
+/// 改产离它最近的主城所属宗门的本脉资源（开局英雄流派的五行，同 CultivationProcessor::initializeSect 给主城定灵脉的口径）。
+/// 在服务器建局时改，客户端随整份局面拿到，不需要另发网络包。
+/// 设定的正式规则还有一条（【野外】第三节“中立区五行矿非出生灵脉”）：中立区的五行矿避开相邻两家的本脉。
+/// 验收阶段只有剑修、体修能开局，模板里中立区五行矿先按五种随机写死（2026-12-14 Lead 拍板乙），这里不实现；
+/// 以后要做时在本函数里按同样办法处理另一种占位矿（例如 neutralVeinMine）：取离它最近的两座主城，在五行里排除这两家的本脉后随机。
+void CGameState::initCultivationVeinMines()
+{
+	const auto rules = CultivationRules::get(getSettings());
+	if(!rules->enabled)
+		return;
+
+	std::vector<std::pair<int3, GameResID>> homes; // 主城位置 → 本脉资源
+	for(const auto & [color, state] : players)
+	{
+		if(!color.isValidPlayer() || state.getHeroes().empty() || state.getTowns().empty())
+			continue;
+		const int school = CultivationLogic::heroSchool(*rules, state.getHeroes().front());
+		const int element = rules->schoolElement(rules->school(school) ? school : 1, -1);
+		if(element < 0)
+		{
+			logGlobal->info("Cultivation vein mine: player %s school %d has no fixed element (法修), its vein mines keep the placeholder", color.toString(), school);
+			continue;
+		}
+		homes.emplace_back(state.getTowns().front()->visitablePos(), rules->elementResource(element));
+	}
+	if(homes.empty())
+		return;
+
+	for(auto * mine : getMap().getObjects<CGMine>())
+	{
+		if(mine->getObjectHandler()->getSubTypeName() != "veinMine")
+			continue;
+		const auto * nearest = &homes.front();
+		for(const auto & home : homes)
+			if(home.first.z == mine->visitablePos().z && mine->visitablePos().dist2dSQ(home.first) < mine->visitablePos().dist2dSQ(nearest->first))
+				nearest = &home;
+		const GameResID before = mine->producedResource;
+		mine->producedResource = nearest->second;
+		mine->producedQuantity = mine->defaultResProduction();
+		logGlobal->info("Cultivation vein mine: mine %d at %s -> %s (was %s, nearest main town %s), quantity %d", mine->id.getNum(), mine->visitablePos().toString(),
+			nearest->second.toResource()->getJsonKey(), before.toResource()->getJsonKey(), nearest->first.toString(), mine->producedQuantity);
 	}
 }
 

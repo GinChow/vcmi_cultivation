@@ -25,6 +25,7 @@
 #include "modificators/ConnectionsPlacer.h"
 #include "modificators/TownPlacer.h"
 #include "modificators/MinePlacer.h"
+#include "modificators/GrowthSpawnPlacer.h"
 #include "modificators/ObjectPlacer.h"
 #include "modificators/ObjectDistributor.h"
 #include "modificators/WaterAdopter.h"
@@ -169,6 +170,8 @@ void RmgMap::addModificators()
 			zone->addModificator<ConnectionsPlacer>();
 			zone->addModificator<RoadPlacer>();
 			zone->addModificator<RiverPlacer>();
+			if(zone->getGrowthSpawnPoints() > 0)
+				zone->addModificator<GrowthSpawnPlacer>(); // 修仙宗门争霸：成长妖兽群刷新点
 		}
 		
 		if(zone->isUnderground())
@@ -320,6 +323,14 @@ TileInfo RmgMap::getTileInfo(const int3& tile) const
 TerrainTile & RmgMap::getTile(const int3& tile) const
 {
 	return mapInstance->getTile(tile);
+}
+
+TRmgTemplateZoneId RmgMap::getZoneIDAfterGeneration(const int3& tile) const
+{
+	const auto * shape = zoneColouring.shape();
+	if(tile.x < 0 || tile.y < 0 || tile.z < 0 || tile.x >= static_cast<int>(shape[0]) || tile.y >= static_cast<int>(shape[1]) || tile.z >= static_cast<int>(shape[2]))
+		return -1;
+	return zoneColouring[tile.x][tile.y][tile.z];
 }
 
 TRmgTemplateZoneId RmgMap::getZoneID(const int3& tile) const

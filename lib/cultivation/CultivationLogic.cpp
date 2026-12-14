@@ -654,7 +654,10 @@ int CultivationLogic::growthGroupRealm(const CArmedInstance * monster)
 {
 	// 看怪物对象本身的兵种（战斗结算后部队可能已经清空），成长妖兽群一群只有一种
 	const auto * creature = dynamic_cast<const CGCreature *>(monster);
-	if(!creature)
+	if(!creature || !creature->cb)
+		return -1;
+	// 只认规则表里成长妖兽群的兵种：正式地图模板的守军（guard*）也带境界标记，但不是成长群
+	if(!rules(*creature->cb)->wildGrowth.isGrowthCreature(creature->getCreatureID()))
 		return -1;
 	return CreatureCultivation::of(creature->getCreatureID()).realm;
 }

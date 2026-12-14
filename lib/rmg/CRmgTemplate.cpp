@@ -358,6 +358,21 @@ EZoneLevel ZoneOptions::getForcedLevel() const
 	return forcedLevel;
 }
 
+int ZoneOptions::getGrowthSpawnPoints() const
+{
+	return growthSpawnPoints;
+}
+
+float ZoneOptions::getGuardScale() const
+{
+	return guardScale;
+}
+
+int ZoneOptions::getMineGuardValue() const
+{
+	return mineGuardValue;
+}
+
 void ZoneOptions::setForcedLevel(EZoneLevel value)
 {
 	forcedLevel = value;
@@ -564,6 +579,13 @@ void ZoneOptions::serializeJson(JsonSerializeFormat & handler)
 		handler.serializeEnum("forcedLevel", levelIndex, static_cast<int>(EZoneLevel::AUTOMATIC), zoneLevels);
 		forcedLevel = static_cast<EZoneLevel>(levelIndex);
 	}
+
+	// 修仙宗门争霸（2026-12-14 正式地图模板）
+	handler.serializeInt("growthSpawnPoints", growthSpawnPoints, 0);
+	handler.serializeFloat("guardScale", guardScale, 1.0f);
+	handler.serializeInt("mineGuardValue", mineGuardValue, 0);
+	if(!handler.saving && guardScale <= 0.0f)
+		guardScale = 1.0f;
 }
 
 ZoneConnection::ZoneConnection():

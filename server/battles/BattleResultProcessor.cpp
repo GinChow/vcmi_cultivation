@@ -244,7 +244,7 @@ void BattleResultProcessor::endBattle(const CBattleInfoCallback & battle)
 			{
 				const CCreature * creature = i->first.toCreature();
 				const int realm = rules->wildRealmOf(creature);
-				growthGroup = growthGroup || CreatureCultivation::of(creature).realm >= 0;
+				growthGroup = growthGroup || rules->wildGrowth.isGrowthCreature(creature->getId());
 				units += boost::str(boost::format("%s%s r%d x%d") % (units.empty() ? "" : ", ") % creature->getJsonKey() % realm % i->second);
 				if (!CultivationLogic::wildUnitGivesExp(*rules, heroRealm, creature))
 				{

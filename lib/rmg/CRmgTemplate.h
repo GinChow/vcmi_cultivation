@@ -266,6 +266,13 @@ public:
 	EZoneLevel getForcedLevel() const;
 	void setForcedLevel(EZoneLevel value);
 
+	/// 修仙宗门争霸（2026-12-14 正式地图模板）：区里放几个成长妖兽群刷新点（0 = 不放），见 GrowthSpawnPlacer
+	int getGrowthSpawnPoints() const;
+	/// 守军强度换算系数：随机图公式算出的守军强度（已过最低强度线）再乘这个数，按兵种 AI 估值定数量。默认 1 = 原版
+	float getGuardScale() const;
+	/// 矿的守军强度（> 0 时代替矿的 rmg.value，换算同上）。默认 0 = 原版按矿的价值
+	int getMineGuardValue() const;
+
 protected:
 	TRmgTemplateZoneId id;
 	ETemplateZoneType type;
@@ -303,6 +310,9 @@ protected:
 	TRmgTemplateZoneId treasureLikeZone;
 	TRmgTemplateZoneId customObjectsLikeZone;
 	EZoneLevel forcedLevel;
+	int growthSpawnPoints = 0;
+	float guardScale = 1.0f;
+	int mineGuardValue = 0;
 };
 
 }

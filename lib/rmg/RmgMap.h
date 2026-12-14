@@ -69,6 +69,8 @@ public:
 	void setNearestObjectDistance(const int3 &tile, float value);
 	
 	TRmgTemplateZoneId getZoneID(const int3& tile) const;
+	/// 生成结束、地图已交出后仍可查区号（不经 mapInstance 校验，越界返回 -1）。修仙宗门争霸：ai30_tool 出图按区汇总用
+	TRmgTemplateZoneId getZoneIDAfterGeneration(const int3& tile) const;
 	void setZoneID(const int3& tile, TRmgTemplateZoneId zid);
 	
 	using Zones = std::map<TRmgTemplateZoneId, std::shared_ptr<Zone>>;

@@ -51,6 +51,9 @@
 					"type" : "string",
 					"enum" : ["automatic", "surface", "underground"]
 				},
+				"growthSpawnPoints" : { "type" : "number", "minimum" : 0, "description" : "修仙宗门争霸：成长妖兽群刷新点个数" },
+				"guardScale" : { "type" : "number", "minimum" : 0, "description" : "修仙宗门争霸：守军强度换算系数" },
+				"mineGuardValue" : { "type" : "number", "minimum" : 0, "description" : "修仙宗门争霸：矿的守军强度" },
 				
 				"terrainTypes": {"$ref" : "#/definitions/stringArray"},
 				"bannedTerrains": {"$ref" : "#/definitions/stringArray"},

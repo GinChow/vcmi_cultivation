@@ -61,6 +61,9 @@ public:
 	const Config & getConfig() const;
 	
 	const CMapGenOptions& getMapGenOptions() const;
+	/// 生成后某格属于模板的哪个区（修仙宗门争霸：ai30_tool 出图按区汇总用）
+	TRmgTemplateZoneId getZoneIdAt(const int3 & tile) const;
+
 	
 	std::unique_ptr<CMap> generate();
 

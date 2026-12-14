@@ -16,6 +16,8 @@
 #include "../../lib/CPlayerState.h"
 #include "../../lib/CSkillHandler.h"
 #include "../../lib/GameLibrary.h"
+#include "../../lib/mapObjectConstructors/AObjectTypeHandler.h"
+#include "../../lib/mapObjectConstructors/CObjectClassesHandler.h"
 #include "../../lib/entities/ResourceTypeHandler.h"
 #include "../../lib/texts/MetaString.h"
 #include "../../lib/cultivation/CultivationLogic.h"
@@ -917,19 +919,55 @@ void CultivationProcessor::grantCultivation(const CGHeroInstance * hero, TExpTyp
 
 namespace
 {
-/// 中立区（运行期近似）：测试用随机图模板（修仙骨架 2-4 人）没有单独的中立区，也没有标记刷新点。
-/// 这里把“相邻两家主城之间的地带”当中立区：每家主城取最近的两家为邻居，邻居对就是一个区；
+/// 成长妖兽群的分区。
+/// 正式地图模板（2026-12-14）：随机图在中立区放了刷新点物件 growthSpawnPoint（子类型 zoneN = 模板区 id），按它分区、只在刷新点上刷（markerMode）。
+/// 没有刷新点时（测试模板“修仙骨架 2-4 人”、旧地图）用运行期近似：
+/// 把“相邻两家主城之间的地带”当中立区：每家主城取最近的两家为邻居，邻居对就是一个区；
 /// 某格最近的两座主城正好是一对邻居、离两边的距离差不超过两城距离的 30%、离最近主城也不少于两城距离的 30%，就算这个区
 struct GrowthZones
 {
 	std::vector<int3> homes;
 	std::vector<std::pair<int, int>> pairs;
+	bool markerMode = false;
+	std::vector<int> markerZoneIds; ///< 第 i 个区对应的模板区 id
+	std::vector<std::vector<int3>> markers; ///< 每个区的刷新点
+
+	static bool isMarker(const CGObjectInstance * object)
+	{
+		if(!object)
+			return false;
+		std::string key = LIBRARY->objtypeh->getJsonKey(object->ID);
+		const auto colon = key.rfind(':');
+		if(colon != std::string::npos)
+			key = key.substr(colon + 1);
+		return key == "growthSpawnPoint";
+	}
 
 	explicit GrowthZones(const CMap & map)
 	{
+		for(const auto & object : map.objects)
+		{
+			if(!isMarker(object.get()))
+				continue;
+			const std::string sub = object->getObjectHandler()->getSubTypeName();
+			int zoneId = -1;
+			if(sub.size() > 4 && sub.compare(0, 4, "zone") == 0)
+				zoneId = std::atoi(sub.c_str() + 4);
+			auto it = std::find(markerZoneIds.begin(), markerZoneIds.end(), zoneId);
+			if(it == markerZoneIds.end())
+			{
+				markerZoneIds.push_back(zoneId);
+				markers.emplace_back();
+				it = std::prev(markerZoneIds.end());
+			}
+			markers[it - markerZoneIds.begin()].push_back(object->visitablePos());
+		}
+		markerMode = !markers.empty();
 		for(const auto & player : map.players)
 			if(player.hasMainTown && player.posOfMainTown.isValid())
 				homes.push_back(player.posOfMainTown);
+		if(markerMode)
+			return;
 		for(int a = 0; a < static_cast<int>(homes.size()); ++a)
 		{
 			std::vector<std::pair<double, int>> others;
@@ -946,8 +984,39 @@ struct GrowthZones
 		}
 	}
 
+	int count() const
+	{
+		return markerMode ? static_cast<int>(markers.size()) : static_cast<int>(pairs.size());
+	}
+
+	std::string label(int zone) const
+	{
+		if(markerMode)
+			return "template zone " + std::to_string(markerZoneIds[zone]) + ", markers " + std::to_string(markers[zone].size());
+		return std::to_string(pairs[zone].first) + "-" + std::to_string(pairs[zone].second);
+	}
+
 	int zoneOf(const int3 & pos) const
 	{
+		if(markerMode)
+		{
+			// 成长群刷在刷新点上，取最近刷新点所在的区
+			int best = -1;
+			double bestDist = 0;
+			for(int zone = 0; zone < static_cast<int>(markers.size()); ++zone)
+				for(const auto & m : markers[zone])
+				{
+					if(m.z != pos.z)
+						continue;
+					const double d = pos.dist2d(m);
+					if(best < 0 || d < bestDist)
+					{
+						best = zone;
+						bestDist = d;
+					}
+				}
+			return best;
+		}
 		if(homes.size() < 2)
 			return -1;
 		int first = -1;
@@ -990,7 +1059,7 @@ void CultivationProcessor::spawnGrowthGroups()
 		return;
 	const CMap & map = gameHandler->gameState().getMap();
 	const GrowthZones zones(map);
-	if(zones.pairs.empty())
+	if(zones.count() == 0)
 	{
 		logGlobal->warn("Cultivation growth: day %d, no neutral zones (main towns %d)", day, static_cast<int>(zones.homes.size()));
 		return;
@@ -1014,7 +1083,7 @@ void CultivationProcessor::spawnGrowthGroups()
 	growthGroupDays = live;
 
 	// 1. 移除已存在 ≥ maxAge 回合的群
-	std::vector<int> removed(zones.pairs.size(), 0);
+	std::vector<int> removed(zones.count(), 0);
 	for(const auto & [id, spawned] : live)
 	{
 		if(day - spawned < growth.maxAge)
@@ -1064,11 +1133,27 @@ void CultivationProcessor::spawnGrowthGroups()
 		return true;
 	};
 	// 测试图（随机图模板）物件很密，严格条件下几乎没有格子；严格格用完后退一档：离固定物件 ≥ fallbackObjectDistance、不要求周围 8 格全空
-	std::vector<std::vector<int3>> strict(zones.pairs.size());
-	std::vector<std::vector<int3>> relaxed(zones.pairs.size());
+	std::vector<std::vector<int3>> strict(zones.count());
+	std::vector<std::vector<int3>> relaxed(zones.count());
 	// 各区逐条筛掉的格数（跑局看候选格够不够）：区内格、空地不在路上且离其他怪物够远、离固定物件 ≥ 退一档距离、严格（周围 8 格空且离固定物件够远）
-	std::vector<std::array<int, 4>> filterCounts(zones.pairs.size(), {0, 0, 0, 0});
-	for(int z = 0; z < map.levels(); ++z)
+	std::vector<std::array<int, 4>> filterCounts(zones.count(), {0, 0, 0, 0});
+	if(zones.markerMode)
+	{
+		// 正式地图：只用刷新点。刷新点本身空着、没被守军看着才算（严格格）；没有退一档
+		for(int zone = 0; zone < zones.count(); ++zone)
+			for(const auto & pos : zones.markers[zone])
+			{
+				auto & counts = filterCounts[zone];
+				counts[0]++;
+				if(!openTile(pos))
+					continue;
+				counts[1]++;
+				counts[2]++;
+				counts[3]++;
+				strict[zone].push_back(pos);
+			}
+	}
+	else for(int z = 0; z < map.levels(); ++z)
 		for(int x = 1; x < map.width - 1; ++x)
 			for(int y = 1; y < map.height - 1; ++y)
 			{
@@ -1100,7 +1185,7 @@ void CultivationProcessor::spawnGrowthGroups()
 	// 3. 各区补刷：min(每次群数, 上限 − 现存)
 	auto & rand = gameHandler->getRandomGenerator();
 	const auto * band = growth.bandFor(day);
-	for(int zone = 0; zone < static_cast<int>(zones.pairs.size()); ++zone)
+	for(int zone = 0; zone < zones.count(); ++zone)
 	{
 		int alive = 0;
 		for(const auto & pos : groupPositions)
@@ -1162,12 +1247,13 @@ void CultivationProcessor::spawnGrowthGroups()
 			spawned++;
 			const bool isRelaxed = index >= strict[zone].size();
 			spawnedRelaxed += isRelaxed ? 1 : 0;
-			logGlobal->info("Cultivation growth: day %d zone %d spawn %s x%d realm %d at %s, gold %d, yuntie %d%s", day, zone,
-				type->getJsonKey(), units, realm, pos.toString(), growth.goldFor(realm), growth.yuntieFor(realm), isRelaxed ? ", relaxed" : "");
+			logGlobal->info("Cultivation growth: day %d zone %d spawn %s x%d realm %d at %s, gold %d, yuntie %d%s%s", day, zone,
+				type->getJsonKey(), units, realm, pos.toString(), growth.goldFor(realm), growth.yuntieFor(realm), isRelaxed ? ", relaxed" : "",
+				zones.markerMode ? ", marker" : "");
 		}
 		const auto & counts = filterCounts[zone];
-		logGlobal->info("Cultivation growth: day %d zone %d (%d-%d) alive %d removed %d spawned %d (relaxed %d), candidates strict %d relaxed %d (zone tiles %d, free %d)",
-			day, zone, zones.pairs[zone].first, zones.pairs[zone].second, alive, removed[zone], spawned, spawnedRelaxed,
+		logGlobal->info("Cultivation growth: day %d zone %d (%s) alive %d removed %d spawned %d (relaxed %d), candidates strict %d relaxed %d (zone tiles %d, free %d)",
+			day, zone, zones.label(zone), alive, removed[zone], spawned, spawnedRelaxed,
 			counts[3], counts[2] - counts[3], counts[0], counts[1]);
 	}
 }

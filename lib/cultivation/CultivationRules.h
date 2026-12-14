@@ -239,6 +239,14 @@ public:
 		bool spawnDay(int day) const { return enabled() && day >= firstDay && (day - firstDay) % std::max(1, interval) == 0; }
 		int goldFor(int realm) const { return realm >= 0 && realm < static_cast<int>(gold.size()) ? gold[realm] : 0; }
 		int yuntieFor(int realm) const { return realm >= 0 && realm < static_cast<int>(yuntie.size()) ? yuntie[realm] : 0; }
+		/// 是不是成长妖兽群用的兵种（species 表里的境界版本）。2026-12-14 正式地图模板：守军另有一套带境界标记的兵种，不能再凭境界标记认成长群
+		bool isGrowthCreature(const CreatureID & creature) const
+		{
+			for(const auto & versions : species)
+				if(vstd::contains(versions, creature))
+					return true;
+			return false;
+		}
 	};
 	/// S3：打败比英雄低这么多个境界及以上的野外妖兽，该单位不给这名英雄经验；0 = 不限
 	int wildExpRealmGap = 0;

@@ -62,7 +62,8 @@ bool MinePlacer::placeMines(ObjectManager & manager)
 			for(auto & subObjID : LIBRARY->objtypeh->knownSubObjects(Obj::MINE))
 			{
 				auto handler = std::dynamic_pointer_cast<MineInstanceConstructor>(LIBRARY->objtypeh->getHandlerFor(Obj::MINE, subObjID));
-				if(handler->getResourceType() == res)
+				// rmg.value 为 0 的矿不按资源随机放（修仙宗门争霸的本脉矿，只由模板 requiredObjects 指定）
+				if(handler->getResourceType() == res && handler->getRMGInfo().value > 0)
 					compatibleMineHandlers.push_back(handler);
 			}
 
@@ -75,6 +76,8 @@ bool MinePlacer::placeMines(ObjectManager & manager)
 			auto mineHandler = *RandomGeneratorUtil::nextItem(compatibleMineHandlers, zone.getRand());
 
 			const auto & rmginfo = mineHandler->getRMGInfo();
+			// 修仙宗门争霸：区里给了矿的守军强度就用它，不按矿的价值
+			const ui32 guardValue = zone.getMineGuardValue() > 0 ? static_cast<ui32>(zone.getMineGuardValue()) : rmginfo.value;
 			auto mine = std::dynamic_pointer_cast<CGMine>(mineHandler->create(map.mapInstance->cb, nullptr));
 			mine->producedResource = res;
 			mine->tempOwner = PlayerColor::NEUTRAL;
@@ -85,10 +88,10 @@ bool MinePlacer::placeMines(ObjectManager & manager)
 			if (!i && (res == EGameResID::WOOD || res == EGameResID::ORE))
 			{
 				//only first wood & ore mines are close
-				manager.addCloseObject(RequiredObjectInfo(mine, rmginfo.value));
+				manager.addCloseObject(RequiredObjectInfo(mine, guardValue));
 			}
 			else
-				requiredObjects.emplace_back(mine, rmginfo.value);
+				requiredObjects.emplace_back(mine, guardValue);
 		}
 	}
 

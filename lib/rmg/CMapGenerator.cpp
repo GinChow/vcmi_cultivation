@@ -161,6 +161,11 @@ std::unique_ptr<CMap> CMapGenerator::generate()
 	return std::move(map->mapInstance);
 }
 
+TRmgTemplateZoneId CMapGenerator::getZoneIdAt(const int3 & tile) const
+{
+	return map->getZoneIDAfterGeneration(tile);
+}
+
 MetaString CMapGenerator::getMapDescription() const
 {
 	const TextIdentifier mainPattern("vcmi", "randomMap", "description");

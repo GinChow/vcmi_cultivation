@@ -268,6 +268,7 @@ private:
 	void initTowns(vstd::RNG & randomGenerator);
 	void initTownNames(vstd::RNG & randomGenerator);
 	void initMapObjects(IGameRandomizer & gameRandomizer);
+	void initCultivationVeinMines();
 	void initVisitingAndGarrisonedHeroes();
 	/// Removes one-sided town-hero links, found in saves made before shared town entrances were fixed
 	void repairTownHeroLinks();
