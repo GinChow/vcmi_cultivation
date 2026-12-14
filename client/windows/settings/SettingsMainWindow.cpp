@@ -10,6 +10,8 @@
 
 #include "StdInc.h"
 #include "SettingsMainWindow.h"
+#include "CInkKeyBindingsWindow.h"
+#include "KeyBindingsWindow.h"
 
 #include "AdventureOptionsTab.h"
 #include "BattleOptionsTab.h"
@@ -45,6 +47,12 @@ SettingsMainWindow::SettingsMainWindow(BattleInterface * parentBattleUi) : Inter
 	addCallback("quitGame", [this](int) { quitGameButtonCallback(); });
 	addCallback("returnToMainMenu", [this](int) { mainMenuButtonCallback(); });
 	addCallback("closeWindow", [this](int) { backButtonCallback(); });
+	// 水墨系统选项左栏第四个页签“快捷键”：开水墨快捷键整屏，没有布局时开原版
+	addCallback("openKeyBindings", [](int)
+	{
+		if(!CInkKeyBindingsWindow::open())
+			ENGINE->windows().createAndPushWindow<KeyBindingsWindow>();
+	});
 	build(config);
 	drawWindowBorder = config["drawBorder"].isNull() || config["drawBorder"].Bool();
 
@@ -105,6 +113,14 @@ std::shared_ptr<CIntObject> SettingsMainWindow::createTab(size_t index)
 			logGlobal->error("Wrong settings tab ID!");
 			return std::make_shared<GeneralOptionsTab>();
 	}
+}
+
+void SettingsMainWindow::selectTab(size_t index)
+{
+	if(auto tabs = widget<CToggleGroup>("settingsTabs"))
+		tabs->setSelected(static_cast<int>(index));
+	else
+		openTab(index);
 }
 
 void SettingsMainWindow::openTab(size_t index)

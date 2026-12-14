@@ -11,6 +11,7 @@
 
 #include "AdventureOptionsTab.h"
 #include "KeyBindingsWindow.h"
+#include "CInkKeyBindingsWindow.h"
 
 #include "../../GameEngine.h"
 #include "../../GameInstance.h"
@@ -171,7 +172,8 @@ AdventureOptionsTab::AdventureOptionsTab()
 	});
 	addCallback("openShortcutMenu", [](int dummyValue)
 	{
-		ENGINE->windows().createAndPushWindow<KeyBindingsWindow>();
+		if(!CInkKeyBindingsWindow::open())
+			ENGINE->windows().createAndPushWindow<KeyBindingsWindow>();
 	});
 	build(config);
 

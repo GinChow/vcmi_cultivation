@@ -198,6 +198,7 @@ set(vcmiclientcommon_SRCS
 	windows/settings/BattleOptionsTab.cpp
 	windows/settings/AdventureOptionsTab.cpp
 	windows/settings/KeyBindingsWindow.cpp
+	windows/settings/CInkKeyBindingsWindow.cpp
 
 	filters/xBRZ/xbrz.cpp
 
@@ -441,6 +442,7 @@ set(vcmiclientcommon_HEADERS
 	windows/settings/BattleOptionsTab.h
 	windows/settings/AdventureOptionsTab.h
 	windows/settings/KeyBindingsWindow.h
+	windows/settings/CInkKeyBindingsWindow.h
 
 	filters/xBRZ/xbrz.h
 	filters/xBRZ/xbrz_tools.h
