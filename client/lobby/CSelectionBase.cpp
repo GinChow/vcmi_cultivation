@@ -38,6 +38,7 @@
 #include "../widgets/TextControls.h"
 #include "../widgets/WidgetLayout.h"
 #include "../windows/wiki/WikiWindow.h"
+#include "../windows/wiki/CInkWikiWindow.h"
 #include "../windows/GUIClasses.h"
 #include "../windows/InfoWindows.h"
 #include "render/CAnimation.h"
@@ -161,7 +162,7 @@ const JsonNode & CSelectionBase::buttonLayout(const std::string & name) const
 
 void CSelectionBase::keyPressed(EShortcut key)
 {
-	if(key == EShortcut::ADVENTURE_OPEN_WIKI)
+	if(key == EShortcut::ADVENTURE_OPEN_WIKI && !CInkWikiWindow::open())
 		ENGINE->windows().createAndPushWindow<WikiWindow>(WikiWindow::Style::BLUE);
 }
 

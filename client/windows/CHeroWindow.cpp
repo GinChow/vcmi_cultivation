@@ -10,6 +10,7 @@
 #include "StdInc.h"
 #include "CHeroWindow.h"
 #include "wiki/WikiWindow.h"
+#include "wiki/CInkWikiWindow.h"
 
 #include "CCreatureWindow.h"
 #include "CHeroBackpackWindow.h"
@@ -245,9 +246,10 @@ CHeroWindow::CHeroWindow(const CGHeroInstance * hero)
 
 	portraitWikiArea = std::make_shared<LRClickableArea>(Rect(portraitPos, Point(58, 64)), [this]()
 	{
-		ENGINE->windows().createAndPushWindow<WikiWindow>(
-			WikiWindow::Style::BROWN,
-			WikiEntryKey{WikiCategory::HERO, curHero->getHeroType()->getJsonKey()});
+		if(!CInkWikiWindow::open(WikiEntryKey{WikiCategory::HERO, curHero->getHeroType()->getJsonKey()}))
+			ENGINE->windows().createAndPushWindow<WikiWindow>(
+				WikiWindow::Style::BROWN,
+				WikiEntryKey{WikiCategory::HERO, curHero->getHeroType()->getJsonKey()});
 	});
 
 	// 主属性：布局 "primarySkills" 是 4 项 {"area": {x,y,w,h}, "value": 标签}
@@ -375,7 +377,7 @@ CHeroWindow::CHeroWindow(const CGHeroInstance * hero)
 
 void CHeroWindow::keyPressed(EShortcut key)
 {
-	if(key == EShortcut::ADVENTURE_OPEN_WIKI)
+	if(key == EShortcut::ADVENTURE_OPEN_WIKI && !CInkWikiWindow::open(WikiEntryKey{WikiCategory::HERO, curHero->getHeroType()->getJsonKey()}))
 		ENGINE->windows().createAndPushWindow<WikiWindow>(
 			WikiWindow::Style::BROWN,
 			WikiEntryKey{WikiCategory::HERO, curHero->getHeroType()->getJsonKey()});

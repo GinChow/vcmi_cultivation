@@ -44,6 +44,7 @@
 #include "../widgets/VideoWidget.h"
 #include "../windows/InfoWindows.h"
 #include "../windows/wiki/WikiWindow.h"
+#include "../windows/wiki/CInkWikiWindow.h"
 #include "../windows/settings/SettingsMainWindow.h"
 #include "../windows/settings/KeyBindingsWindow.h"
 #include "render/CanvasImage.h"
@@ -227,7 +228,7 @@ size_t CMenuScreen::getActiveTab() const
 }
 void CMenuScreen::keyPressed(EShortcut key)
 {
-	if(key == EShortcut::ADVENTURE_OPEN_WIKI)
+	if(key == EShortcut::ADVENTURE_OPEN_WIKI && !CInkWikiWindow::open())
 		ENGINE->windows().createAndPushWindow<WikiWindow>(WikiWindow::Style::BLUE);
 }
 //function for std::string -> std::function conversion for main menu
@@ -305,7 +306,7 @@ static std::function<void()> genCommand(CMenuScreen * menu, std::vector<std::str
 			}
 			case 6: //wiki
 			{
-				return []() { ENGINE->windows().createAndPushWindow<WikiWindow>(WikiWindow::Style::BLUE); };
+				return []() { if(!CInkWikiWindow::open()) ENGINE->windows().createAndPushWindow<WikiWindow>(WikiWindow::Style::BLUE); };
 			}
 			case 7: //settings：主菜单左下“设置”圆章（2026-12-14）
 			{

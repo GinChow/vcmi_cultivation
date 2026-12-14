@@ -14,6 +14,7 @@
 #include "AdventureMapInterface.h"
 
 #include "../windows/wiki/WikiWindow.h"
+#include "../windows/wiki/CInkWikiWindow.h"
 #include "../widgets/CComponent.h"
 #include "../widgets/Images.h"
 #include "../windows/CMessage.h"
@@ -230,9 +231,10 @@ CInfoBar::VisibleHeroInfo::VisibleHeroInfo(const CGHeroInstance * hero, const In
 		// 百科点击区跟着头像走（尺寸为 PortraitsLarge 头像大小）
 		wikiPortrait = std::make_shared<LRClickableArea>(Rect(heroLayout.portrait, Point(58, 64)), [heroKey]()
 		{
-			ENGINE->windows().createAndPushWindow<WikiWindow>(
-				WikiWindow::Style::BROWN,
-				WikiEntryKey{WikiCategory::HERO, heroKey});
+			if(!CInkWikiWindow::open(WikiEntryKey{WikiCategory::HERO, heroKey}))
+				ENGINE->windows().createAndPushWindow<WikiWindow>(
+					WikiWindow::Style::BROWN,
+					WikiEntryKey{WikiCategory::HERO, heroKey});
 		});
 	}
 }

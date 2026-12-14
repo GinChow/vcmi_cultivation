@@ -10,6 +10,7 @@
 #include "StdInc.h"
 #include "CCreatureWindow.h"
 #include "wiki/WikiWindow.h"
+#include "wiki/CInkWikiWindow.h"
 #include "CStackExperienceDetailsWindow.h"
 
 #include <vcmi/spells/Spell.h>
@@ -675,7 +676,7 @@ CStackWindow::MainSection::MainSection(CStackWindow * owner, int yOffset, bool s
 		const CCreature * cre = stackWindow->info->creature;
 		animationArea = std::make_shared<LRClickableArea>(Rect(5, 41, 100, 130), [cre]()
 		{
-			if(cre)
+			if(cre && !CInkWikiWindow::open(WikiEntryKey{WikiCategory::CREATURE, cre->getJsonKey()}))
 				ENGINE->windows().createAndPushWindow<WikiWindow>(
 					WikiWindow::Style::BROWN,
 					WikiEntryKey{WikiCategory::CREATURE, cre->getJsonKey()});
@@ -1471,7 +1472,8 @@ void CStackWindow::initInk()
 		const std::string key = creature->getJsonKey();
 		inkParts.push_back(std::make_shared<CInkHotspot>(WidgetLayout::rect(wiki, Rect(0, 0, 40, 14)), [key]()
 		{
-			ENGINE->windows().createAndPushWindow<WikiWindow>(WikiWindow::Style::BROWN, WikiEntryKey{WikiCategory::CREATURE, key});
+			if(!CInkWikiWindow::open(WikiEntryKey{WikiCategory::CREATURE, key}))
+				ENGINE->windows().createAndPushWindow<WikiWindow>(WikiWindow::Style::BROWN, WikiEntryKey{WikiCategory::CREATURE, key});
 		}, nullptr, inkCreatureText("wikiHint")));
 		const JsonNode & okNode = buttons["ok"];
 		inkParts.push_back(std::make_shared<CButton>(WidgetLayout::point(okNode, Point(0, 0)), AnimationPath::fromJson(okNode["image"]), LIBRARY->generaltexth->zelp[447],
@@ -1542,7 +1544,7 @@ void CStackWindow::showAll(Canvas & to)
 
 void CStackWindow::keyPressed(EShortcut key)
 {
-	if(key == EShortcut::ADVENTURE_OPEN_WIKI && info->creature)
+	if(key == EShortcut::ADVENTURE_OPEN_WIKI && info->creature && !CInkWikiWindow::open(WikiEntryKey{WikiCategory::CREATURE, info->creature->getJsonKey()}))
 		ENGINE->windows().createAndPushWindow<WikiWindow>(
 			WikiWindow::Style::BROWN,
 			WikiEntryKey{WikiCategory::CREATURE, info->creature->getJsonKey()});
