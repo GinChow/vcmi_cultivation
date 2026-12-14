@@ -151,6 +151,8 @@ set(vcmiclientcommon_SRCS
 
 	windows/CCastleInterface.cpp
 	windows/InkTownWidgets.cpp
+	windows/CInkAltarWindow.cpp
+	windows/CInkBlackMarketWindow.cpp
 	windows/CInkBackpackWindow.cpp
 	windows/CInkSpellWindow.cpp
 	windows/CInkJournalWindow.cpp
@@ -391,6 +393,8 @@ set(vcmiclientcommon_HEADERS
 
 	windows/CCastleInterface.h
 	windows/InkTownWidgets.h
+	windows/CInkAltarWindow.h
+	windows/CInkBlackMarketWindow.h
 	windows/CInkBackpackWindow.h
 	windows/CInkSpellWindow.h
 	windows/CInkJournalWindow.h

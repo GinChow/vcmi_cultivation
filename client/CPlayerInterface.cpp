@@ -66,6 +66,8 @@
 #include "windows/CKingdomInterface.h"
 #include "windows/CMarketWindow.h"
 #include "windows/CInkMarketWindow.h"
+#include "windows/CInkAltarWindow.h"
+#include "windows/CInkBlackMarketWindow.h"
 #include "windows/CPuzzleWindow.h"
 #include "windows/CInkJournalWindow.h"
 #include "windows/CQuestLog.h"
@@ -1757,9 +1759,15 @@ void CPlayerInterface::showMarketWindow(const IMarket * market, const CGHeroInst
 	};
 
 	if(market->allowsTrade(EMarketMode::ARTIFACT_EXP) && visitor->getAlignment() != EAlignment::EVIL)
-		ENGINE->windows().createAndPushWindow<CMarketWindow>(market, visitor, onWindowClosed, EMarketMode::ARTIFACT_EXP);
+	{
+		if(!CInkAltarWindow::open(market, visitor, onWindowClosed, EMarketMode::ARTIFACT_EXP))
+			ENGINE->windows().createAndPushWindow<CMarketWindow>(market, visitor, onWindowClosed, EMarketMode::ARTIFACT_EXP);
+	}
 	else if(market->allowsTrade(EMarketMode::CREATURE_EXP) && visitor->getAlignment() != EAlignment::GOOD)
-		ENGINE->windows().createAndPushWindow<CMarketWindow>(market, visitor, onWindowClosed, EMarketMode::CREATURE_EXP);
+	{
+		if(!CInkAltarWindow::open(market, visitor, onWindowClosed, EMarketMode::CREATURE_EXP))
+			ENGINE->windows().createAndPushWindow<CMarketWindow>(market, visitor, onWindowClosed, EMarketMode::CREATURE_EXP);
+	}
 	else if(market->allowsTrade(EMarketMode::CREATURE_UNDEAD))
 		ENGINE->windows().createAndPushWindow<CTransformerWindow>(market, visitor, onWindowClosed);
 	else if (!market->availableModes().empty())
@@ -1767,7 +1775,7 @@ void CPlayerInterface::showMarketWindow(const IMarket * market, const CGHeroInst
 		{
 			if(vstd::contains(market->availableModes(), mode))
 			{
-				if(!CInkMarketWindow::open(market, visitor, onWindowClosed, mode))
+				if(!CInkMarketWindow::open(market, visitor, onWindowClosed, mode) && !CInkBlackMarketWindow::open(market, visitor, onWindowClosed, mode))
 					ENGINE->windows().createAndPushWindow<CMarketWindow>(market, visitor, onWindowClosed, mode);
 				break;
 			}
