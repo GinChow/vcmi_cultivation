@@ -364,6 +364,62 @@ CultivationRules::CultivationRules(const JsonNode & config)
 	awakeningLastDay = static_cast<int>(config["awakening"]["lastDay"].Integer());
 	awakeningMultiplier = std::max<int>(1, config["awakening"]["multiplier"].Integer());
 
+	const JsonNode & wild = config["wild"];
+	wildExpRealmGap = static_cast<int>(wild["expRealmGap"].Integer());
+	for(const auto & [key, value] : wild["creatureRealm"].Struct())
+	{
+		auto id = lookup("creature", key);
+		if(id)
+			wildCreatureRealm[CreatureID(*id)] = static_cast<int>(value.Integer());
+		else
+			logMod->error("Cultivation rules: unknown creature '%s'", key);
+	}
+	const JsonNode & growth = wild["growth"];
+	if(!growth.isNull())
+	{
+		auto intOr = [&growth](const char * key, int fallback)
+		{
+			return growth[key].isNull() ? fallback : static_cast<int>(growth[key].Integer());
+		};
+		wildGrowth.firstDay = intOr("firstDay", 0);
+		wildGrowth.interval = std::max(1, intOr("interval", 7));
+		wildGrowth.groupsPerSpawn = intOr("groupsPerSpawn", 0);
+		wildGrowth.zoneCap = intOr("zoneCap", 6);
+		wildGrowth.maxAge = intOr("maxAge", 14);
+		wildGrowth.minUnits = std::max(1, intOr("minUnits", 8));
+		wildGrowth.maxUnits = std::max(wildGrowth.minUnits, intOr("maxUnits", 10));
+		wildGrowth.hpMultiplier = intOr("hpMultiplier", 9);
+		wildGrowth.objectDistance = intOr("objectDistance", 5);
+		wildGrowth.fallbackObjectDistance = intOr("fallbackObjectDistance", 2);
+		wildGrowth.spacing = intOr("spacing", 6);
+		for(const auto & b : growth["realmTable"].Vector())
+		{
+			WildGrowth::Band band;
+			band.fromDay = static_cast<int>(b["fromDay"].Integer());
+			for(const auto & r : b["realms"].Vector())
+				band.realms.emplace_back(static_cast<int>(r.Vector().at(0).Integer()), static_cast<int>(r.Vector().at(1).Integer()));
+			wildGrowth.realmTable.push_back(band);
+		}
+		wildGrowth.gold = parseIntVector(growth["gold"]);
+		for(const auto & sp : growth["species"].Vector())
+		{
+			std::vector<CreatureID> versions;
+			for(const auto & c : sp.Vector())
+			{
+				auto id = lookup("creature", c.String());
+				if(!id)
+				{
+					logMod->error("Cultivation rules: unknown creature '%s'", c.String());
+					versions.clear();
+					break;
+				}
+				versions.emplace_back(*id);
+			}
+			if(!versions.empty())
+				wildGrowth.species.push_back(versions);
+		}
+	}
+
 	const JsonNode & market = config["market"];
 	for(const auto & r : market["rates"].Vector())
 	{
@@ -521,6 +577,26 @@ CreatureCultivation CreatureCultivation::of(const CCreature * creature)
 	if(tags.spiritBeast)
 		result.spiritBeast = bearer->hasBonusOfType(*tags.spiritBeast);
 	return result;
+}
+
+const CultivationRules::WildGrowth::Band * CultivationRules::WildGrowth::bandFor(int day) const
+{
+	const Band * result = nullptr;
+	for(const auto & band : realmTable)
+		if(band.fromDay <= day && (!result || band.fromDay >= result->fromDay))
+			result = &band;
+	return result;
+}
+
+int CultivationRules::wildRealmOf(const CCreature * creature) const
+{
+	if(!creature)
+		return -1;
+	auto info = CreatureCultivation::of(creature);
+	if(info.realm >= 0)
+		return info.realm;
+	auto it = wildCreatureRealm.find(creature->getId());
+	return it == wildCreatureRealm.end() ? -1 : it->second;
 }
 
 CreatureCultivation CreatureCultivation::of(const CreatureID & creature)

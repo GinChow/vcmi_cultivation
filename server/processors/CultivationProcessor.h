@@ -34,6 +34,9 @@ class CultivationProcessor : boost::noncopyable
 {
 	CGameHandler * gameHandler;
 
+	/// 成长妖兽群的刷出日（不进存档；读档后地图上已有的群在下个刷新日按当天补记）
+	std::map<ObjectInstanceID, int> growthGroupDays;
+
 public:
 	explicit CultivationProcessor(CGameHandler * gameHandler);
 
@@ -72,6 +75,8 @@ private:
 	/// 新回合：闭关倒数与突破、静修、灵力日志
 	void advanceHeroes(PlayerColor player);
 	void breakthrough(const CGHeroInstance * hero);
+	/// 成长妖兽群（2026-12-14 境界节奏方案 S1）：刷新日在各中立区移除老群、补刷新群
+	void spawnGrowthGroups();
 	void sendHero(const CGHeroInstance * hero, const HeroCultivationState & state, int level = 0);
 
 	bool startTraining(const CGTownInstance * town, const CArmedInstance * army, SlotID slot, int count, CreatureID target, bool transfer);

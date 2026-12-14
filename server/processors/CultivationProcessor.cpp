@@ -20,6 +20,7 @@
 #include "../../lib/texts/MetaString.h"
 #include "../../lib/cultivation/CultivationLogic.h"
 #include "../../lib/gameState/CGameState.h"
+#include "../../lib/mapObjects/CGCreature.h"
 #include "../../lib/mapObjects/CGHeroInstance.h"
 #include "../../lib/mapObjects/army/CCommanderInstance.h"
 #include "../../lib/mapObjects/CGTownInstance.h"
@@ -117,6 +118,9 @@ void CultivationProcessor::onNewTurn(bool firstTurn, bool newWeek)
 					static_cast<int>(state.getTowns().size()), static_cast<int>(state.getHeroes().size()));
 			}
 	}
+
+	if(r->heroCultivationEnabled())
+		spawnGrowthGroups();
 
 	if(r->aiAutoManage)
 	{
@@ -876,6 +880,262 @@ void CultivationProcessor::grantCultivation(const CGHeroInstance * hero, TExpTyp
 	logGlobal->info("Cultivation hero: %s gains %d exp -> +%d progress (%d/%d), realm %d, per point %d, remainder %d, wasted %d",
 		hero->getNameTextID(), experience, state.progress - before, state.progress, r->heroMaxProgress, realm, perPoint, state.expRemainder, wasted);
 	sendHero(hero, state);
+}
+
+namespace
+{
+/// 中立区（运行期近似）：测试用随机图模板（修仙骨架 2-4 人）没有单独的中立区，也没有标记刷新点。
+/// 这里把“相邻两家主城之间的地带”当中立区：每家主城取最近的两家为邻居，邻居对就是一个区；
+/// 某格最近的两座主城正好是一对邻居、离两边的距离差不超过两城距离的 30%、离最近主城也不少于两城距离的 30%，就算这个区
+struct GrowthZones
+{
+	std::vector<int3> homes;
+	std::vector<std::pair<int, int>> pairs;
+
+	explicit GrowthZones(const CMap & map)
+	{
+		for(const auto & player : map.players)
+			if(player.hasMainTown && player.posOfMainTown.isValid())
+				homes.push_back(player.posOfMainTown);
+		for(int a = 0; a < static_cast<int>(homes.size()); ++a)
+		{
+			std::vector<std::pair<double, int>> others;
+			for(int b = 0; b < static_cast<int>(homes.size()); ++b)
+				if(b != a)
+					others.emplace_back(homes[a].dist2d(homes[b]), b);
+			std::sort(others.begin(), others.end());
+			for(size_t i = 0; i < others.size() && i < 2; ++i)
+			{
+				auto pair = std::minmax(a, others[i].second);
+				if(!vstd::contains(pairs, std::make_pair(pair.first, pair.second)))
+					pairs.emplace_back(pair.first, pair.second);
+			}
+		}
+	}
+
+	int zoneOf(const int3 & pos) const
+	{
+		if(homes.size() < 2)
+			return -1;
+		int first = -1;
+		int second = -1;
+		for(int i = 0; i < static_cast<int>(homes.size()); ++i)
+		{
+			if(homes[i].z != pos.z)
+				continue;
+			const double d = pos.dist2d(homes[i]);
+			if(first < 0 || d < pos.dist2d(homes[first]))
+			{
+				second = first;
+				first = i;
+			}
+			else if(second < 0 || d < pos.dist2d(homes[second]))
+				second = i;
+		}
+		if(first < 0 || second < 0)
+			return -1;
+		auto key = std::minmax(first, second);
+		auto it = std::find(pairs.begin(), pairs.end(), std::make_pair(key.first, key.second));
+		if(it == pairs.end())
+			return -1;
+		const double span = homes[first].dist2d(homes[second]);
+		const double near = pos.dist2d(homes[first]);
+		const double far = pos.dist2d(homes[second]);
+		if(far - near > span * 0.3 || near < span * 0.3)
+			return -1;
+		return static_cast<int>(it - pairs.begin());
+	}
+};
+}
+
+void CultivationProcessor::spawnGrowthGroups()
+{
+	auto r = rules();
+	const auto & growth = r->wildGrowth;
+	const int day = gameHandler->gameInfo().getCalendar().getCurrentDay();
+	if(!growth.spawnDay(day))
+		return;
+	const CMap & map = gameHandler->gameState().getMap();
+	const GrowthZones zones(map);
+	if(zones.pairs.empty())
+	{
+		logGlobal->warn("Cultivation growth: day %d, no neutral zones (main towns %d)", day, static_cast<int>(zones.homes.size()));
+		return;
+	}
+
+	std::set<CreatureID> growthCreatures;
+	for(const auto & versions : growth.species)
+		growthCreatures.insert(versions.begin(), versions.end());
+
+	// 现有的群：认领地图上成长妖兽版本的怪物（读档后的群按今天补记刷出日）
+	std::vector<const CGCreature *> monsters;
+	std::map<ObjectInstanceID, int> live;
+	for(const auto * monster : map.getObjects<CGCreature>())
+	{
+		monsters.push_back(monster);
+		if(!growthCreatures.count(monster->getCreatureID()))
+			continue;
+		auto it = growthGroupDays.find(monster->id);
+		live[monster->id] = it == growthGroupDays.end() ? day : it->second;
+	}
+	growthGroupDays = live;
+
+	// 1. 移除已存在 ≥ maxAge 回合的群
+	std::vector<int> removed(zones.pairs.size(), 0);
+	for(const auto & [id, spawned] : live)
+	{
+		if(day - spawned < growth.maxAge)
+			continue;
+		const auto * monster = dynamic_cast<const CGCreature *>(gameHandler->gameInfo().getObj(id, false));
+		if(!monster)
+			continue;
+		const int zone = zones.zoneOf(monster->visitablePos());
+		logGlobal->info("Cultivation growth: day %d zone %d remove %s x%d at %s, spawned day %d", day, zone,
+			monster->getCreatureID().toCreature()->getJsonKey(), monster->getStackCount(SlotID(0)), monster->visitablePos().toString(), spawned);
+		if(zone >= 0)
+			removed[zone]++;
+		gameHandler->removeObject(monster, PlayerColor::NEUTRAL);
+		growthGroupDays.erase(id);
+	}
+
+	// 2. 候选格：可通行空地、不在路上、周围 8 格都是空地且没有怪物看守，离城址 / 矿 / 物件入口 / 传送门等固定物件 ≥ objectDistance，
+	//    离其他怪物 ≥ 3 格（不和守军的看守范围重叠），离其他成长妖兽群 ≥ spacing
+	std::vector<int3> fixedObjects;
+	for(const auto & object : map.objects)
+		if(object && object->isVisitable() && !object->isRemovable() && object->ID != Obj::HERO)
+			fixedObjects.push_back(object->visitablePos());
+	std::vector<int3> groupPositions;
+	std::vector<int3> otherMonsters;
+	for(const auto * monster : monsters)
+	{
+		if(!gameHandler->gameInfo().getObj(monster->id, false))
+			continue;
+		if(growthGroupDays.count(monster->id))
+			groupPositions.push_back(monster->visitablePos());
+		else
+			otherMonsters.push_back(monster->visitablePos());
+	}
+	auto openTile = [&](const int3 & pos)
+	{
+		if(!map.isInTheMap(pos))
+			return false;
+		const TerrainTile & tile = map.getTile(pos);
+		return tile.isLand() && tile.getTerrain()->isPassable() && !tile.blocked() && !tile.visitable()
+			&& !gameHandler->gameInfo().guardingCreaturePosition(pos).isValid();
+	};
+	auto farFrom = [](const int3 & pos, const std::vector<int3> & points, int distance)
+	{
+		for(const auto & p : points)
+			if(p.z == pos.z && pos.dist2d(p) < distance)
+				return false;
+		return true;
+	};
+	// 测试图（随机图模板）物件很密，严格条件下几乎没有格子；严格格用完后退一档：离固定物件 ≥ fallbackObjectDistance、不要求周围 8 格全空
+	std::vector<std::vector<int3>> strict(zones.pairs.size());
+	std::vector<std::vector<int3>> relaxed(zones.pairs.size());
+	// 各区逐条筛掉的格数（跑局看候选格够不够）：区内格、空地不在路上且离其他怪物够远、离固定物件 ≥ 退一档距离、严格（周围 8 格空且离固定物件够远）
+	std::vector<std::array<int, 4>> filterCounts(zones.pairs.size(), {0, 0, 0, 0});
+	for(int z = 0; z < map.levels(); ++z)
+		for(int x = 1; x < map.width - 1; ++x)
+			for(int y = 1; y < map.height - 1; ++y)
+			{
+				const int3 pos(x, y, z);
+				const int zone = zones.zoneOf(pos);
+				if(zone < 0)
+					continue;
+				auto & counts = filterCounts[zone];
+				counts[0]++;
+				if(map.getTile(pos).hasRoad() || !openTile(pos) || !farFrom(pos, otherMonsters, 3))
+					continue;
+				counts[1]++;
+				if(!farFrom(pos, fixedObjects, growth.fallbackObjectDistance))
+					continue;
+				counts[2]++;
+				bool open = farFrom(pos, fixedObjects, growth.objectDistance);
+				for(int dx = -1; dx <= 1 && open; ++dx)
+					for(int dy = -1; dy <= 1 && open; ++dy)
+						open = openTile(pos + int3(dx, dy, 0));
+				if(open)
+				{
+					counts[3]++;
+					strict[zone].push_back(pos);
+				}
+				else
+					relaxed[zone].push_back(pos);
+			}
+
+	// 3. 各区补刷：min(每次群数, 上限 − 现存)
+	auto & rand = gameHandler->getRandomGenerator();
+	const auto * band = growth.bandFor(day);
+	for(int zone = 0; zone < static_cast<int>(zones.pairs.size()); ++zone)
+	{
+		int alive = 0;
+		for(const auto & pos : groupPositions)
+			if(zones.zoneOf(pos) == zone)
+				alive++;
+		const int wanted = std::max(0, std::min(growth.groupsPerSpawn, growth.zoneCap - alive));
+		RandomGeneratorUtil::randomShuffle(strict[zone], rand);
+		RandomGeneratorUtil::randomShuffle(relaxed[zone], rand);
+		std::vector<int3> tiles = strict[zone];
+		tiles.insert(tiles.end(), relaxed[zone].begin(), relaxed[zone].end());
+		int spawned = 0;
+		int spawnedRelaxed = 0;
+		for(size_t index = 0; index < tiles.size(); ++index)
+		{
+			const int3 pos = tiles[index];
+			if(spawned >= wanted || !band || band->realms.empty())
+				break;
+			if(!farFrom(pos, groupPositions, growth.spacing))
+				continue;
+			int total = 0;
+			for(const auto & [realm, weight] : band->realms)
+				total += weight;
+			int roll = rand.nextInt(0, std::max(0, total - 1));
+			int realm = band->realms.front().first;
+			for(const auto & [rr, weight] : band->realms)
+			{
+				if(roll < weight)
+				{
+					realm = rr;
+					break;
+				}
+				roll -= weight;
+			}
+			const auto & versions = growth.species[rand.nextInt(0, static_cast<int>(growth.species.size()) - 1)];
+			if(realm < 1 || realm > static_cast<int>(versions.size()))
+				continue;
+			const CreatureID creature = versions[realm - 1];
+			const CCreature * type = creature.toCreature();
+			const double standardHp = realm < static_cast<int>(r->realmStandard.size()) ? r->realmStandard[realm].hp : 0;
+			int units = type->getMaxHealth() > 0 ? static_cast<int>(std::lround(growth.hpMultiplier * standardHp / type->getMaxHealth())) : growth.minUnits;
+			units = std::clamp(units + rand.nextInt(-1, 1), growth.minUnits, growth.maxUnits);
+
+			auto object = gameHandler->createNewObject(pos, Obj::MONSTER, creature);
+			auto monster = std::dynamic_pointer_cast<CGCreature>(object);
+			if(!monster)
+				continue;
+			// 桀骜：不逃、不投靠（驯灵引擎还没有）；不随周增长；奖励只有金钱
+			monster->neverFlees = true;
+			monster->notGrowingTeam = true;
+			monster->joiningPercentage = 0;
+			monster->initialCharacter = CGCreature::Character::SAVAGE;
+			monster->gainedArtifact = ArtifactID::NONE;
+			monster->resources[EGameResID::GOLD] = growth.goldFor(realm);
+			monster->addToSlot(SlotID(0), std::make_unique<CStackInstance>(&gameHandler->gameInfo(), creature, units));
+			gameHandler->newObject(object, PlayerColor::NEUTRAL);
+			growthGroupDays[monster->id] = day;
+			groupPositions.push_back(pos);
+			spawned++;
+			const bool isRelaxed = index >= strict[zone].size();
+			spawnedRelaxed += isRelaxed ? 1 : 0;
+			logGlobal->info("Cultivation growth: day %d zone %d spawn %s x%d realm %d at %s, gold %d%s", day, zone,
+				type->getJsonKey(), units, realm, pos.toString(), growth.goldFor(realm), isRelaxed ? ", relaxed" : "");
+		}
+		const auto & counts = filterCounts[zone];
+		logGlobal->info("Cultivation growth: day %d zone %d (%d-%d) alive %d removed %d spawned %d (relaxed %d), candidates strict %d relaxed %d (zone tiles %d, free %d)",
+			day, zone, zones.pairs[zone].first, zones.pairs[zone].second, alive, removed[zone], spawned, spawnedRelaxed,
+			counts[3], counts[2] - counts[3], counts[0], counts[1]);
+	}
 }
 
 void CultivationProcessor::onHeroMoved(const CGHeroInstance * hero)

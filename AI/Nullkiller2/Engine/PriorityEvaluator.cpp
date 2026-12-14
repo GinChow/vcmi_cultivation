@@ -15,6 +15,9 @@
 #include "../../../lib/entities/artifact/CArtifact.h"
 #include "../../../lib/entities/ResourceTypeHandler.h"
 #include "../../../lib/mapObjects/CGResource.h"
+#include "../../../lib/mapObjects/CGCreature.h"
+#include "../../../lib/cultivation/CultivationLogic.h"
+#include "../../../lib/cultivation/CultivationRules.h"
 #include "../../../lib/mapping/TerrainTile.h"
 #include "../../../lib/CPlayerState.h"
 #include "../../../lib/RoadHandler.h"
@@ -682,6 +685,13 @@ float RewardEvaluator::getSkillReward(const CGObjectInstance * target, const CGH
 		return aiNk->cc->getPlayerRelations(target->tempOwner, aiNk->playerID) == PlayerRelations::ENEMIES
 			? enemyHeroEliminationSkillRewardRatio * dynamic_cast<const CGHeroInstance *>(target)->level
 			: 0;
+	case Obj::MONSTER:
+	{
+		// 境界节奏方案 S2：野外妖兽按打败后能给的修为估值（S3 作废的单位不算），每 levelRewardProgress 点（25）折一级，同知识之树
+		auto rules = CultivationRules::get(aiNk->cc->getSettings());
+		const int points = CultivationLogic::wildCultivationGain(*rules, hero, dynamic_cast<const CArmedInstance *>(target));
+		return points > 0 ? static_cast<float>(points) / std::max(1, rules->heroLevelRewardProgress) : 0.0f;
+	}
 
 	default:
 		break;
@@ -795,6 +805,12 @@ int32_t RewardEvaluator::getGoldReward(const CGObjectInstance * target, const CG
 	}
 	case Obj::PANDORAS_BOX:
 		return 2500;
+	case Obj::MONSTER:
+	{
+		// 成长妖兽群打败后给金钱（S1）
+		const auto * monster = dynamic_cast<const CGCreature *>(target);
+		return monster ? static_cast<float>(monster->resources[EGameResID::GOLD]) : 0.0f;
+	}
 	case Obj::PRISON:
 		//Objectively saves us 2500 to hire hero
 		return GameConstants::HERO_GOLD_COST;

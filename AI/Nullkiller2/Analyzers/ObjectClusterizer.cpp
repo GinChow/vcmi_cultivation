@@ -13,6 +13,8 @@
 #include "../AIGateway.h"
 #include "../Engine/Nullkiller.h"
 #include "../Helpers/DimensionDoorUtils.h"
+#include "../../../lib/cultivation/CultivationLogic.h"
+#include "../../../lib/mapObjects/army/CArmedInstance.h"
 
 namespace NK2AI
 {
@@ -469,7 +471,8 @@ void ObjectClusterizer::clusterizeObject(
 			return p1.movementCost() < p2.movementCost();
 		});
 
-	if(vstd::contains(IgnoredObjectTypes, obj->ID))
+	// 境界节奏方案 S2：成长妖兽群（给修为和金钱）当正常目标参与估值，其他野怪照旧只在挡路时打
+	if(vstd::contains(IgnoredObjectTypes, obj->ID) && !CultivationLogic::isGrowthGroup(dynamic_cast<const CArmedInstance *>(obj)))
 	{
 		farObjects.addObject(obj, pathCache.front(), 0);
 

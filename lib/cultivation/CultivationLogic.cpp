@@ -615,6 +615,43 @@ int CultivationLogic::heroExpPerPoint(const CultivationRules & rules, int realm)
 	return std::max(1, rules.heroExpPerPoint[realm]);
 }
 
+bool CultivationLogic::wildUnitGivesExp(const CultivationRules & rules, int heroRealm, const CCreature * creature)
+{
+	if(rules.wildExpRealmGap <= 0)
+		return true;
+	const int realm = rules.wildRealmOf(creature);
+	return realm < 0 || heroRealm - realm < rules.wildExpRealmGap;
+}
+
+int CultivationLogic::wildCultivationGain(const CultivationRules & rules, const CGHeroInstance * hero, const CArmedInstance * monster)
+{
+	if(!monster || !heroCultivates(rules, hero))
+		return 0;
+	const auto & state = hero->cultivation;
+	if(state.inSeclusion() || state.progress >= rules.heroMaxProgress)
+		return 0;
+	const int realm = heroRealm(rules, hero);
+	int64_t exp = 0;
+	for(const auto & [slot, stack] : monster->Slots())
+	{
+		const CCreature * creature = stack->getCreature();
+		if(creature && wildUnitGivesExp(rules, realm, creature))
+			exp += static_cast<int64_t>(creature->getMaxHealth()) * stack->getCount();
+	}
+	const int64_t points = (exp + state.expRemainder) / heroExpPerPoint(rules, realm);
+	return static_cast<int>(std::min<int64_t>(points, rules.heroMaxProgress - state.progress));
+}
+
+bool CultivationLogic::isGrowthGroup(const CArmedInstance * monster)
+{
+	if(!monster || monster->ID != Obj::MONSTER)
+		return false;
+	for(const auto & [slot, stack] : monster->Slots())
+		if(CreatureCultivation::of(stack->getCreature()).realm >= 0)
+			return true;
+	return false;
+}
+
 ResourceSet CultivationLogic::breakthroughCost(const CGHeroInstance * hero, const CGTownInstance * town)
 {
 	ResourceSet result;

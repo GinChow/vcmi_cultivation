@@ -10,6 +10,9 @@
 #include "StdInc.h"
 #include "BattleResultProcessor.h"
 #include "../../lib/cultivation/CultivationRules.h"
+#include "../../lib/cultivation/CultivationLogic.h"
+#include "../../lib/mapObjects/CGCreature.h"
+#include "../../lib/mapObjects/CGHeroInstance.h"
 #include "battle/BattleInfo.h"
 
 #include "../CGameHandler.h"
@@ -208,7 +211,7 @@ FinishingBattleHelper::FinishingBattleHelper(const CBattleInfoCallback & info, c
 
 void BattleResultProcessor::endBattle(const CBattleInfoCallback & battle)
 {
-	auto const & giveExp = [&battle](BattleResult &r)
+	auto const & giveExp = [this, &battle](BattleResult &r)
 	{
 		if (r.winner == BattleSide::NONE)
 		{
@@ -217,13 +220,43 @@ void BattleResultProcessor::endBattle(const CBattleInfoCallback & battle)
 		}
 		r.exp[BattleSide::ATTACKER] = 0;
 		r.exp[BattleSide::DEFENDER] = 0;
-		for (auto i = r.casualties[battle.otherSide(r.winner)].begin(); i!=r.casualties[battle.otherSide(r.winner)].end(); i++)
+
+		// S3（2026-12-14 境界节奏方案）：修仙英雄打败野外妖兽时逐个单位判断，英雄境界 − 妖兽境界 ≥ wild.expRealmGap 的单位，
+		// 其生命不计入这名英雄的经验（作废，不转给别人）。只看野外妖兽（地图上的妖兽群），不看敌方英雄的部队
+		const auto loserSide = battle.otherSide(r.winner);
+		const auto * winnerHero = battle.battleGetFightingHero(r.winner);
+		const auto * wildArmy = dynamic_cast<const CGCreature *>(battle.battleGetArmyObject(loserSide));
+		auto rules = CultivationRules::get(gameHandler->gameInfo().getSettings());
+		const bool wildBattle = wildArmy && winnerHero && CultivationLogic::heroCultivates(*rules, winnerHero);
+		const int heroRealm = wildBattle ? CultivationLogic::heroRealm(*rules, winnerHero) : 0;
+		TExpType voided = 0;
+		bool growthGroup = false;
+		std::string units;
+
+		for (auto i = r.casualties[loserSide].begin(); i!=r.casualties[loserSide].end(); i++)
 		{
 			// war machines do not grant experience
 			if (i->first.toCreature()->hasBonusOfType(BonusType::SIEGE_WEAPON))
 				continue;
-			r.exp[r.winner] += i->first.toCreature()->valOfBonuses(BonusType::STACK_HEALTH) * i->second;
+			const TExpType exp = i->first.toCreature()->valOfBonuses(BonusType::STACK_HEALTH) * i->second;
+			if (wildBattle)
+			{
+				const CCreature * creature = i->first.toCreature();
+				const int realm = rules->wildRealmOf(creature);
+				growthGroup = growthGroup || CreatureCultivation::of(creature).realm >= 0;
+				units += boost::str(boost::format("%s%s r%d x%d") % (units.empty() ? "" : ", ") % creature->getJsonKey() % realm % i->second);
+				if (!CultivationLogic::wildUnitGivesExp(*rules, heroRealm, creature))
+				{
+					voided += exp;
+					continue;
+				}
+			}
+			r.exp[r.winner] += exp;
 		}
+		if (wildBattle)
+			logGlobal->info("Cultivation wild battle: hero %s owner %d day %d, hero realm %d, source %s, units [%s], exp %d, voided %d",
+				winnerHero->getNameTextID(), winnerHero->getOwner().getNum(), gameHandler->gameInfo().getCalendar().getCurrentDay(), heroRealm,
+				growthGroup ? "growth" : "guard", units, r.exp[r.winner], voided);
 	};
 
 	LOG_TRACE(logGlobal);

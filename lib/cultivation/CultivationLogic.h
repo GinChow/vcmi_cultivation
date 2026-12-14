@@ -19,6 +19,7 @@ class IGameInfoCallback;
 class CGTownInstance;
 class CGHeroInstance;
 class CCreature;
+class CArmedInstance;
 
 /// 修仙宗门玩法的计算（2026-11-30，Claude）：只读游戏状态、不改状态，服务器、客户端和城镇对象共用。
 /// 改状态的地方在服务器 CultivationProcessor，靠网络包 SetTownCultivation、SetSectCultivation 同步到客户端。
@@ -156,6 +157,12 @@ public:
 	static const CGTownInstance * heroSectTown(const CGHeroInstance * hero);
 	/// 当前境界每点修为所需经验
 	static int heroExpPerPoint(const CultivationRules & rules, int realm);
+	/// S3：野外妖兽的这个单位还给不给该境界英雄经验（英雄境界 − 妖兽境界 ≥ wild.expRealmGap 时不给；不知道境界的照给）
+	static bool wildUnitGivesExp(const CultivationRules & rules, int heroRealm, const CCreature * creature);
+	/// 打败这支野外妖兽能给这名英雄多少点修为（S3 作废的单位不算、不超过本境界剩下的修为；闭关中、修为已满为 0；不含学识加成）
+	static int wildCultivationGain(const CultivationRules & rules, const CGHeroInstance * hero, const CArmedInstance * monster);
+	/// 是不是成长妖兽群（兵种带境界标记的野外妖兽，S1）
+	static bool isGrowthGroup(const CArmedInstance * monster);
 
 	enum class ESeclusionCheck : int8_t
 	{

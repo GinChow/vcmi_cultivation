@@ -197,6 +197,44 @@ public:
 	int awakeningLastDay = 0;
 	int awakeningMultiplier = 1;
 
+	/// 成长妖兽群（2026-12-14 境界节奏方案 S1，《大地图野外与奇遇》11.1）
+	struct WildGrowth
+	{
+		struct Band
+		{
+			int fromDay = 0;
+			std::vector<std::pair<int, int>> realms; ///< (境界, 权重)
+		};
+		int firstDay = 0;
+		int interval = 7;
+		int groupsPerSpawn = 0; ///< 0 = 不刷
+		int zoneCap = 6;
+		int maxAge = 14;
+		int minUnits = 8;
+		int maxUnits = 10;
+		int hpMultiplier = 9;
+		int objectDistance = 5;
+		int fallbackObjectDistance = 2; ///< 严格候选格用完后退一档的距离
+		int spacing = 6;
+		std::vector<Band> realmTable;
+		std::vector<int> gold; ///< 下标 = 境界
+		std::vector<std::vector<CreatureID>> species; ///< 每种的境界版本，下标 0 = 炼气
+
+		bool enabled() const { return groupsPerSpawn > 0 && firstDay > 0 && !species.empty() && !realmTable.empty(); }
+		/// 某天刷新用的境界档（fromDay 不超过该天的最后一档）；没有返回 nullptr
+		const Band * bandFor(int day) const;
+		/// 某天是不是刷新日
+		bool spawnDay(int day) const { return enabled() && day >= firstDay && (day - firstDay) % std::max(1, interval) == 0; }
+		int goldFor(int realm) const { return realm >= 0 && realm < static_cast<int>(gold.size()) ? gold[realm] : 0; }
+	};
+	/// S3：打败比英雄低这么多个境界及以上的野外妖兽，该单位不给这名英雄经验；0 = 不限
+	int wildExpRealmGap = 0;
+	/// 不带境界标记的野外妖兽（占位妖兽）的境界（名录常见境界）
+	std::map<CreatureID, int> wildCreatureRealm;
+	WildGrowth wildGrowth;
+	/// 野外妖兽的境界：带境界标记的看标记，否则查 wildCreatureRealm；都没有返回 -1
+	int wildRealmOf(const CCreature * creature) const;
+
 	std::vector<MarketRate> marketRates; ///< 下标 = 坊市数 − 1
 	std::set<GameResID> noTrade;
 	std::set<GameResID> basicResources;
