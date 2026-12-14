@@ -16,6 +16,7 @@
 #include "../../../lib/spells/ISpellMechanics.h"
 #include "../../../lib/spells/adventure/TownPortalEffect.h"
 #include "../../../lib/spells/CSpell.h"
+#include "../../../lib/cultivation/CultivationLogic.h"
 #include "../Engine/Nullkiller.h"
 #include "mapping/CMapHeader.h"
 
@@ -286,16 +287,23 @@ bool HeroManager::canRecruitHero(const CGTownInstance * town) const
 	if(!town || !townHasFreeTavern(town))
 		return false;
 
-	if(cc->getResourceAmount(EGameResID::GOLD) < GameConstants::HERO_GOLD_COST)
-		return false;
-
 	if(heroCapReached())
 		return false;
 
-	if(!cc->getAvailableHeroes(town).size())
+	if(affordableHeroes(town).empty())
 		return false;
 
 	return true;
+}
+
+std::vector<const CGHeroInstance *> HeroManager::affordableHeroes(const CGTownInstance * town) const
+{
+	std::vector<const CGHeroInstance *> result;
+	const ResourceSet available = cc->getResourceAmount();
+	for(const auto * hero : cc->getAvailableHeroes(town))
+		if(available.canAfford(CultivationLogic::heroRecruitCost(*cc, cc->getPlayerID().value(), hero)))
+			result.push_back(hero);
+	return result;
 }
 
 const CGTownInstance * HeroManager::findTownWithTavern() const

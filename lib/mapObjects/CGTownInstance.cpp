@@ -347,6 +347,28 @@ void CGTownInstance::onHeroVisit(IGameEventCallback & gameEvents, const CGHeroIn
 			if(!isBattleOutside && defendingHero && defendingHero == getVisitingHero())
 				mergeGarrisonOnSiege(gameEvents);
 
+			// 城被攻打时，城里闭关的英雄自动出关守城：本次投入作废，修为保留（《英雄技能体系 v0.1》5.2）
+			for(const CGHeroInstance * secluded : {getVisitingHero(), getGarrisonHero()})
+			{
+				if(!secluded || !secluded->cultivation.inSeclusion())
+					continue;
+				logGlobal->info("Cultivation hero: %s seclusion forfeited (town %s attacked), progress %d", secluded->getNameTextID(), getNameTextID(), secluded->cultivation.progress);
+				SetHeroCultivation pack;
+				pack.hero = secluded->id;
+				pack.state = secluded->cultivation;
+				pack.state.seclusionTurnsLeft = 0;
+				pack.state.seclusionTurns = 0;
+				pack.state.seclusionTown = ObjectInstanceID();
+				gameEvents.sendAndApply(pack);
+
+				InfoWindow notice;
+				notice.player = secluded->getOwner();
+				notice.text.appendRawString("敌军来犯，");
+				notice.text.appendTextID(secluded->getNameTextID());
+				notice.text.appendRawString("提前出关守城，本次闭关投入作废。修为仍在，守住后可以重新闭关。");
+				gameEvents.showInfoDialog(&notice);
+			}
+
 			gameEvents.startBattle(h, defendingArmy, getSightCenter(), h, defendingHero, BattleLayout::createDefaultLayout(*cb, h, defendingArmy), (isBattleOutside ? nullptr : this));
 		}
 		else
@@ -391,11 +413,68 @@ void CGTownInstance::onHeroVisit(IGameEventCallback & gameEvents, const CGHeroIn
 			}
 			gameEvents.showBlockingDialog(&dialog);
 		}
+		else
+			offerSeclusion(gameEvents, h);
 	}
+}
+
+void CGTownInstance::offerSeclusion(IGameEventCallback & gameEvents, const CGHeroInstance * h) const
+{
+	// 修为已满的英雄回到本宗城镇时询问是否闭关突破。电脑玩家不弹窗，钱够就直接闭关
+	// （Nullkiller2 不懂闭关；回合开始时 CultivationProcessor::autoManage 还会再查一次）
+	const PlayerState * owner = cb->getPlayerState(h->getOwner(), false);
+	if(!owner)
+		return;
+	if(CultivationLogic::canStartSeclusion(h, this, owner->resources) != CultivationLogic::ESeclusionCheck::OK)
+		return;
+	if(!owner->isHuman())
+	{
+		startSeclusion(gameEvents, h);
+		return;
+	}
+	const ResourceSet cost = CultivationLogic::breakthroughCost(h, this);
+
+	BlockingDialog dialog(true, false);
+	dialog.player = h->getOwner();
+	dialog.text = CultivationLogic::seclusionOfferText(h, this);
+	for(const auto & resource : LIBRARY->resourceTypeHandler->getAllObjects())
+		if(cost[resource] > 0)
+			dialog.components.emplace_back(ComponentType::RESOURCE, resource, -cost[resource]);
+	gameEvents.showBlockingDialog(&dialog);
+}
+
+void CGTownInstance::startSeclusion(IGameEventCallback & gameEvents, const CGHeroInstance * hero) const
+{
+	const PlayerState * owner = cb->getPlayerState(hero->getOwner(), false);
+	if(!owner || CultivationLogic::canStartSeclusion(hero, this, owner->resources) != CultivationLogic::ESeclusionCheck::OK)
+		return;
+	const auto rules = CultivationLogic::rules(*cb);
+	const ResourceSet cost = CultivationLogic::breakthroughCost(hero, this);
+	const int turns = CultivationLogic::breakthroughTurns(*rules, hero);
+	const int realm = CultivationLogic::heroRealm(*rules, hero);
+	gameEvents.giveResources(hero->getOwner(), -cost);
+
+	SetHeroCultivation pack;
+	pack.hero = hero->id;
+	pack.state = hero->cultivation;
+	pack.state.seclusionTurnsLeft = turns;
+	pack.state.seclusionTurns = turns;
+	pack.state.seclusionTown = id;
+	pack.state.quietTown = ObjectInstanceID();
+	gameEvents.sendAndApply(pack);
+	SetMovePoints smp(hero->id, 0);
+	gameEvents.sendAndApply(smp);
+	logGlobal->info("Cultivation hero: %s starts seclusion in %s for %d turns, realm %d -> %d, paid %s, day %d",
+		hero->getNameTextID(), getNameTextID(), turns, realm, realm + 1, cost.toString(), cb->getCalendar().getCurrentDay());
 }
 
 void CGTownInstance::blockingDialogAnswered(IGameEventCallback & gameEvents, const CGHeroInstance * hero, int32_t answer, const JsonNode & visitState) const
 {
+	if(answer && (!hero->getCommander() || hero->getCommander()->alive))
+	{
+		startSeclusion(gameEvents, hero); // 只有闭关询问会在肉身完好时弹出
+		return;
+	}
 	if(!answer || !hero->getCommander() || hero->getCommander()->alive)
 		return;
 

@@ -139,6 +139,36 @@ public:
 	}
 };
 
+/// 修仙英雄肉身（2026-12-14，Claude，《英雄技能体系 v0.1》5.1）：肉身兵种只写炼气、四维全 0 的底数，
+/// 这个更新器在肉身（指挥官）身上按所属英雄的境界与四维算出数值：
+/// HEALTH、DAMAGE 返回“应有值 − 兵种底数”的差额，DEFENSE 返回肉身防御，REALM 返回英雄境界。公式见 CultivationLogic::heroBodyStats。
+class DLL_LINKAGE CultivationHeroBodyUpdater : public IUpdater
+{
+public:
+	enum class EStat : int8_t
+	{
+		HEALTH,
+		DAMAGE,
+		DEFENSE,
+		REALM
+	};
+
+	EStat stat = EStat::HEALTH;
+
+	CultivationHeroBodyUpdater() = default;
+	explicit CultivationHeroBodyUpdater(EStat stat);
+
+	std::shared_ptr<Bonus> createUpdatedBonus(const std::shared_ptr<Bonus> & b, const CBonusSystemNode & context) const override;
+	std::string toString() const override;
+	JsonNode toJsonNode() const override;
+
+	template <typename Handler> void serialize(Handler & h)
+	{
+		h & static_cast<IUpdater &>(*this);
+		h & stat;
+	}
+};
+
 class TimesStackLevelUpdater : public IUpdater
 {
 	std::shared_ptr<Bonus> apply(const std::shared_ptr<Bonus> & b, int level) const;

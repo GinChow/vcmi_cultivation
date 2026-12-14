@@ -53,7 +53,7 @@
 #include "../networkPacks/PacksForClientBattle.h"
 #include "../constants/StringConstants.h"
 #include "../battle/Unit.h"
-#include "../cultivation/CultivationRules.h"
+#include "../cultivation/CultivationLogic.h"
 #include "CConfigHandler.h"
 
 const ui32 CGHeroInstance::NO_PATROLLING = std::numeric_limits<ui32>::max();
@@ -451,11 +451,18 @@ void CGHeroInstance::initHero(IGameRandomizer & gameRandomizer, bool isFake)
 		putArtifact(ArtifactPosition::MACH4, artifact); //everyone has a catapult
 	}
 
+	const auto cultivationRules = CultivationRules::get(cb->getSettings());
+	const bool cultivates = CultivationLogic::heroCultivates(*cultivationRules, this);
 	if(!hasBonusFrom(BonusSource::HERO_BASE_SKILL))
 	{
-		for(int g=0; g<GameConstants::PRIMARY_SKILLS; ++g)
+		if(cultivates)
+			initCultivationPrimarySkills(gameRandomizer, *cultivationRules);
+		else
 		{
-			pushPrimSkill(static_cast<PrimarySkill>(g), getHeroClass()->primarySkillInitial[g]);
+			for(int g=0; g<GameConstants::PRIMARY_SKILLS; ++g)
+			{
+				pushPrimSkill(static_cast<PrimarySkill>(g), getHeroClass()->primarySkillInitial[g]);
+			}
 		}
 	}
 	if(secSkills.size() == 1 && secSkills[0] == std::pair<SecondarySkill,ui8>(SecondarySkill::NONE, -1)) //set secondary skills to default
@@ -476,7 +483,14 @@ void CGHeroInstance::initHero(IGameRandomizer & gameRandomizer, bool isFake)
 		if(skill.first != SecondarySkill::NONE && skill.first.toSkill()->offerCooldown > 0)
 			secSkillsGainedAtLevel[skill.first] = level;
 
-	if(mapLevel.has_value())
+	if(cultivates)
+	{
+		// 修仙英雄（《英雄技能体系 v0.1》1.1 第 1 条、5.2 第 4 条）：招来的一律已是炼气，修为从 0 起；等级只用来显示境界，不按经验表升级
+		mapLevel.reset();
+		exp = 0;
+		level = 1 + (cultivationRules->heroRecruitRealm - 1) * cultivationRules->heroLevelsPerRealm;
+	}
+	else if(mapLevel.has_value())
 	{
 		initializeMapSpecifiedLevel(gameRandomizer);
 	}
@@ -511,8 +525,7 @@ void CGHeroInstance::initHero(IGameRandomizer & gameRandomizer, bool isFake)
 		commander->giveTotalStackExperience(exp); //after our exp is set
 		const ui32 automaticLevelLimit = std::min(level, cb->getHeroLevelLimit());
 		// 修仙肉身不走指挥官升级（见 CultivationRules::heroBodyLevels）
-		const auto cultivation = CultivationRules::get(cb->getSettings());
-		if(!cultivation->enabled || cultivation->heroBodyLevels)
+		if(!cultivationRules->enabled || cultivationRules->heroBodyLevels)
 			while(commander->level < automaticLevelLimit)
 				commander->levelUpAutomatically(gameRandomizer.getDefault());
 		vstd::amax(commander->level, level);
@@ -528,6 +541,27 @@ void CGHeroInstance::initHero(IGameRandomizer & gameRandomizer, bool isFake)
 	movement = movementPointsLimit();
 	if(mana == UNINITIALIZED_MANA)
 		mana = manaLimit();
+}
+
+void CGHeroInstance::initCultivationPrimarySkills(IGameRandomizer & gameRandomizer, const CultivationRules & rules)
+{
+	// 具名英雄用固定炼气四维；其余按品阶点数 + 突破炼气的点数，每点按职业（= 流派倾向）概率随机落位（《英雄技能体系 v0.1》5.1）
+	std::array<int32_t, 4> points = {};
+	auto fixed = rules.heroFixedStats.find(getHeroTypeID());
+	if(fixed != rules.heroFixedStats.end())
+	{
+		for(int g = 0; g < 4; ++g)
+			points[g] = fixed->second[g];
+	}
+	else
+	{
+		const int total = rules.recruitPoints(getHeroTypeID()) + rules.heroBreakthroughPoints;
+		for(int i = 0; i < total; ++i)
+			points[gameRandomizer.rollPrimarySkillForLevelup(this).getNum()] += 1;
+	}
+	for(int g = 0; g < GameConstants::PRIMARY_SKILLS; ++g)
+		pushPrimSkill(static_cast<PrimarySkill>(g), g < 4 ? points[g] : 0);
+	cultivation.lastPoints = points;
 }
 
 void CGHeroInstance::initArmy(vstd::RNG & rand, IArmyDescriptor * dst)
@@ -1207,7 +1241,14 @@ si32 CGHeroInstance::manaRegain() const
 
 si32 CGHeroInstance::getManaNewTurn() const
 {
-	if(getVisitedTown() && getVisitedTown()->hasBuilt(BuildingID::MAGES_GUILD_1))
+	// 修仙英雄（《英雄技能体系 v0.1》5.1）：回合开始时在本宗城镇回满；藏经阁（原法师公会）不再回满灵力
+	const auto cultivationRules = CultivationRules::get(cb->getSettings());
+	if(CultivationLogic::heroCultivates(*cultivationRules, this))
+	{
+		if(CultivationLogic::heroSectTown(this))
+			return std::max(mana, manaLimit());
+	}
+	else if(getVisitedTown() && getVisitedTown()->hasBuilt(BuildingID::MAGES_GUILD_1))
 	{
 		//if hero starts turn in town with mage guild - restore all mana
 		return std::max(mana, manaLimit());
@@ -1290,6 +1331,10 @@ std::string CGHeroInstance::nodeName() const
 
 si32 CGHeroInstance::manaLimit() const
 {
+	// 修仙英雄：灵力上限 = 68 + 8 × 灵蕴（《英雄技能体系 v0.1》5.1、规则表 heroes.mana）
+	const auto cultivationRules = CultivationRules::get(cb->getSettings());
+	if(cultivationRules->heroManaPerPoint > 0 && CultivationLogic::heroCultivates(*cultivationRules, this))
+		return cultivationRules->heroManaBase + cultivationRules->heroManaPerPoint * getPrimSkillLevel(PrimarySkill::KNOWLEDGE);
 	return getPrimSkillLevel(PrimarySkill::KNOWLEDGE) * manaPerKnowledgeCached.getValue() / 100;
 }
 

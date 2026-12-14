@@ -13,6 +13,7 @@
 #include "../CCreatureHandler.h"
 #include "../CPlayerState.h"
 #include "../GameLibrary.h"
+#include "../entities/ResourceTypeHandler.h"
 #include "../callback/IGameInfoCallback.h"
 #include "../mapObjects/CGHeroInstance.h"
 #include "../mapObjects/CGTownInstance.h"
@@ -541,6 +542,146 @@ int CultivationLogic::marketCap(const CultivationRules & rules, int marketCount,
 	if(rules.basicResources.count(resource))
 		return rate.basicCap;
 	return -1;
+}
+
+// ---- 英雄修为、闭关、肉身 ----
+
+CultivationLogic::HeroBodyStats CultivationLogic::heroBodyStats(const CultivationRules & rules, int realm, const std::array<int, 4> & stats)
+{
+	HeroBodyStats result;
+	if(rules.realmStandard.empty())
+		return result;
+	realm = std::clamp(realm, 0, static_cast<int>(rules.realmStandard.size()) - 1);
+	const auto & standard = rules.realmStandard[realm];
+	const auto & f = rules.heroBody;
+	const auto roundHalfUp = [](double x){ return static_cast<int>(std::floor(x + 0.5 + 1e-9)); };
+	result.attack = roundHalfUp(standard.attack * f.attackScale * (1.0 + f.attackPercent / 100.0 * stats[0]));
+	result.hp = roundHalfUp(standard.hp * f.hpScale * (1.0 + f.hpPercent / 100.0 * stats[1]));
+	result.defense = std::max(0, roundHalfUp(standard.defense) + stats[1] + f.defenseOffset);
+	result.power = standard.attack * f.powerScale * (1.0 + f.powerPercent / 100.0 * stats[2]);
+	result.mana = rules.heroManaBase + rules.heroManaPerPoint * stats[3];
+	return result;
+}
+
+CultivationLogic::HeroBodyStats CultivationLogic::heroBodyStats(const CultivationRules & rules, const CGHeroInstance * hero)
+{
+	if(!hero)
+		return {};
+	std::array<int, 4> stats = {};
+	for(int i = 0; i < 4; ++i)
+		stats[i] = hero->getPrimSkillLevel(PrimarySkill(i));
+	return heroBodyStats(rules, heroRealm(rules, hero), stats);
+}
+
+bool CultivationLogic::heroCultivates(const CultivationRules & rules, const CGHeroInstance * hero)
+{
+	return hero && rules.heroCultivationEnabled() && heroSchool(rules, hero) > 0;
+}
+
+const CGTownInstance * CultivationLogic::heroSectTown(const CGHeroInstance * hero)
+{
+	if(!hero)
+		return nullptr;
+	const CGTownInstance * town = hero->getVisitedTown();
+	if(!town || town->getOwner() != hero->getOwner() || !isCultivationTown(town))
+		return nullptr;
+	return town;
+}
+
+int CultivationLogic::heroExpPerPoint(const CultivationRules & rules, int realm)
+{
+	if(rules.heroExpPerPoint.empty())
+		return 1;
+	realm = std::clamp(realm, 0, static_cast<int>(rules.heroExpPerPoint.size()) - 1);
+	return std::max(1, rules.heroExpPerPoint[realm]);
+}
+
+ResourceSet CultivationLogic::breakthroughCost(const CGHeroInstance * hero, const CGTownInstance * town)
+{
+	ResourceSet result;
+	if(!hero)
+		return result;
+	auto r = rules(*hero->cb);
+	const int target = heroRealm(*r, hero) + 1;
+	if(target <= 0 || target >= static_cast<int>(r->heroBreakthrough.size()))
+		return result;
+	const auto & stage = r->heroBreakthrough[target];
+	result = stage.cost;
+	const int school = heroSchool(*r, hero);
+	GameResID mainRes = mainResource(*r, school, sect(*hero->cb, hero->getOwner()), town);
+	if(stage.mainCost > 0 && mainRes != GameResID::NONE)
+		result[mainRes] += stage.mainCost;
+	return result;
+}
+
+int CultivationLogic::breakthroughTurns(const CultivationRules & rules, const CGHeroInstance * hero)
+{
+	const int target = heroRealm(rules, hero) + 1;
+	if(target <= 0 || target >= static_cast<int>(rules.heroBreakthrough.size()))
+		return 0;
+	return std::max(1, rules.heroBreakthrough[target].turns);
+}
+
+CultivationLogic::ESeclusionCheck CultivationLogic::canStartSeclusion(const CGHeroInstance * hero, const CGTownInstance * town, const ResourceSet & available)
+{
+	if(!hero)
+		return ESeclusionCheck::NOT_CULTIVATOR;
+	auto r = rules(*hero->cb);
+	if(!heroCultivates(*r, hero))
+		return ESeclusionCheck::NOT_CULTIVATOR;
+	if(hero->cultivation.inSeclusion())
+		return ESeclusionCheck::ALREADY_IN_SECLUSION;
+	if(heroRealm(*r, hero) + 1 >= std::min<int>(r->realmCount(), r->heroBreakthrough.size()))
+		return ESeclusionCheck::MAX_REALM;
+	if(hero->cultivation.progress < r->heroMaxProgress)
+		return ESeclusionCheck::PROGRESS_NOT_FULL;
+	if(!town || heroSectTown(hero) != town)
+		return ESeclusionCheck::NOT_IN_SECT_TOWN;
+	if(!available.canAfford(breakthroughCost(hero, town)))
+		return ESeclusionCheck::NO_RESOURCES;
+	return ESeclusionCheck::OK;
+}
+
+std::string CultivationLogic::realmName(int realm)
+{
+	static const std::vector<std::string> names = {"凡人", "炼气", "筑基", "金丹", "元婴", "化神"};
+	return realm >= 0 && realm < static_cast<int>(names.size()) ? names[realm] : std::to_string(realm);
+}
+
+MetaString CultivationLogic::seclusionOfferText(const CGHeroInstance * hero, const CGTownInstance * town)
+{
+	// 闭关突破%s：需灵石 %d%s，闭关 %d 回合，期间不能出城。提前出关，本次投入作废。是否开始？
+	auto r = rules(*hero->cb);
+	const ResourceSet cost = breakthroughCost(hero, town);
+	MetaString text;
+	text.appendTextID(hero->getNameTextID());
+	text.appendRawString("闭关突破" + realmName(heroRealm(*r, hero) + 1) + "：需灵石 " + std::to_string(cost[EGameResID::GOLD]));
+	for(GameResID res : LIBRARY->resourceTypeHandler->getAllObjects())
+	{
+		if(res == EGameResID::GOLD || cost[res] <= 0)
+			continue;
+		text.appendRawString("、");
+		text.appendName(res);
+		text.appendRawString(" " + std::to_string(cost[res]));
+	}
+	text.appendRawString("，闭关 " + std::to_string(breakthroughTurns(*r, hero)) + " 回合，期间不能出城。提前出关，本次投入作废。是否开始？");
+	return text;
+}
+
+ResourceSet CultivationLogic::heroRecruitCost(const IGameInfoCallback & cb, PlayerColor player, const CGHeroInstance * hero)
+{
+	ResourceSet result;
+	auto r = rules(cb);
+	if(!hero || !heroCultivates(*r, hero))
+	{
+		result[EGameResID::GOLD] = GameConstants::HERO_GOLD_COST;
+		return result;
+	}
+	result = r->heroRecruitCost;
+	GameResID mainRes = mainResource(*r, heroSchool(*r, hero), sect(cb, player), nullptr);
+	if(r->heroRecruitMain > 0 && mainRes != GameResID::NONE)
+		result[mainRes] += r->heroRecruitMain;
+	return result;
 }
 
 VCMI_LIB_NAMESPACE_END

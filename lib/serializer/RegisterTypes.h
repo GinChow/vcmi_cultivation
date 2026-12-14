@@ -319,4 +319,6 @@ void registerTypes(Serializer &s)
 	s.template registerType<CultivationAction>(271);
 	s.template registerType<SetTownCultivation>(272);
 	s.template registerType<SetSectCultivation>(273);
+	s.template registerType<SetHeroCultivation>(274);
+	s.template registerType<CultivationHeroBodyUpdater>(275);
 }

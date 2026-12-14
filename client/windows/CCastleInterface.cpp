@@ -1519,7 +1519,8 @@ void CCastleBuildings::enterMagesGuild()
 
 	// hero doesn't have spellbok
 	// or it is not our turn and we can't make actions
-	if(hero && !hero->hasSpellbook() && GAME->interface()->makingTurn)
+	// 修仙宗门的藏经阁不卖法术书（《英雄技能体系 v0.1》B2），直接进藏经阁
+	if(hero && !hero->hasSpellbook() && GAME->interface()->makingTurn && !CultivationLogic::isCultivationTown(town))
 	{
 		if(hero->isCampaignYog())
 		{

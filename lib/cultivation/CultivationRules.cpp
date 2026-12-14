@@ -176,6 +176,69 @@ CultivationRules::CultivationRules(const JsonNode & config)
 			logMod->error("Cultivation rules: unknown hero '%s'", h.String());
 	}
 
+	if(!heroes["expPerPoint"].isNull())
+	{
+		heroExpPerPoint = parseIntVector(heroes["expPerPoint"]);
+		heroMaxProgress = std::max<int>(1, heroes["maxProgress"].Integer());
+		heroQuietGain = static_cast<int>(heroes["quietGain"].Integer());
+		if(!heroes["levelRewardProgress"].isNull())
+			heroLevelRewardProgress = static_cast<int>(heroes["levelRewardProgress"].Integer());
+		for(const auto & stage : heroes["breakthrough"].Vector())
+		{
+			HeroBreakthrough b;
+			b.cost = parseCost(stage["cost"], &b.mainCost);
+			b.turns = static_cast<int>(stage["turns"].Integer());
+			heroBreakthrough.push_back(b);
+		}
+		heroRecruitRealm = std::max<int>(1, heroes["recruitRealm"].Integer());
+		heroRecruitCost = parseCost(heroes["recruitCost"], &heroRecruitMain);
+		for(const auto & [grade, points] : heroes["gradePoints"].Struct())
+			heroGradePoints[grade] = static_cast<int>(points.Integer());
+		for(const auto & [grade, points] : heroes["breakthroughPoints"].Struct())
+		{
+			if(grade == "default")
+				heroBreakthroughPoints = static_cast<int>(points.Integer());
+			else
+				heroBreakthroughPointsByGrade[grade] = static_cast<int>(points.Integer());
+		}
+		for(const auto & [key, grade] : heroes["grades"].Struct())
+		{
+			auto id = lookup("hero", key);
+			if(id)
+				heroGrades[HeroTypeID(*id)] = grade.String();
+			else
+				logMod->error("Cultivation rules: unknown hero '%s' in grades", key);
+		}
+		for(const auto & [key, stats] : heroes["fixedStats"].Struct())
+		{
+			auto id = lookup("hero", key);
+			if(!id || stats.Vector().size() != 4)
+			{
+				logMod->error("Cultivation rules: bad fixed stats for hero '%s'", key);
+				continue;
+			}
+			std::array<int, 4> values = {};
+			for(size_t i = 0; i < 4; ++i)
+				values[i] = static_cast<int>(stats.Vector()[i].Integer());
+			heroFixedStats[HeroTypeID(*id)] = values;
+		}
+		heroManaBase = static_cast<int>(heroes["mana"]["base"].Integer());
+		heroManaPerPoint = static_cast<int>(heroes["mana"]["perPoint"].Integer());
+		for(const auto & realm : heroes["realmStandard"].Vector())
+			realmStandard.push_back({realm["attack"].Float(), realm["hp"].Float(), realm["defense"].Float()});
+		const JsonNode & body = heroes["body"];
+		if(!body.isNull())
+		{
+			heroBody.attackScale = body["attackScale"].Float();
+			heroBody.attackPercent = body["attackPercent"].Float();
+			heroBody.hpScale = body["hpScale"].Float();
+			heroBody.hpPercent = body["hpPercent"].Float();
+			heroBody.powerScale = body["powerScale"].Float();
+			heroBody.powerPercent = body["powerPercent"].Float();
+			heroBody.defenseOffset = static_cast<int>(body["defenseOffset"].Integer());
+		}
+	}
+
 	if(!config["startingResources"].isNull())
 	{
 		startingResources = parseCost(config["startingResources"]);
@@ -431,6 +494,24 @@ CreatureCultivation CreatureCultivation::of(const CreatureID & creature)
 	if(creature == CreatureID::NONE)
 		return {};
 	return of(creature.toCreature());
+}
+
+std::string CultivationRules::heroGrade(HeroTypeID hero) const
+{
+	auto it = heroGrades.find(hero);
+	return it == heroGrades.end() ? std::string() : it->second;
+}
+
+int CultivationRules::recruitPoints(HeroTypeID hero) const
+{
+	auto it = heroGradePoints.find(heroGrade(hero));
+	return it == heroGradePoints.end() ? 0 : it->second;
+}
+
+int CultivationRules::breakthroughPoints(HeroTypeID hero) const
+{
+	auto it = heroBreakthroughPointsByGrade.find(heroGrade(hero));
+	return it == heroBreakthroughPointsByGrade.end() ? heroBreakthroughPoints : it->second;
 }
 
 VCMI_LIB_NAMESPACE_END

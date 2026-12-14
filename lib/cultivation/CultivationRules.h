@@ -96,6 +96,55 @@ public:
 	bool hideBattleHeroes = false; ///< 战场两侧不画英雄形象
 	bool heroBodyLevels = true; ///< 为假时肉身不走指挥官升级：不弹选技能窗口、不加每级属性
 	std::vector<HeroTypeID> startingHeroes; ///< 具名宗主：随机开局英雄优先给人类玩家，电脑玩家尽量不抽到
+
+	/// 英雄修为与突破（2026-12-14，《英雄技能体系 v0.1》第五、六节）。heroExpPerPoint 为空表示不启用（英雄保持原版经验与升级）
+	struct HeroBreakthrough
+	{
+		ResourceSet cost; ///< 不含主资源
+		int mainCost = 0; ///< 英雄本流派主资源
+		int turns = 0; ///< 闭关回合
+	};
+	struct RealmStandard
+	{
+		double attack = 0;
+		double hp = 0;
+		double defense = 0;
+	};
+	struct HeroBodyFormula
+	{
+		double attackScale = 5;
+		double attackPercent = 4;
+		double hpScale = 8;
+		double hpPercent = 5;
+		double powerScale = 6;
+		double powerPercent = 4;
+		int defenseOffset = -10;
+	};
+	std::vector<int> heroExpPerPoint; ///< 每点修为所需经验，下标 = 境界
+	int heroMaxProgress = 100;
+	int heroQuietGain = 0; ///< 静修：整回合留在本宗城镇
+	int heroLevelRewardProgress = 25; ///< 原版“升一级”类奖励（知识之树等）每级折成多少修为
+	std::vector<HeroBreakthrough> heroBreakthrough; ///< 突破到该境界的费用与闭关回合，下标 = 目标境界
+	int heroRecruitRealm = 1;
+	ResourceSet heroRecruitCost; ///< 招贤费用（不含主资源）
+	int heroRecruitMain = 0;
+	std::map<std::string, int> heroGradePoints; ///< 品阶 → 招入点数
+	int heroBreakthroughPoints = 5;
+	std::map<std::string, int> heroBreakthroughPointsByGrade;
+	std::map<HeroTypeID, std::string> heroGrades;
+	std::map<HeroTypeID, std::array<int, 4>> heroFixedStats; ///< 具名英雄的固定炼气四维
+	int heroManaBase = 0; ///< 灵力上限 = base + perPoint × 灵蕴；perPoint 为 0 时保持原版
+	int heroManaPerPoint = 0;
+	std::vector<RealmStandard> realmStandard; ///< 下标 = 境界
+	HeroBodyFormula heroBody;
+
+	bool heroCultivationEnabled() const { return enabled && !heroExpPerPoint.empty(); }
+	/// 品阶；没写的返回空串
+	std::string heroGrade(HeroTypeID hero) const;
+	/// 招入时的四维点数（品阶点数；没有品阶按 0）
+	int recruitPoints(HeroTypeID hero) const;
+	/// 每次突破的四维点数
+	int breakthroughPoints(HeroTypeID hero) const;
 	ResourceSet startingResources;
 	bool hasStartingResources = false;
 

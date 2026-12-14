@@ -360,7 +360,9 @@ struct DLL_LINKAGE CultivationAction : public CPackForServer
 		TRAIN_COLLECT = 2, ///< 领取已练成、暂存在修炼院的第 index 项
 		TRANSFER_START = 3, ///< 转修：army 的 slot 部队中 count 人转成 creature（另一流派同境界）
 		RESEARCH_START = 4, ///< 藏经阁立项研究 school 流派的下一境界
-		HIRE_MERCENARY = 5 ///< 招第 index 项散修 count 人，放进 army（为空时放本城驻军）
+		HIRE_MERCENARY = 5, ///< 招第 index 项散修 count 人，放进 army（为空时放本城驻军）
+		START_SECLUSION = 6, ///< 英雄 army 在本城闭关突破（修为已满，开始时扣费）
+		END_SECLUSION = 7 ///< 英雄 army 提前出关，本次投入作废
 	};
 
 	EType type = EType::TRAIN_START;

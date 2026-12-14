@@ -95,6 +95,33 @@ struct DLL_LINKAGE CultivationResearch
 	}
 };
 
+/// 一名英雄的修仙状态（2026-12-14，Claude，《英雄技能体系 v0.1》5.2）。境界 = 英雄等级（规则表 heroLevelsPerRealm = 1）。
+struct DLL_LINKAGE HeroCultivationState
+{
+	int32_t progress = 0; ///< 本境界修为 0–100
+	int64_t expRemainder = 0; ///< 折算修为后剩下、不够 1 点的经验
+	int32_t seclusionTurnsLeft = 0; ///< 闭关剩余回合；0 表示不在闭关
+	int32_t seclusionTurns = 0; ///< 本次闭关总回合，显示进度用
+	ObjectInstanceID seclusionTown; ///< 闭关所在城
+	/// 静修：上一个回合开始时所在的本宗城镇；这期间英雄一移动就清空（见 CGameHandler::moveHero）
+	ObjectInstanceID quietTown;
+	/// 最近一次突破（或招入）加到各项四维的点数（武力 / 体魄 / 神识 / 灵蕴），洗髓池重新分配用
+	std::array<int32_t, 4> lastPoints = {};
+
+	bool inSeclusion() const { return seclusionTurnsLeft > 0; }
+
+	template <typename Handler> void serialize(Handler & h)
+	{
+		h & progress;
+		h & expRemainder;
+		h & seclusionTurnsLeft;
+		h & seclusionTurns;
+		h & seclusionTown;
+		h & quietTown;
+		h & lastPoints;
+	}
+};
+
 /// 一个宗门（玩家）的修仙状态
 struct DLL_LINKAGE SectCultivationState
 {

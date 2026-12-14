@@ -74,6 +74,7 @@ public:
 	void visitRazeStructures(RazeStructures & pack) override;
 	void visitSetAvailableCreatures(SetAvailableCreatures & pack) override;
 	void visitSetTownCultivation(SetTownCultivation & pack) override;
+	void visitSetHeroCultivation(SetHeroCultivation & pack) override;
 	void visitSetSectCultivation(SetSectCultivation & pack) override;
 	void visitSetHeroesInTown(SetHeroesInTown & pack) override;
 	void visitHeroRecruited(HeroRecruited & pack) override;

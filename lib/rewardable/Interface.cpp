@@ -22,6 +22,7 @@
 #include "../spells/ISpellMechanics.h"
 #include "../mapObjects/CGHeroInstance.h"
 #include "../mapObjects/MiscObjects.h"
+#include "../cultivation/CultivationLogic.h"
 #include "../mapping/TerrainTile.h"
 #include "../networkPacks/StackLocation.h"
 #include "../networkPacks/PacksForClient.h"
@@ -122,7 +123,17 @@ bool Rewardable::Interface::grantRewardBeforeLevelup(IGameEventCallback & gameEv
 	TExpType expToGive = 0;
 
 	if (info.reward.heroLevel > 0)
-		expToGive += hero->experienceToGainLevels(info.reward.heroLevel);
+	{
+		const auto cultivationRules = CultivationRules::get(getObject()->cb->getSettings());
+		if (CultivationLogic::heroCultivates(*cultivationRules, hero))
+		{
+			// 修仙英雄没有经验等级：知识之树一类“升一级”奖励改给修为（每级 levelRewardProgress 点，按当前境界折成经验）
+			const int realm = CultivationLogic::heroRealm(*cultivationRules, hero);
+			expToGive += static_cast<TExpType>(info.reward.heroLevel) * cultivationRules->heroLevelRewardProgress * CultivationLogic::heroExpPerPoint(*cultivationRules, realm);
+		}
+		else
+			expToGive += hero->experienceToGainLevels(info.reward.heroLevel);
+	}
 
 	if (info.reward.heroExperience > 0)
 		expToGive += hero->calculateXp(info.reward.heroExperience);

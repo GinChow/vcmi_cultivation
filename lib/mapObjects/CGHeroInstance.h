@@ -18,10 +18,12 @@
 
 #include "../bonuses/BonusCache.h"
 #include "../entities/hero/EHeroGender.h"
+#include "../cultivation/CultivationState.h"
 
 class CHero;
 class CGBoat;
 class CGTownInstance;
+class CultivationRules;
 class CMap;
 class UpgradeInfo;
 class TurnInfo;
@@ -101,6 +103,7 @@ public:
 
 	TExpType exp; //experience points
 	ui32 level; //current level of hero
+	HeroCultivationState cultivation; ///< 修仙宗门玩法：修为、闭关、静修（只在服务器 CultivationProcessor 里改，靠 SetHeroCultivation 同步）
 
 	/// If not NONE - then hero should use portrait from referenced hero type
 	HeroTypeID customPortraitSource;
@@ -279,6 +282,8 @@ public:
 	void removeArtifact(const ArtifactPosition & pos) override;
 	void initExp(vstd::RNG & rand);
 	void initArmy(vstd::RNG & rand, IArmyDescriptor *dst = nullptr);
+	/// 修仙英雄的初始四维（具名固定、无名按品阶随机），见 CultivationRules::heroFixedStats
+	void initCultivationPrimarySkills(IGameRandomizer & gameRandomizer, const CultivationRules & rules);
 	void pushPrimSkill(PrimarySkill which, int val);
 	ui8 maxlevelsToMagicSchool() const;
 	ui8 maxlevelsToWisdom() const;
@@ -400,6 +405,8 @@ public:
 
 		if(h.hasFeature(Handler::Version::HOTA_HERO_LEVEL_OPTIONS))
 			h & cannotGainExperience;
+		if(h.hasFeature(Handler::Version::HERO_CULTIVATION_STATE))
+			h & cultivation;
 
 		if(!h.saving && h.loadingGamestate)
 			attachCommanderToArmy();

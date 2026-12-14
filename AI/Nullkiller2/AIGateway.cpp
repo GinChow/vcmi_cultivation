@@ -36,6 +36,7 @@
 #include "../../lib/battle/BattleStateInfoForRetreat.h"
 #include "../../lib/battle/BattleInfo.h"
 #include "../../lib/CPlayerState.h"
+#include "../../lib/cultivation/CultivationLogic.h"
 
 #include "AIGateway.h"
 #include "Goals/Goals.h"
@@ -916,7 +917,8 @@ void AIGateway::performObjectInteraction(const CGObjectInstance * obj, HeroPtr h
 			if(nullkiller->heroManager->getHeroRoleOrDefault(heroPtr) == HeroRole::MAIN && !heroPtr->hasSpellbook()
 				&& nullkiller->getFreeGold() >= GameConstants::SPELLBOOK_GOLD_COST)
 			{
-				if(heroPtr->getVisitedTown()->hasBuilt(BuildingID::MAGES_GUILD_1))
+				// 修仙宗门的藏经阁不卖法术书（《英雄技能体系 v0.1》B2）
+				if(heroPtr->getVisitedTown()->hasBuilt(BuildingID::MAGES_GUILD_1) && !CultivationLogic::isCultivationTown(heroPtr->getVisitedTown()))
 					cc->buyArtifact(heroPtr.get(), ArtifactID::SPELLBOOK);
 			}
 		}

@@ -47,7 +47,7 @@ void RecruitHero::accept(AIGateway * aiGw)
 	auto heroToHire = heroToBuy;
 	if(!heroToHire)
 	{
-		for(auto hero : heroes)
+		for(auto hero : aiGw->nullkiller->heroManager->affordableHeroes(t))
 		{
 			if(!heroToHire || hero->estimateHeroCombatValue() > heroToHire->estimateHeroCombatValue())
 				heroToHire = hero;

@@ -15,6 +15,9 @@
 #include "../json/JsonNode.h"
 #include "../mapObjects/CGHeroInstance.h"
 #include "../CStack.h"
+#include "../cultivation/CultivationLogic.h"
+#include "../callback/IGameInfoCallback.h"
+#include "../mapObjects/army/CCommanderInstance.h"
 
 std::shared_ptr<Bonus> IUpdater::createUpdatedBonus(const std::shared_ptr<Bonus> & b, const CBonusSystemNode & context) const
 {
@@ -197,6 +200,67 @@ std::shared_ptr<Bonus> TimesStackLevelUpdater::apply(const std::shared_ptr<Bonus
 	newBonus->val *= level;
 	newBonus->updater = nullptr; // prevent double-apply
 	return newBonus;
+}
+
+CultivationHeroBodyUpdater::CultivationHeroBodyUpdater(EStat stat)
+	: stat(stat)
+{
+}
+
+std::shared_ptr<Bonus> CultivationHeroBodyUpdater::createUpdatedBonus(const std::shared_ptr<Bonus> & b, const CBonusSystemNode & context) const
+{
+	const CStackInstance * instance = nullptr;
+	if(context.getNodeType() == BonusNodeType::COMMANDER)
+		instance = &dynamic_cast<const CStackInstance &>(context);
+	else if(context.getNodeType() == BonusNodeType::STACK_BATTLE)
+		instance = dynamic_cast<const CStack &>(context).base;
+	if(!instance || instance->getNodeType() != BonusNodeType::COMMANDER)
+		return b;
+
+	const auto * hero = dynamic_cast<const CGHeroInstance *>(instance->getArmy());
+	if(!hero)
+		return b;
+	auto rules = CultivationRules::get(hero->cb->getSettings());
+	if(!CultivationLogic::heroCultivates(*rules, hero))
+		return b;
+
+	const auto body = CultivationLogic::heroBodyStats(*rules, hero);
+	const CCreature * creature = instance->getCreature();
+	auto newBonus = std::make_shared<Bonus>(*b);
+	newBonus->updater = nullptr; // 只在肉身这一层算一次
+	switch(stat)
+	{
+		case EStat::HEALTH:
+			newBonus->val = creature ? body.hp - creature->getBaseHitPoints() : 0;
+			break;
+		case EStat::DAMAGE:
+			newBonus->val = creature ? body.attack - creature->getBaseDamageMin() : 0;
+			break;
+		case EStat::DEFENSE:
+			newBonus->val = body.defense;
+			break;
+		case EStat::REALM:
+			newBonus->val = CultivationLogic::heroRealm(*rules, hero);
+			break;
+	}
+	return newBonus;
+}
+
+std::string CultivationHeroBodyUpdater::toString() const
+{
+	return "CultivationHeroBodyUpdater";
+}
+
+JsonNode CultivationHeroBodyUpdater::toJsonNode() const
+{
+	switch(stat)
+	{
+		case EStat::HEALTH: return JsonNode("CULTIVATION_HERO_BODY_HEALTH");
+		case EStat::DAMAGE: return JsonNode("CULTIVATION_HERO_BODY_DAMAGE");
+		case EStat::DEFENSE: return JsonNode("CULTIVATION_HERO_BODY_DEFENSE");
+		case EStat::REALM: return JsonNode("CULTIVATION_HERO_BODY_REALM");
+	}
+	return JsonNode();
 }
 
 std::shared_ptr<Bonus> TimesStackLevelUpdater::createUpdatedBonus(const std::shared_ptr<Bonus> & b, const CBonusSystemNode & context) const

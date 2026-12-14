@@ -48,6 +48,7 @@ public:
 	virtual void visitChangeSpells(ChangeSpells & pack) {}
 	virtual void visitSetResearchedSpells(SetResearchedSpells & pack) {}
 	virtual void visitSetTownCultivation(SetTownCultivation & pack) {}
+	virtual void visitSetHeroCultivation(SetHeroCultivation & pack) {}
 	virtual void visitSetSectCultivation(SetSectCultivation & pack) {}
 	virtual void visitSetMana(SetMana & pack) {}
 	virtual void visitSetMovePoints(SetMovePoints & pack) {}

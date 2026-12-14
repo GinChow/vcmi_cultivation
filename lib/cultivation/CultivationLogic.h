@@ -9,6 +9,7 @@
  */
 #pragma once
 
+#include "../texts/MetaString.h"
 #include "CultivationRules.h"
 #include "CultivationState.h"
 
@@ -130,6 +131,48 @@ public:
 	// ---- 坊市 ----
 	/// 每周期经坊市获得某资源的上限；-1 不限，0 不能交易
 	static int marketCap(const CultivationRules & rules, int marketCount, const GameResID & resource);
+
+	// ---- 英雄修为、闭关、肉身（2026-12-14，《英雄技能体系 v0.1》第五节） ----
+	/// 肉身数值（【英雄】§二）：攻击、生命、防御、法力 P、灵力上限
+	struct HeroBodyStats
+	{
+		int attack = 0;
+		int hp = 0;
+		int defense = 0;
+		double power = 0;
+		int mana = 0;
+	};
+	/// 按境界与四维（武力 / 体魄 / 神识 / 灵蕴）算肉身数值；单元测试直接用这个
+	static HeroBodyStats heroBodyStats(const CultivationRules & rules, int realm, const std::array<int, 4> & stats);
+	/// 英雄当前的肉身数值（四维含法器加成）
+	static HeroBodyStats heroBodyStats(const CultivationRules & rules, const CGHeroInstance * hero);
+	/// 这名英雄是否按修为规则成长（规则启用了英雄修为，且职业属于某个流派）
+	static bool heroCultivates(const CultivationRules & rules, const CGHeroInstance * hero);
+	/// 英雄所在的本宗城镇（来访或驻守、城属于英雄的主人、按修仙规则经营）；不在则为空
+	static const CGTownInstance * heroSectTown(const CGHeroInstance * hero);
+	/// 当前境界每点修为所需经验
+	static int heroExpPerPoint(const CultivationRules & rules, int realm);
+
+	enum class ESeclusionCheck : int8_t
+	{
+		OK,
+		NOT_CULTIVATOR,
+		ALREADY_IN_SECLUSION,
+		MAX_REALM,
+		PROGRESS_NOT_FULL,
+		NOT_IN_SECT_TOWN,
+		NO_RESOURCES
+	};
+	/// 突破到下一境界的闭关费用（主资源按英雄流派换成具体资源）与回合
+	static ResourceSet breakthroughCost(const CGHeroInstance * hero, const CGTownInstance * town);
+	static int breakthroughTurns(const CultivationRules & rules, const CGHeroInstance * hero);
+	static ESeclusionCheck canStartSeclusion(const CGHeroInstance * hero, const CGTownInstance * town, const ResourceSet & available);
+	/// 招贤价格（灵石 + 英雄本流派主资源）；规则未启用英雄修为时为原版 2500 灵石
+	/// 境界名（凡人 … 化神）
+	static std::string realmName(int realm);
+	/// 闭关确认框文字（《英雄技能体系 v0.1》9.4“开始闭关确认”）
+	static MetaString seclusionOfferText(const CGHeroInstance * hero, const CGTownInstance * town);
+	static ResourceSet heroRecruitCost(const IGameInfoCallback & cb, PlayerColor player, const CGHeroInstance * hero);
 };
 
 VCMI_LIB_NAMESPACE_END

@@ -18,6 +18,7 @@
 #include "processors/HeroPoolProcessor.h"
 #include "processors/NewTurnProcessor.h"
 #include "processors/CultivationProcessor.h"
+#include "../lib/cultivation/CultivationLogic.h"
 #include "processors/PlayerMessageProcessor.h"
 #include "processors/TurnOrderProcessor.h"
 #include "activities/ActivityProcessor.h"
@@ -276,6 +277,13 @@ void CGameHandler::giveExperience(const CGHeroInstance * hero, TExpType amountTo
 
 void CGameHandler::giveExperienceWithoutLevelUp(const CGHeroInstance * hero, TExpType amountToGain)
 {
+	// 修仙英雄：经验按境界折算成修为，不进原版经验表，肉身也不拿指挥官经验（《英雄技能体系 v0.1》5.2）
+	if (cultivation->heroCultivates(hero))
+	{
+		cultivation->grantCultivation(hero, amountToGain);
+		return;
+	}
+
 	TExpType maxExp = LIBRARY->heroh->reqExp(gameState().getHeroLevelLimit());
 	TExpType currHeroExp = hero->exp;
 
@@ -779,6 +787,11 @@ bool CGameHandler::moveHero(ObjectInstanceID hid, int3 dst, EMovementMode moveme
 		return false;
 	}
 
+	// 修仙英雄闭关期间不能出城（《英雄技能体系 v0.1》5.2）；提前出关走 CultivationAction::END_SECLUSION。
+	// 原地“再访”城镇（电脑常这样做）不算出城，放行
+	if (h->cultivation.inSeclusion() && asker != PlayerColor::NEUTRAL && hmpos != h->visitablePos())
+		return complain("Hero is in seclusion and cannot move!");
+
 	const TerrainTile t = *gameInfo().getTile(hmpos);
 	const int3 guardPos = gameState().guardingCreaturePosition(hmpos);
 	const CGObjectInstance * objectToVisit = nullptr;
@@ -932,6 +945,8 @@ bool CGameHandler::moveHero(ObjectInstanceID hid, int3 dst, EMovementMode moveme
 
 		tmh.result = result;
 		sendAndApply(tmh);
+		if (tmh.start != tmh.end)
+			cultivation->onHeroMoved(h); // 移动过的英雄本回合不算静修
 
 		if (visitDest == VISIT_DEST && tmh.start == tmh.end)
 		{ // Hero should be always able to visit any object he is staying on even if there are guards around
@@ -3214,6 +3229,9 @@ bool CGameHandler::buyArtifact(ObjectInstanceID hid, ArtifactID aid)
 
 	if (aid==ArtifactID::SPELLBOOK)
 	{
+		// 修仙宗门的藏经阁只做传承研究，不卖法术书（《英雄技能体系 v0.1》B2）
+		if (CultivationLogic::isCultivationTown(town) && complain("Cannot buy a spellbook in a cultivation sect town!"))
+			return false;
 		if ((!town->hasBuilt(BuildingID::MAGES_GUILD_1) && complain("Cannot buy a spellbook, no mage guild in the town!"))
 			|| (gameInfo().getResource(hero->getOwner(), EGameResID::GOLD) < GameConstants::SPELLBOOK_GOLD_COST && complain("Cannot buy a spellbook, not enough gold!"))
 		    || (hero->getArt(ArtifactPosition::SPELLBOOK) && complain("Cannot buy a spellbook, hero already has a one!"))

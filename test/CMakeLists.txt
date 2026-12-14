@@ -45,6 +45,7 @@ set(test_SRCS
 		game/BattleSpellCastTest.cpp
 		game/BattleOnlyScenarioTest.cpp
 		game/CultivationRealmTest.cpp
+		game/CultivationHeroBodyTest.cpp
 		game/HeroRecruitmentTest.cpp
 		game/HeroMovementTest.cpp
 		game/HeroSecondarySkillsTest.cpp

@@ -17,6 +17,7 @@
 #include "../../lib/CPlayerState.h"
 #include "../../lib/IGameSettings.h"
 #include "../../lib/StartInfo.h"
+#include "../../lib/cultivation/CultivationLogic.h"
 #include "../../lib/entities/hero/CHeroClass.h"
 #include "../../lib/entities/hero/CHero.h"
 #include "../../lib/mapObjects/CGTownInstance.h"
@@ -165,7 +166,9 @@ bool HeroPoolProcessor::hireHero(const ObjectInstanceID & objectID, const HeroTy
 		return false;
 	}
 
-	if (playerState->resources[EGameResID::GOLD] < GameConstants::HERO_GOLD_COST && gameHandler->complain("Not enough gold for buying hero!"))
+	// 修仙宗门玩法的招贤价格按英雄流派算（见下方 heroRecruitCost），原版仍是 2500 灵石
+	const bool cultivationPrice = CultivationRules::get(gameHandler->gameInfo().getSettings())->heroCultivationEnabled();
+	if (!cultivationPrice && playerState->resources[EGameResID::GOLD] < GameConstants::HERO_GOLD_COST && gameHandler->complain("Not enough gold for buying hero!"))
 		return false;
 
 	if (gameHandler->gameInfo().getHeroCount(player, false) >= gameHandler->gameInfo().getSettings().getInteger(EGameSettings::HEROES_PER_PLAYER_ON_MAP_CAP) && gameHandler->complain("Cannot hire hero, too many wandering heroes already!"))
@@ -227,6 +230,10 @@ bool HeroPoolProcessor::hireHero(const ObjectInstanceID & objectID, const HeroTy
 		gameHandler->complain("Hero is not available for hiring!");
 		return false;
 	}
+	// 《英雄技能体系 v0.1》第六节：招贤一律招炼气英雄，1,400 灵石 + 1 份本流派主资源
+	const ResourceSet recruitCost = CultivationLogic::heroRecruitCost(gameHandler->gameInfo(), player, recruitedHero);
+	if (!playerState->resources.canAfford(recruitCost) && gameHandler->complain("Not enough resources for buying hero!"))
+		return false;
 	const auto targetPos = mapObject->visitablePos();
 
 	HeroRecruited hr;
@@ -249,7 +256,7 @@ bool HeroPoolProcessor::hireHero(const ObjectInstanceID & objectID, const HeroTy
 	else
 		selectNewHeroForSlot(player, TavernHeroSlot::RANDOM, false, false, nextHero);
 
-	gameHandler->giveResource(player, EGameResID::GOLD, -GameConstants::HERO_GOLD_COST);
+	gameHandler->giveResources(player, -recruitCost);
 
 	if(town)
 		gameHandler->objectVisited(town, recruitedHero);

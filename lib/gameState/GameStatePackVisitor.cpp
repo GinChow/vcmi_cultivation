@@ -669,6 +669,17 @@ void GameStatePackVisitor::visitSetTownCultivation(SetTownCultivation & pack)
 		town->cultivation = pack.state;
 }
 
+void GameStatePackVisitor::visitSetHeroCultivation(SetHeroCultivation & pack)
+{
+	CGHeroInstance * hero = gs.getHero(pack.hero);
+	assert(hero);
+	if(!hero)
+		return;
+	hero->cultivation = pack.state;
+	while(pack.level > 0 && static_cast<int32_t>(hero->level) < pack.level)
+		hero->levelUp();
+}
+
 void GameStatePackVisitor::visitSetSectCultivation(SetSectCultivation & pack)
 {
 	PlayerState * ps = gs.getPlayerState(pack.player, false);

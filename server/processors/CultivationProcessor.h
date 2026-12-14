@@ -15,6 +15,8 @@
 VCMI_LIB_NAMESPACE_BEGIN
 class CGTownInstance;
 class CArmedInstance;
+class CGHeroInstance;
+struct HeroCultivationState;
 class CultivationRules;
 struct CultivationAction;
 class MetaString;
@@ -44,6 +46,16 @@ public:
 	/// 坊市交易完成后记账
 	void recordMarketAcquisition(PlayerColor player, GameResID resource, int amount);
 
+	// ---- 英雄修为（2026-12-14，《英雄技能体系 v0.1》5.2） ----
+	/// 修仙英雄是否走修为规则（是则经验不再进原版经验表）
+	bool heroCultivates(const CGHeroInstance * hero) const;
+	/// 经验按当前境界折算成修为；满 100 后溢出作废。战斗、学识之石、宝箱、知识之树都走这里
+	void grantCultivation(const CGHeroInstance * hero, TExpType experience);
+	/// 英雄在大地图上移动过：本回合不再算静修
+	void onHeroMoved(const CGHeroInstance * hero);
+	/// 开始闭关：检查、扣费、本回合移动力清零；返回 false 表示不满足条件（不报错）
+	bool startSeclusion(const CGHeroInstance * hero, const CGTownInstance * town);
+
 private:
 	std::shared_ptr<const CultivationRules> rules() const;
 
@@ -57,6 +69,10 @@ private:
 	void advanceResearch(PlayerColor player);
 	void advanceTown(const CGTownInstance * town);
 	void autoManage(PlayerColor player);
+	/// 新回合：闭关倒数与突破、静修、灵力日志
+	void advanceHeroes(PlayerColor player);
+	void breakthrough(const CGHeroInstance * hero);
+	void sendHero(const CGHeroInstance * hero, const HeroCultivationState & state, int level = 0);
 
 	bool startTraining(const CGTownInstance * town, const CArmedInstance * army, SlotID slot, int count, CreatureID target, bool transfer);
 	bool cancelTraining(const CGTownInstance * town, int index);

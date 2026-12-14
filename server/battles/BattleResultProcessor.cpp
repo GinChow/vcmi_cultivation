@@ -9,6 +9,7 @@
  */
 #include "StdInc.h"
 #include "BattleResultProcessor.h"
+#include "../../lib/cultivation/CultivationRules.h"
 #include "battle/BattleInfo.h"
 
 #include "../CGameHandler.h"
@@ -234,7 +235,11 @@ void BattleResultProcessor::endBattle(const CBattleInfoCallback & battle)
 	//Fill BattleResult structure with exp info
 	giveExp(*battleResult);
 
-	if (battleResult->result == EBattleResult::NORMAL) // give 500 exp for defeating hero, unless he escaped
+	// 修仙宗门玩法去掉“打败英雄 +500”“攻下城镇 +500”的额外经验（《英雄技能体系 v0.1》5.2 实现细则 5）：
+	// 英雄以肉身上场，被打败时肉身的生命本身已计入经验
+	const bool vanillaBonusExperience = !CultivationRules::get(gameHandler->gameInfo().getSettings())->heroCultivationEnabled();
+
+	if (vanillaBonusExperience && battleResult->result == EBattleResult::NORMAL) // give 500 exp for defeating hero, unless he escaped
 	{
 		if(heroAttacker)
 			battleResult->exp[BattleSide::DEFENDER] += 500;
@@ -244,7 +249,7 @@ void BattleResultProcessor::endBattle(const CBattleInfoCallback & battle)
 
 	// Give 500 exp to winner if a town was conquered during the battle
 	const auto * defendedTown = battle.battleGetDefendedTown();
-	if (defendedTown && battleResult->winner == BattleSide::ATTACKER)
+	if (vanillaBonusExperience && defendedTown && battleResult->winner == BattleSide::ATTACKER)
 		battleResult->exp[BattleSide::ATTACKER] += 500;
 
 	if(heroAttacker)

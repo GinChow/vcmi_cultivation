@@ -431,6 +431,23 @@ struct DLL_LINKAGE SetSectCultivation : public CPackForClient
 	}
 };
 
+/// 修仙宗门玩法：整体替换一名英雄的修仙状态；level 大于英雄当前等级时把等级升到 level（突破，境界 = 等级，不走 HeroLevelUp）
+struct DLL_LINKAGE SetHeroCultivation : public CPackForClient
+{
+	void visitTyped(ICPackVisitor & visitor) override;
+
+	ObjectInstanceID hero;
+	HeroCultivationState state;
+	int32_t level = 0;
+
+	template <typename Handler> void serialize(Handler & h)
+	{
+		h & hero;
+		h & state;
+		h & level;
+	}
+};
+
 struct DLL_LINKAGE SetMana : public CPackForClient
 {
 	void visitTyped(ICPackVisitor & visitor) override;

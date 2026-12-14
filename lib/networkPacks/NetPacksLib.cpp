@@ -636,6 +636,11 @@ void CultivationAction::visitTyped(ICPackVisitor & visitor)
 	visitor.visitCultivationAction(*this);
 }
 
+void SetHeroCultivation::visitTyped(ICPackVisitor & visitor)
+{
+	visitor.visitSetHeroCultivation(*this);
+}
+
 void SetTownCultivation::visitTyped(ICPackVisitor & visitor)
 {
 	visitor.visitSetTownCultivation(*this);

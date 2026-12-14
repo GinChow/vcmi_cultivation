@@ -11,6 +11,7 @@
 #include "CultivationProcessor.h"
 
 #include "../CGameHandler.h"
+#include "../../lib/callback/GameRandomizer.h"
 #include "../../lib/CCreatureHandler.h"
 #include "../../lib/CPlayerState.h"
 #include "../../lib/GameLibrary.h"
@@ -103,6 +104,13 @@ void CultivationProcessor::onNewTurn(bool firstTurn, bool newWeek)
 		advanceTown(gameHandler->gameInfo().getTown(townID));
 
 	reviveHeroBodies();
+
+	if(r->heroCultivationEnabled())
+	{
+		for(const auto & [color, state] : gameHandler->gameState().players)
+			if(color.isValidPlayer() && state.status == EPlayerStatus::INGAME)
+				advanceHeroes(color);
+	}
 
 	if(r->aiAutoManage)
 	{
@@ -465,6 +473,28 @@ bool CultivationProcessor::handleAction(const CultivationAction & action)
 			return startResearch(town, action.school);
 		case CultivationAction::EType::HIRE_MERCENARY:
 			return hireMercenary(town, army, action.index, action.count);
+		case CultivationAction::EType::START_SECLUSION:
+		{
+			const auto * hero = dynamic_cast<const CGHeroInstance *>(army);
+			if(!hero)
+				return gameHandler->complain("没有指定英雄");
+			if(CultivationLogic::canStartSeclusion(hero, town, gameHandler->gameInfo().getPlayerState(action.player)->resources) != CultivationLogic::ESeclusionCheck::OK)
+				return gameHandler->complain("不满足闭关条件");
+			return startSeclusion(hero, town);
+		}
+		case CultivationAction::EType::END_SECLUSION:
+		{
+			const auto * hero = dynamic_cast<const CGHeroInstance *>(army);
+			if(!hero || !hero->cultivation.inSeclusion())
+				return gameHandler->complain("英雄不在闭关");
+			HeroCultivationState state = hero->cultivation;
+			logGlobal->info("Cultivation hero: %s seclusion forfeited (left early), progress %d", hero->getNameTextID(), state.progress);
+			state.seclusionTurnsLeft = 0;
+			state.seclusionTurns = 0;
+			state.seclusionTown = ObjectInstanceID();
+			sendHero(hero, state);
+			return true;
+		}
 	}
 	return gameHandler->complain("未知的修仙请求");
 }
@@ -664,6 +694,18 @@ void CultivationProcessor::autoManage(PlayerColor player)
 	if(!ps)
 		return;
 
+	// 闭关：修为已满、回合开始时站在本宗城镇的英雄，钱够就闭关突破（P2）
+	if(r->heroCultivationEnabled())
+	{
+		for(const auto * hero : ps->getHeroes())
+		{
+			const CGTownInstance * town = CultivationLogic::heroSectTown(hero);
+			const PlayerState * fresh = gameHandler->gameInfo().getPlayerState(player, false);
+			if(town && CultivationLogic::canStartSeclusion(hero, town, fresh->resources) == CultivationLogic::ESeclusionCheck::OK)
+				startSeclusion(hero, town);
+		}
+	}
+
 	// 研究：先研究本宗英雄的流派，其次已经起步的流派
 	std::vector<int> priorities;
 	for(const auto * hero : ps->getHeroes())
@@ -780,6 +822,183 @@ void CultivationProcessor::autoManage(PlayerColor player)
 				break;
 		}
 	}
+}
+
+// ---- 英雄修为（2026-12-14，《英雄技能体系 v0.1》5.2） ----
+
+bool CultivationProcessor::heroCultivates(const CGHeroInstance * hero) const
+{
+	return CultivationLogic::heroCultivates(*rules(), hero);
+}
+
+void CultivationProcessor::grantCultivation(const CGHeroInstance * hero, TExpType experience)
+{
+	auto r = rules();
+	if(!heroCultivates(hero) || experience <= 0)
+		return;
+	HeroCultivationState state = hero->cultivation;
+	const int realm = CultivationLogic::heroRealm(*r, hero);
+	const int perPoint = CultivationLogic::heroExpPerPoint(*r, realm);
+	const int before = state.progress;
+	if(state.inSeclusion() || state.progress >= r->heroMaxProgress)
+	{
+		// 修为满 100 后多出来的经验作废（5.2 实现细则 2）
+		logGlobal->info("Cultivation hero: %s gains %d exp -> +0 progress (%d/%d), realm %d, per point %d, remainder %d, wasted %d",
+			hero->getNameTextID(), experience, state.progress, r->heroMaxProgress, realm, perPoint, state.expRemainder, experience);
+		return;
+	}
+	const TExpType pool = state.expRemainder + experience;
+	const TExpType points = pool / perPoint;
+	TExpType wasted = 0;
+	state.progress = static_cast<int32_t>(std::min<TExpType>(r->heroMaxProgress, state.progress + points));
+	state.expRemainder = pool % perPoint;
+	if(state.progress >= r->heroMaxProgress)
+	{
+		wasted = pool - static_cast<TExpType>(state.progress - before) * perPoint;
+		state.expRemainder = 0;
+	}
+	logGlobal->info("Cultivation hero: %s gains %d exp -> +%d progress (%d/%d), realm %d, per point %d, remainder %d, wasted %d",
+		hero->getNameTextID(), experience, state.progress - before, state.progress, r->heroMaxProgress, realm, perPoint, state.expRemainder, wasted);
+	sendHero(hero, state);
+}
+
+void CultivationProcessor::onHeroMoved(const CGHeroInstance * hero)
+{
+	if(!hero || !hero->cultivation.quietTown.hasValue())
+		return;
+	HeroCultivationState state = hero->cultivation;
+	state.quietTown = ObjectInstanceID();
+	sendHero(hero, state);
+}
+
+bool CultivationProcessor::startSeclusion(const CGHeroInstance * hero, const CGTownInstance * town)
+{
+	auto r = rules();
+	const PlayerState * ps = gameHandler->gameInfo().getPlayerState(hero->getOwner(), false);
+	if(!ps || CultivationLogic::canStartSeclusion(hero, town, ps->resources) != CultivationLogic::ESeclusionCheck::OK)
+		return false;
+	const ResourceSet cost = CultivationLogic::breakthroughCost(hero, town);
+	const int turns = CultivationLogic::breakthroughTurns(*r, hero);
+	const int realm = CultivationLogic::heroRealm(*r, hero);
+	gameHandler->giveResources(hero->getOwner(), -cost);
+	HeroCultivationState state = hero->cultivation;
+	state.seclusionTurnsLeft = turns;
+	state.seclusionTurns = turns;
+	state.seclusionTown = town->id;
+	state.quietTown = ObjectInstanceID();
+	logGlobal->info("Cultivation hero: %s starts seclusion in %s for %d turns, realm %d -> %d, paid %s, day %d",
+		hero->getNameTextID(), town->getNameTextID(), turns, realm, realm + 1, cost.toString(), gameHandler->gameInfo().getCalendar().getCurrentDay());
+	sendHero(hero, state);
+	{ SetMovePoints smp(hero->id, 0); gameHandler->sendAndApply(smp); }
+	return true;
+}
+
+void CultivationProcessor::advanceHeroes(PlayerColor player)
+{
+	auto r = rules();
+	const PlayerState * ps = gameHandler->gameInfo().getPlayerState(player, false);
+	if(!ps)
+		return;
+	for(const CGHeroInstance * hero : ps->getHeroes())
+	{
+		if(!heroCultivates(hero))
+			continue;
+		const CGTownInstance * sectTown = CultivationLogic::heroSectTown(hero);
+		HeroCultivationState state = hero->cultivation;
+		bool changed = false;
+
+		if(state.inSeclusion())
+		{
+			state.seclusionTurnsLeft -= 1;
+			changed = true;
+			if(state.seclusionTurnsLeft <= 0)
+			{
+				state.seclusionTurnsLeft = 0;
+				sendHero(hero, state);
+				breakthrough(hero);
+				state = hero->cultivation;
+				changed = false;
+			}
+			else
+			{
+				logGlobal->info("Cultivation hero: %s seclusion %d turns left", hero->getNameTextID(), state.seclusionTurnsLeft);
+				{ SetMovePoints smp(hero->id, 0); gameHandler->sendAndApply(smp); }
+			}
+		}
+		else if(state.quietTown.hasValue() && sectTown && sectTown->id == state.quietTown && r->heroQuietGain > 0)
+		{
+			// 静修：上一回合开始时就在这座本宗城镇，整回合没有移动（5.2）
+			const int before = state.progress;
+			state.progress = std::min(r->heroMaxProgress, state.progress + r->heroQuietGain);
+			if(state.progress != before)
+			{
+				logGlobal->info("Cultivation hero: %s quiet +%d progress (%d/%d)", hero->getNameTextID(), state.progress - before, state.progress, r->heroMaxProgress);
+				changed = true;
+			}
+		}
+
+		const ObjectInstanceID quiet = (sectTown && !state.inSeclusion()) ? sectTown->id : ObjectInstanceID();
+		if(state.quietTown != quiet)
+		{
+			state.quietTown = quiet;
+			changed = true;
+		}
+		if(changed)
+			sendHero(hero, state);
+
+		logGlobal->info("Cultivation hero: %s day %d realm %d progress %d/%d mana %d/%d sectTown %d seclusion %d stats %d/%d/%d/%d",
+			hero->getNameTextID(), gameHandler->gameInfo().getCalendar().getCurrentDay(), CultivationLogic::heroRealm(*r, hero), hero->cultivation.progress, r->heroMaxProgress,
+			hero->mana, hero->manaLimit(), sectTown ? 1 : 0, hero->cultivation.seclusionTurnsLeft,
+			hero->getPrimSkillLevel(PrimarySkill::ATTACK), hero->getPrimSkillLevel(PrimarySkill::DEFENSE),
+			hero->getPrimSkillLevel(PrimarySkill::SPELL_POWER), hero->getPrimSkillLevel(PrimarySkill::KNOWLEDGE));
+	}
+}
+
+void CultivationProcessor::breakthrough(const CGHeroInstance * hero)
+{
+	auto r = rules();
+	const int points = r->breakthroughPoints(hero->getHeroTypeID());
+	std::array<int32_t, 4> rolled = {};
+	for(int i = 0; i < points; ++i)
+		rolled[gameHandler->randomizer->rollPrimarySkillForLevelup(hero).getNum()] += 1;
+	for(int g = 0; g < 4; ++g)
+		if(rolled[g] != 0)
+			gameHandler->changePrimSkill(hero, PrimarySkill(g), rolled[g], ChangeValueMode::RELATIVE);
+
+	HeroCultivationState state = hero->cultivation;
+	state.progress = 0;
+	state.expRemainder = 0;
+	state.seclusionTurnsLeft = 0;
+	state.seclusionTurns = 0;
+	state.seclusionTown = ObjectInstanceID();
+	state.lastPoints = rolled;
+	const int newLevel = static_cast<int>(hero->level) + r->heroLevelsPerRealm;
+	sendHero(hero, state, newLevel);
+	const int realm = CultivationLogic::heroRealm(*r, hero);
+	logGlobal->info("Cultivation hero: %s breakthrough to realm %d, day %d, points %d/%d/%d/%d, stats %d/%d/%d/%d",
+		hero->getNameTextID(), realm, gameHandler->gameInfo().getCalendar().getCurrentDay(), rolled[0], rolled[1], rolled[2], rolled[3],
+		hero->getPrimSkillLevel(PrimarySkill::ATTACK), hero->getPrimSkillLevel(PrimarySkill::DEFENSE),
+		hero->getPrimSkillLevel(PrimarySkill::SPELL_POWER), hero->getPrimSkillLevel(PrimarySkill::KNOWLEDGE));
+
+	// %s突破%s！四维 +%d（%s）。（9.4；“领悟功法”随 P3 功法一起加）
+	static const std::array<std::string, 4> statNames = {"武力", "体魄", "神识", "灵蕴"};
+	std::string detail;
+	for(int g = 0; g < 4; ++g)
+		if(rolled[g] != 0)
+			detail += (detail.empty() ? "" : "、") + statNames[g] + " +" + std::to_string(rolled[g]);
+	MetaString text;
+	text.appendTextID(hero->getNameTextID());
+	text.appendRawString("突破" + CultivationLogic::realmName(realm) + "！四维 +" + std::to_string(points) + "（" + detail + "）。");
+	notify(hero->getOwner(), text);
+}
+
+void CultivationProcessor::sendHero(const CGHeroInstance * hero, const HeroCultivationState & state, int level)
+{
+	SetHeroCultivation pack;
+	pack.hero = hero->id;
+	pack.state = state;
+	pack.level = level;
+	gameHandler->sendAndApply(pack);
 }
 
 void CultivationProcessor::sendTown(const CGTownInstance * town, const TownCultivationState & state)

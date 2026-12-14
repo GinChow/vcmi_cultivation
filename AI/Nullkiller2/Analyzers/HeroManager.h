@@ -58,6 +58,8 @@ public:
 	float evaluateSecSkill(SecondarySkill skill, const CGHeroInstance * hero) const;
 	float evaluateHero(const CGHeroInstance * hero) const;
 	bool canRecruitHero(const CGTownInstance * t = nullptr) const;
+	/// 酒馆里买得起的英雄（修仙宗门玩法招贤要 1,400 灵石 + 1 份本流派主资源，不再是一律 2500 金）
+	std::vector<const CGHeroInstance *> affordableHeroes(const CGTownInstance * t) const;
 	bool heroCapReached(bool includeGarrisoned = true) const;
 	const CGHeroInstance * findHeroWithGrail() const;
 	const CGHeroInstance * findWeakHeroToDismiss(uint64_t armyLimit, const CGTownInstance * townToSpare = nullptr) const;

@@ -64,7 +64,7 @@ Goals::TGoalVec RecruitHeroBehavior::decompose(const Nullkiller * aiNk) const
 		{
 			calculateTreasureSources(aiNk->objectClusterizer->getNearbyObjects(), aiNk->playerID, *aiNk->dangerHitMap, treasureSourcesCount, *town);
 			calculateBestHero(
-				aiNk->cc->getAvailableHeroes(town),
+				aiNk->heroManager->affordableHeroes(town),
 				*aiNk->heroManager,
 				bestChoice,
 				*town,

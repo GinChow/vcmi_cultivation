@@ -711,9 +711,9 @@ void DefenceBehavior::evaluateRecruitingHero(Goals::TGoalVec & tasks, const HitM
 		return;
 
 	// TODO: Mircea: Replace with aiNk->heroManager->canRecruitHero(town) but skip limit?
-	if(town->hasBuilt(BuildingID::TAVERN) && aiNk->cc->getResourceAmount(EGameResID::GOLD) > GameConstants::HERO_GOLD_COST)
+	if(town->hasBuilt(BuildingID::TAVERN))
 	{
-		const auto heroesInTavern = aiNk->cc->getAvailableHeroes(town);
+		const auto heroesInTavern = aiNk->heroManager->affordableHeroes(town);
 		for(auto hero : heroesInTavern)
 		{
 			if(!RecruitHeroBehavior::isDefensiveRecruitEmergency(*town, *hero, threat, aiNk->settings->getSafeAttackRatio()))

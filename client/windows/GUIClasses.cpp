@@ -70,6 +70,7 @@
 #include "../../lib/gameState/SThievesGuildInfo.h"
 #include "../../lib/gameState/InfoAboutArmy.h"
 #include "../../lib/CPlayerState.h"
+#include "../../lib/cultivation/CultivationLogic.h"
 #include "../../lib/gameState/TavernHeroesPool.h"
 #include "../../lib/gameState/UpgradeInfo.h"
 #include "../../lib/texts/CGeneralTextHandler.h"
@@ -1329,6 +1330,16 @@ static std::string inkTavernText(const std::string & key)
 	return LIBRARY->generaltexth->translate("vcmi.inkTavern." + key);
 }
 
+namespace
+{
+// 招贤价格：修仙宗门玩法按英雄流派算（1,400 灵石 + 1 份本流派主资源），原版 2500 金。界面只写灵石部分
+ResourceSet tavernRecruitCost(const CGHeroInstance * hero)
+{
+	const auto & cb = *GAME->interface()->cb;
+	return CultivationLogic::heroRecruitCost(cb, cb.getPlayerID().value_or(PlayerColor::NEUTRAL), hero);
+}
+}
+
 CTavernWindow::CTavernWindow(const CGObjectInstance * TavernObj, const std::function<void()> & onWindowClosed)
 	: CWindowObject(WidgetLayout::windowOptions(townLayout("tavern"), PLAYER_COLORED),
 		inkTavernLayout().isStruct() ? ImagePath::fromJson(inkTavernLayout()["background"]) : ImagePath::builtin("TPTAVERN")),
@@ -1354,7 +1365,7 @@ CTavernWindow::CTavernWindow(const CGObjectInstance * TavernObj, const std::func
 	h2 = std::make_shared<HeroPortrait>(selected, 1, 162, 299, h[1], [this]() { if(!recruit->isBlocked()) recruitb(); });
 
 	title = std::make_shared<CLabel>(197, 32, FONT_BIG, ETextAlignment::CENTER, townColor("tavern", Colors::YELLOW), LIBRARY->generaltexth->translate("core.jktext.37"));
-	cost = std::make_shared<CLabel>(320, 328, FONT_SMALL, ETextAlignment::CENTER, townColor("tavern", Colors::WHITE), std::to_string(GameConstants::HERO_GOLD_COST));
+	cost = std::make_shared<CLabel>(320, 328, FONT_SMALL, ETextAlignment::CENTER, townColor("tavern", Colors::WHITE), std::to_string(tavernRecruitCost(selected >= 0 ? h[selected] : nullptr)[EGameResID::GOLD]));
 	heroDescription = std::make_shared<CTextBox>("", Rect(30, 373, 233, 35), 0, FONT_SMALL, ETextAlignment::CENTER, townColor("tavern", Colors::WHITE));
 	heroesForHire = std::make_shared<CLabel>(145, 283, FONT_BIG, ETextAlignment::CENTER, townColor("tavern", Colors::YELLOW), LIBRARY->generaltexth->translate("core.jktext.38"));
 
@@ -1376,7 +1387,7 @@ CTavernWindow::CTavernWindow(const CGObjectInstance * TavernObj, const std::func
 	{
 		recruit->block(true);
 	}
-	else if(GAME->interface()->cb->getResourceAmount(EGameResID::GOLD) < GameConstants::HERO_GOLD_COST) //not enough gold
+	else if(!GAME->interface()->cb->getResourceAmount().canAfford(tavernRecruitCost(selected >= 0 ? h[selected] : nullptr))) //not enough gold
 	{
 		blockReason = LIBRARY->generaltexth->translate("core.tvrninfo.0");
 		recruit->addHoverText(EButtonState::NORMAL, blockReason); //Cannot afford a Hero
@@ -1616,7 +1627,7 @@ void CTavernWindow::buildInkCard(int index, const CGHeroInstance * hero)
 	inkParts.push_back(std::make_shared<CCoverImage>(gold, Rect(at(costLayout), Point(costIcon, costIcon))));
 	const Point costText = at(costLayout) + Point(costIcon + 4, costIcon / 2);
 	inkParts.push_back(std::make_shared<CLabel>(costText.x, costText.y, WidgetLayout::font(costLayout["font"], FONT_SMALL), ETextAlignment::CENTERLEFT,
-		WidgetLayout::color(costLayout["color"], Colors::WHITE), TextOperations::formatMetric(GameConstants::HERO_GOLD_COST, 7)));
+		WidgetLayout::color(costLayout["color"], Colors::WHITE), TextOperations::formatMetric(tavernRecruitCost(hero)[EGameResID::GOLD], 7)));
 	inkParts.push_back(label(cards["hint"], inkTavernText("hint"), ETextAlignment::TOPLEFT, FONT_TINY));
 }
 
@@ -1636,7 +1647,7 @@ void CTavernWindow::updateInkSelection()
 	{
 		MetaString message = MetaString::createFromRawString(inkTavernText("recruit"));
 		message.replaceRawString(GAME->translator().translate((selected ? h2 : h1)->h->getNameTextID()));
-		message.replaceRawString(TextOperations::formatMetric(GameConstants::HERO_GOLD_COST, 7));
+		message.replaceRawString(TextOperations::formatMetric(tavernRecruitCost((selected ? h2 : h1)->h)[EGameResID::GOLD], 7));
 		line = message.toString(&GAME->translator());
 	}
 	recruit->setTextOverlay(line, WidgetLayout::font(text["font"], FONT_MEDIUM), WidgetLayout::color(text["color"], Colors::WHITE));

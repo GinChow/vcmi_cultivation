@@ -296,7 +296,7 @@ Goals::TGoalVec GatherArmyBehavior::upgradeArmy(const Nullkiller * aiNk, const C
 			   && aiNk->heroManager->canRecruitHero(upgrader)
 			   && path.turn() < aiNk->settings->getScoutHeroTurnDistanceLimit())
 			{
-				for(const auto * const hero : aiNk->cc->getAvailableHeroes(upgrader))
+				for(const auto * const hero : aiNk->heroManager->affordableHeroes(upgrader))
 				{
 					auto scoutReinforcement = aiNk->armyManager->howManyReinforcementsCanGet(hero, upgrader);
 					if(scoutReinforcement >= armyToGetOrBuy.upgradeValue && aiNk->getFreeGold() > 20000 // TODO: Mircea: Move to constant
