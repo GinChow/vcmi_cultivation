@@ -291,6 +291,11 @@ void TreasurePlacer::addScrolls()
 
 	for(int i = 0; i < generator.getConfig().scrollValues.size(); i++)
 	{
+		// 修仙改（2026-12-14）：法术全部停用（special）后这一级没有可放的法术，不放这一级卷轴
+		// （原来生成时从空列表里抽，整张图生成失败）
+		if(!hasAllowedSpell([i](const CSpell * spell){ return spell->getLevel() == i + 1; }))
+			continue;
+
 		oi.generateObject = [i, this]() -> std::shared_ptr<CGObjectInstance>
 		{
 			auto factory = LIBRARY->objtypeh->getHandlerFor(Obj::SPELL_SCROLL, 0);
@@ -406,12 +411,24 @@ void TreasurePlacer::addPandoraBoxesWithCreatures()
 	}
 }
 
+bool TreasurePlacer::hasAllowedSpell(const std::function<bool(const CSpell *)> & filter) const
+{
+	for(auto spellID : LIBRARY->spellh->getDefaultAllowed())
+		if(map.isAllowedSpell(spellID) && filter(spellID.toSpell()))
+			return true;
+	return false;
+}
+
 void TreasurePlacer::addPandoraBoxesWithSpells()
 {
 	ObjectInfo oi(Obj::PANDORAS_BOX, 0);
 	//Pandora with 12 spells of certain level
 	for(int i = 1; i <= GameConstants::SPELL_LEVELS; i++)
 	{
+		// 修仙改（2026-12-14）：没有可放的法术时不放空的法术宝箱（同 addScrolls）
+		if(!hasAllowedSpell([i](const CSpell * spell){ return spell->getLevel() == i; }))
+			continue;
+
 		oi.generateObject = [i, this]() -> std::shared_ptr<CGObjectInstance>
 		{
 			auto factory = LIBRARY->objtypeh->getHandlerFor(Obj::PANDORAS_BOX, 0);
@@ -445,6 +462,9 @@ void TreasurePlacer::addPandoraBoxesWithSpells()
 	//Pandora with 15 spells of certain school
 	for(int i = 0; i < 4; i++)
 	{
+		if(!hasAllowedSpell([i](const CSpell * spell){ return spell->hasSchool(SpellSchool(i)); }))
+			continue;
+
 		oi.generateObject = [i, this]() -> std::shared_ptr<CGObjectInstance>
 		{
 			auto factory = LIBRARY->objtypeh->getHandlerFor(Obj::PANDORAS_BOX, 0);
@@ -476,7 +496,9 @@ void TreasurePlacer::addPandoraBoxesWithSpells()
 	}
 	
 	// Pandora box with 60 random spells
-	
+	if(!hasAllowedSpell([](const CSpell *){ return true; }))
+		return;
+
 	oi.generateObject = [this]() -> std::shared_ptr<CGObjectInstance>
 	{
 		auto factory = LIBRARY->objtypeh->getHandlerFor(Obj::PANDORAS_BOX, 0);

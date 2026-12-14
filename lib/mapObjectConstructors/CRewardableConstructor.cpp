@@ -61,6 +61,11 @@ Rewardable::Configuration CRewardableConstructor::generateConfiguration(IGameInf
 	try {
 		objectInfo.configureObject(result, gameRandomizer, cb);
 	}
+	catch (const JsonRandomizationEmptyPoolException &)
+	{
+		// 修仙改：随机池为空原样抛出，不包成 runtime_error，让开局初始化认得出来并移除该物件
+		throw;
+	}
 	catch (const JsonRandomizationException & e)
 	{
 		throw std::runtime_error("Failed to generate configuration for object '" + getJsonKey() + "'! Reason: " + e.what());

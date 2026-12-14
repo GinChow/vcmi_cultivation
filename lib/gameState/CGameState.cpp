@@ -49,6 +49,8 @@
 #include "../filesystem/ResourcePath.h"
 #include "../json/JsonBonus.h"
 #include "../json/JsonUtils.h"
+#include "../json/JsonRandom.h"
+#include "../entities/artifact/CArtifactInstance.h"
 #include "../mapObjectConstructors/AObjectTypeHandler.h"
 #include "../mapObjectConstructors/CObjectClassesHandler.h"
 #include "../mapObjectConstructors/DwellingInstanceConstructor.h"
@@ -1122,8 +1124,44 @@ void CGameState::initMapObjects(IGameRandomizer & gameRandomizer)
 {
 	logGlobal->debug("\tObject initialization");
 
+	// 修仙改（2026-12-14）：原版法术、辅助技能全部停用（special，《英雄技能体系 v0.1》E1、E2）后，
+	// 设定定为教法术、教技能的原版物件一律不出现（《大地图野外与奇遇 v0.1》第四节）。
+	// 旧地图（P1 之前出的随机图、mapgen 出的图、原版地图）上仍有这类物件，开局在这里移除，不让整局开不起来：
+	// 1. 要抽随机法术或技能、但池子为空的物件（魔法神龛、学者、女巫小屋、大学、金字塔等）初始化时抛
+	//    JsonRandomizationEmptyPoolException，接住后移除；
+	// 2. 地图上带停用法术（special）的卷轴不会崩，但英雄拿到也没用，一并移除。
+	std::vector<ObjectInstanceID> unusableObjects;
 	for(auto & obj : map->getObjects())
-		obj->initObj(gameRandomizer);
+	{
+		if(obj->ID == Obj::SPELL_SCROLL)
+		{
+			const auto * scrollObject = dynamic_cast<const CGArtifact *>(obj);
+			const auto * scroll = scrollObject ? scrollObject->getArtifactInstance() : nullptr;
+			const SpellID spell = scroll ? scroll->getScrollSpellID() : SpellID(SpellID::NONE);
+			if(spell.hasValue() && spell.toSpell()->isSpecial())
+			{
+				logGlobal->warn("Removed spell scroll at %s: spell %s is disabled", obj->anchorPos().toString(), spell.toSpell()->getJsonKey());
+				unusableObjects.push_back(obj->id);
+				continue;
+			}
+		}
+
+		try
+		{
+			obj->initObj(gameRandomizer);
+		}
+		catch(const JsonRandomizationEmptyPoolException & e)
+		{
+			logGlobal->warn("Removed object %s at %s: nothing to pick. %s", obj->getTypeName(), obj->anchorPos().toString(), e.what());
+			unusableObjects.push_back(obj->id);
+		}
+	}
+
+	for(const auto & id : unusableObjects)
+		map->eraseObject(id);
+
+	if(!unusableObjects.empty())
+		logGlobal->info("Removed %d map objects whose spells or skills are disabled", unusableObjects.size());
 
 	logGlobal->debug("\tObject initialization done");
 

@@ -34,6 +34,16 @@ public:
 	JsonRandomizationException(const std::string & message, const JsonNode & input);
 };
 
+/// 修仙改（2026-12-14）：随机池为空（一个可抽的法术或辅助技能都没有）时抛出。
+/// 修仙模组把原版法术、辅助技能全部标成 special（《英雄技能体系 v0.1》E1、E2）后，
+/// 旧地图上的魔法神龛、学者、女巫小屋、大学、金字塔等物件开局抽不到东西。
+/// 单独一个类型，让开局初始化（CGameState::initMapObjects）认得出来，把这类物件从地图上移除，而不是整局开不起来
+class JsonRandomizationEmptyPoolException : public JsonRandomizationException
+{
+public:
+	using JsonRandomizationException::JsonRandomizationException;
+};
+
 class JsonRandom : public GameCallbackHolder
 {
 	IGameRandomizer & gameRandomizer;

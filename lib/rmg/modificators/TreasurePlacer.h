@@ -15,6 +15,7 @@
 #include "../../mapObjects/ObjectTemplate.h"
 
 class CGObjectInstance;
+class CSpell;
 class ObjectManager;
 class RmgMap;
 class CMapGenerator;
@@ -44,6 +45,9 @@ public:
 	void addSeerHuts();
 	void addPrisons();
 	void addScrolls();
+	/// 修仙改（2026-12-14）：这张图上是否还有满足条件、允许出现的法术。法术全部停用后为 false，
+	/// 卷轴和法术宝箱就不放（原来卷轴会从空列表里抽，整张图生成失败）
+	bool hasAllowedSpell(const std::function<bool(const CSpell *)> & filter) const;
 	void addAllPossibleObjects(); //add objects, including zone-specific, to possibleObjects
 	// TODO: Read custom object config from zone file
 

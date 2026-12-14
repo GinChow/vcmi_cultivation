@@ -161,6 +161,9 @@ SecondarySkill JsonRandom::loadSecondary(const JsonNode & value, const Variables
 			defaultSkills.insert(skill->getId());
 
 	std::set<SecondarySkill> potentialPicks = jsonKeyExtractor.filterKeys(value, defaultSkills, variables);
+	// 修仙改：池子为空时抛专用异常，由开局初始化移除该物件（见 JsonRandomizationEmptyPoolException）
+	if(potentialPicks.empty())
+		throw JsonRandomizationEmptyPoolException("No secondary skills to pick!", value);
 	return *RandomGeneratorUtil::nextItem(potentialPicks, rng);
 }
 
@@ -185,6 +188,9 @@ std::map<SecondarySkill, si32> JsonRandom::loadSecondaries(const JsonNode & valu
 		for(const auto & element : value.Vector())
 		{
 			std::set<SecondarySkill> potentialPicks = jsonKeyExtractor.filterKeys(element, defaultSkills, variables);
+			// 修仙改：池子为空时抛专用异常（同 loadSecondary）
+			if(potentialPicks.empty())
+				throw JsonRandomizationEmptyPoolException("No secondary skills to pick!", element);
 			SecondarySkill skillID = *RandomGeneratorUtil::nextItem(potentialPicks, rng);
 
 			defaultSkills.erase(skillID); //avoid dupicates
@@ -240,11 +246,10 @@ SpellID JsonRandom::loadSpell(const JsonNode & value, const Variables & variable
 
 	std::set<SpellID> potentialPicks = jsonKeyExtractor.filterKeys(value, defaultSpells, variables);
 
+	// 修仙改：原来是记一条 warn 后返回 SpellID::NONE，随后物件拿 -1 去取法术名字时整局崩溃
+	// （Rewardable::Info::replaceTextPlaceholders）。改为抛专用异常，由开局初始化移除该物件
 	if(potentialPicks.empty())
-	{
-		logMod->warn("Failed to select suitable random spell!");
-		return SpellID::NONE;
-	}
+		throw JsonRandomizationEmptyPoolException("No spells to pick!", value);
 	return *RandomGeneratorUtil::nextItem(potentialPicks, rng);
 }
 
