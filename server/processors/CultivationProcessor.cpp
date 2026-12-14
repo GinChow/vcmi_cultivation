@@ -838,6 +838,25 @@ bool CultivationProcessor::heroCultivates(const CGHeroInstance * hero) const
 	return CultivationLogic::heroCultivates(*rules(), hero);
 }
 
+/// 经验折修为（战斗、悟道碑、静修共用）：带上次折剩的经验，满 100 后多出来的作废（5.2 实现细则 2）。返回作废的经验
+static TExpType applyCultivationExperience(const CultivationRules & r, int perPoint, HeroCultivationState & state, TExpType experience)
+{
+	if(state.inSeclusion() || state.progress >= r.heroMaxProgress)
+		return experience;
+	const int before = state.progress;
+	const TExpType pool = state.expRemainder + experience;
+	const TExpType points = pool / perPoint;
+	TExpType wasted = 0;
+	state.progress = static_cast<int32_t>(std::min<TExpType>(r.heroMaxProgress, state.progress + points));
+	state.expRemainder = pool % perPoint;
+	if(state.progress >= r.heroMaxProgress)
+	{
+		wasted = pool - static_cast<TExpType>(state.progress - before) * perPoint;
+		state.expRemainder = 0;
+	}
+	return wasted;
+}
+
 void CultivationProcessor::grantCultivation(const CGHeroInstance * hero, TExpType experience)
 {
 	auto r = rules();
@@ -849,21 +868,11 @@ void CultivationProcessor::grantCultivation(const CGHeroInstance * hero, TExpTyp
 	const int before = state.progress;
 	if(state.inSeclusion() || state.progress >= r->heroMaxProgress)
 	{
-		// 修为满 100 后多出来的经验作废（5.2 实现细则 2）
 		logGlobal->info("Cultivation hero: %s gains %d exp -> +0 progress (%d/%d), realm %d, per point %d, remainder %d, wasted %d",
 			hero->getNameTextID(), experience, state.progress, r->heroMaxProgress, realm, perPoint, state.expRemainder, experience);
 		return;
 	}
-	const TExpType pool = state.expRemainder + experience;
-	const TExpType points = pool / perPoint;
-	TExpType wasted = 0;
-	state.progress = static_cast<int32_t>(std::min<TExpType>(r->heroMaxProgress, state.progress + points));
-	state.expRemainder = pool % perPoint;
-	if(state.progress >= r->heroMaxProgress)
-	{
-		wasted = pool - static_cast<TExpType>(state.progress - before) * perPoint;
-		state.expRemainder = 0;
-	}
+	const TExpType wasted = applyCultivationExperience(*r, perPoint, state, experience);
 	logGlobal->info("Cultivation hero: %s gains %d exp -> +%d progress (%d/%d), realm %d, per point %d, remainder %d, wasted %d",
 		hero->getNameTextID(), experience, state.progress - before, state.progress, r->heroMaxProgress, realm, perPoint, state.expRemainder, wasted);
 	sendHero(hero, state);
@@ -933,14 +942,22 @@ void CultivationProcessor::advanceHeroes(PlayerColor player)
 				{ SetMovePoints smp(hero->id, 0); gameHandler->sendAndApply(smp); }
 			}
 		}
-		else if(state.quietTown.hasValue() && sectTown && sectTown->id == state.quietTown && r->heroQuietGain > 0)
+		else if(state.quietTown.hasValue() && sectTown && sectTown->id == state.quietTown && (r->heroQuietExp > 0 || r->heroQuietGain > 0))
 		{
-			// 静修：上一回合开始时就在这座本宗城镇，整回合没有移动（5.2）
+			// 静修：上一回合开始时就在这座本宗城镇，整回合没有移动（5.2）。
+			// 按经验给（heroQuietExp，境界节奏方案 Q1）时和战斗经验同样折算：带余数，满 100 作废
 			const int before = state.progress;
-			state.progress = std::min(r->heroMaxProgress, state.progress + r->heroQuietGain);
-			if(state.progress != before)
+			const int realm = CultivationLogic::heroRealm(*r, hero);
+			const int perPoint = CultivationLogic::heroExpPerPoint(*r, realm);
+			TExpType wasted = 0;
+			if(r->heroQuietExp > 0)
+				wasted = applyCultivationExperience(*r, perPoint, state, r->heroQuietExp);
+			else
+				state.progress = std::min(r->heroMaxProgress, state.progress + r->heroQuietGain);
+			if(state.progress != before || wasted > 0)
 			{
-				logGlobal->info("Cultivation hero: %s quiet +%d progress (%d/%d)", hero->getNameTextID(), state.progress - before, state.progress, r->heroMaxProgress);
+				logGlobal->info("Cultivation hero: %s quiet +%d progress (%d/%d), exp %d, realm %d, per point %d, remainder %d, wasted %d", hero->getNameTextID(),
+					state.progress - before, state.progress, r->heroMaxProgress, r->heroQuietExp, realm, perPoint, state.expRemainder, static_cast<int>(wasted));
 				changed = true;
 			}
 		}

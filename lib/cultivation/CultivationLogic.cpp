@@ -180,6 +180,12 @@ int CultivationLogic::maxHeroRealm(const IGameInfoCallback & cb, PlayerColor pla
 	return result;
 }
 
+int CultivationLogic::researchHeroCap(const IGameInfoCallback & cb, PlayerColor player)
+{
+	const int realm = maxHeroRealm(cb, player);
+	return realm > 0 ? realm + rules(cb)->researchHeroRealmBonus : 0;
+}
+
 int CultivationLogic::maxLibraryLevel(const IGameInfoCallback & cb, PlayerColor player)
 {
 	const PlayerState * ps = cb.getPlayerState(player, false);
@@ -491,7 +497,7 @@ CultivationLogic::EResearchCheck CultivationLogic::canStartResearch(const CGTown
 		return EResearchCheck::ALL_RESEARCHED;
 	if(maxLibraryLevel(cb, player) < realm)
 		return EResearchCheck::LIBRARY_LEVEL_TOO_LOW;
-	if(maxHeroRealm(cb, player) < realm)
+	if(researchHeroCap(cb, player) < realm)
 		return EResearchCheck::HERO_REALM_TOO_LOW;
 	if(s)
 	{

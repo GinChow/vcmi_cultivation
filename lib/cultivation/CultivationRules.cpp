@@ -181,6 +181,7 @@ CultivationRules::CultivationRules(const JsonNode & config)
 		heroExpPerPoint = parseIntVector(heroes["expPerPoint"]);
 		heroMaxProgress = std::max<int>(1, heroes["maxProgress"].Integer());
 		heroQuietGain = static_cast<int>(heroes["quietGain"].Integer());
+		heroQuietExp = static_cast<int>(heroes["quietExp"].Integer());
 		if(!heroes["levelRewardProgress"].isNull())
 			heroLevelRewardProgress = static_cast<int>(heroes["levelRewardProgress"].Integer());
 		for(const auto & stage : heroes["breakthrough"].Vector())
@@ -337,6 +338,7 @@ CultivationRules::CultivationRules(const JsonNode & config)
 	researchSpeedPercent = parseIntVector(researchNode["speedPercent"]);
 	researchProjects = parseIntVector(researchNode["projects"]);
 	researchHeroBonusPercent = static_cast<int>(researchNode["heroBonusPercent"].Integer());
+	researchHeroRealmBonus = static_cast<int>(researchNode["heroRealmBonus"].Integer());
 
 	transfer.resize(stages.size());
 	for(const auto & t : config["transfer"].Vector())

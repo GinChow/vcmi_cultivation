@@ -781,14 +781,14 @@ void CultivationResearchWindow::rebuildSkinned()
 	const SectCultivationState * sect = CultivationLogic::sect(cb, player);
 	int level = CultivationLogic::libraryLevel(town);
 	int libraryCap = CultivationLogic::maxLibraryLevel(cb, player);
-	int heroCap = CultivationLogic::maxHeroRealm(cb, player);
+	int heroCap = std::min(CultivationLogic::researchHeroCap(cb, player), r->realmCount() - 1);
 	int slots = CultivationLogic::researchSlots(cb, player);
 	int used = sect ? static_cast<int>(sect->projects.size()) : 0;
 	ResourceSet resources = cb.getResourceAmount();
 
 	paint.title(pos.w, "藏经阁 · " + numeral(level) + "层");
 	paint.text(pos.w / 2, 70, "立项 " + std::to_string(used) + " / " + std::to_string(slots) + "（全宗合计） · 上限：藏经阁至" + CultivationUI::realmName(libraryCap)
-		+ "、修士至" + CultivationUI::realmName(heroCap) + "，取较低者 · 必须逐境研究", "gray", FONT_SMALL, ETextAlignment::CENTER);
+		+ "、修士高一境至" + CultivationUI::realmName(heroCap) + "，取较低者 · 必须逐境研究", "gray", FONT_SMALL, ETextAlignment::CENTER);
 
 	static const std::map<CultivationLogic::EResearchCheck, std::string> reasons = {
 		{CultivationLogic::EResearchCheck::ALL_RESEARCHED, "已研究到化神"},
@@ -932,7 +932,7 @@ void CultivationResearchWindow::rebuildGreybox()
 	const SectCultivationState * sect = CultivationLogic::sect(cb, player);
 	int level = CultivationLogic::libraryLevel(town);
 	int libraryCap = CultivationLogic::maxLibraryLevel(cb, player);
-	int heroCap = CultivationLogic::maxHeroRealm(cb, player);
+	int heroCap = std::min(CultivationLogic::researchHeroCap(cb, player), r->realmCount() - 1);
 	int slots = CultivationLogic::researchSlots(cb, player);
 	int used = sect ? static_cast<int>(sect->projects.size()) : 0;
 	ResourceSet resources = cb.getResourceAmount();
@@ -941,7 +941,7 @@ void CultivationResearchWindow::rebuildGreybox()
 		"藏经阁 · " + std::to_string(level) + " 层"));
 	content.push_back(std::make_shared<CLabel>(20, 40, FONT_SMALL, ETextAlignment::TOPLEFT, Colors::WHITE,
 		"立项 " + std::to_string(used) + "/" + std::to_string(slots) + "（全宗藏经阁合计）    研究上限：藏经阁最高可到"
-		+ CultivationUI::realmName(libraryCap) + "，英雄最高" + CultivationUI::realmName(heroCap) + "，取较低者；必须逐境研究"));
+		+ CultivationUI::realmName(libraryCap) + "，英雄最高境界高一境为" + CultivationUI::realmName(heroCap) + "，取较低者；必须逐境研究"));
 
 	static const std::map<CultivationLogic::EResearchCheck, std::string> reasons = {
 		{CultivationLogic::EResearchCheck::ALL_RESEARCHED, "已研究到化神"},

@@ -134,7 +134,8 @@ public:
 	};
 	std::vector<int> heroExpPerPoint; ///< 每点修为所需经验，下标 = 境界
 	int heroMaxProgress = 100;
-	int heroQuietGain = 0; ///< 静修：整回合留在本宗城镇
+	int heroQuietGain = 0; ///< 静修：整回合留在本宗城镇，每回合给的修为点（quietExp 为 0 时用）
+	int heroQuietExp = 0; ///< 静修按经验给：每回合这么多经验，按当前境界的每点经验折成修为（2026-12-14 境界节奏方案 Q1）；0 = 用 heroQuietGain
 	int heroLevelRewardProgress = 25; ///< 原版“升一级”类奖励（知识之树等）每级折成多少修为
 	std::vector<HeroBreakthrough> heroBreakthrough; ///< 突破到该境界的费用与闭关回合，下标 = 目标境界
 	int heroRecruitRealm = 1;
@@ -188,6 +189,7 @@ public:
 	std::vector<int> researchSpeedPercent; ///< 藏经阁 1–5 级
 	std::vector<int> researchProjects; ///< 藏经阁 1–5 级
 	int researchHeroBonusPercent = 0;
+	int researchHeroRealmBonus = 0; ///< 研究资格 = min(本宗英雄最高境界 + 这个数, 藏经阁)（2026-12-14 境界节奏方案 R1 取 1）
 
 	std::vector<TransferStage> transfer; ///< 下标 = 境界（[0] 为空）
 	std::vector<Mercenary> mercenaries;
