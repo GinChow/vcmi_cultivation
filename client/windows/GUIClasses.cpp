@@ -64,6 +64,8 @@
 #include "../../lib/mapObjects/CGTownInstance.h"
 #include "../../lib/mapObjects/ObjectTemplate.h"
 #include "../../lib/mapping/CMap.h"
+#include "../../lib/pathfinder/CGPathNode.h"
+#include "../PlayerLocalState.h"
 #include "../../lib/gameState/CGameState.h"
 #include "../../lib/gameState/SThievesGuildInfo.h"
 #include "../../lib/gameState/TavernHeroesPool.h"
@@ -2820,6 +2822,13 @@ CObjectListWindow::CItem::CItem(CObjectListWindow * _parent, size_t _id, std::st
 	auto it = std::find(owner->items.begin(), owner->items.end(), owner->itemsVisible[index]);
 	int imgIndex = (it != owner->items.end()) ? std::distance(owner->items.begin(), it) : -1;
 
+	if(owner->ink)
+	{
+		buildInk(_text, imgIndex);
+		select(index == owner->selected);
+		return;
+	}
+
 	std::shared_ptr<IImage> image;
 	if(owner->imageLoader && imgIndex >= 0)
 		image = owner->imageLoader(imgIndex);
@@ -2836,6 +2845,89 @@ CObjectListWindow::CItem::CItem(CObjectListWindow * _parent, size_t _id, std::st
 	select(index == owner->selected);
 }
 
+/// 水墨版一行（概念图 28）。"rich"：行底（选中时压金框）、左边缩略图（宗门用城内画面，其余用调用方给的图）、
+/// 毛笔名字、宗门签（阵营名首字）、驻军队数、右边离当前修士的步数；"plain"：只一行字，选中时垫一笔墨刷
+void CObjectListWindow::CItem::buildInk(const std::string & _text, int imgIndex)
+{
+	const JsonNode & ink = owner->inkNode();
+	const JsonNode & listNode = ink["list"];
+	pos.w = static_cast<int>(listNode["w"].Integer());
+	pos.h = static_cast<int>(listNode["h"].Integer());
+	setRedrawParent(true);
+
+	const JsonNode & textNode = ink[owner->inkRich ? "name" : "text"];
+	inkColor = WidgetLayout::color(textNode["color"], Colors::WHITE);
+	inkSelectedColor = WidgetLayout::color(textNode["selectedColor"], inkColor);
+
+	if(!owner->inkRich)
+	{
+		border = std::make_shared<CPicture>(ImagePath::fromJson(ink["band"]["image"]), 0, 0);
+		text = WidgetLayout::label(textNode, Point(), FONT_SMALL, ETextAlignment::CENTERLEFT, inkColor, _text);
+		return;
+	}
+
+	inkParts.push_back(std::make_shared<CPicture>(ImagePath::fromJson(ink["row"]["image"]), 0, 0));
+	border = std::make_shared<CPicture>(ImagePath::fromJson(ink["row"]["selected"]), 0, 0);
+
+	const CGObjectInstance * object = nullptr;
+	if(imgIndex >= 0 && imgIndex < static_cast<int>(owner->objectIds.size()))
+		object = GAME->interface()->cb->getObj(ObjectInstanceID(owner->objectIds[imgIndex]), false);
+	const auto * town = dynamic_cast<const CGTownInstance *>(object);
+
+	// 缩略图：宗门取城内画面居中裁满，其余用调用方给的图
+	const Rect thumb = WidgetLayout::rect(ink["thumb"], Rect());
+	std::shared_ptr<IImage> picture;
+	if(town && town->getTown() && !town->getTown()->clientInfo.townBackground.empty())
+		picture = ENGINE->renderHandler().loadImage(town->getTown()->clientInfo.townBackground, EImageBlitMode::OPAQUE);
+	else if(owner->imageLoader && imgIndex >= 0)
+		picture = owner->imageLoader(imgIndex);
+	if(picture)
+		inkParts.push_back(std::make_shared<CCoverImage>(picture, thumb));
+	inkParts.push_back(std::make_shared<CPicture>(ImagePath::fromJson(ink["thumb"]["frame"]), thumb.x, thumb.y));
+
+	text = WidgetLayout::label(textNode, Point(), FONT_MEDIUM, ETextAlignment::TOPLEFT, inkColor, _text);
+
+	auto translate = [](const std::string & key){ return LIBRARY->generaltexth->translate("vcmi.inkList." + key); };
+	if(town)
+	{
+		// 宗门签：阵营名首字，底色按阵营轮换
+		const JsonNode & seal = ink["seal"];
+		const auto * faction = town->getFaction();
+		const auto & images = seal["images"].Vector();
+		if(faction && !images.empty())
+		{
+			const std::string name = faction->getNameTranslated();
+			const std::string letter = name.empty() ? std::string() : name.substr(0, TextOperations::getUnicodeCharacterSize(name[0]));
+			const EFonts nameFont = WidgetLayout::font(textNode["font"], FONT_MEDIUM);
+			const int nameWidth = static_cast<int>(ENGINE->renderHandler().loadFont(nameFont)->getStringWidth(_text));
+			auto sealImage = std::make_shared<CPicture>(ImagePath::fromJson(images[faction->getIndex() % images.size()]),
+				text->pos.x - pos.x + nameWidth + static_cast<int>(seal["gap"].Integer()), static_cast<int>(seal["y"].Integer()));
+			inkParts.push_back(sealImage);
+			const Point center = sealImage->pos.center() - pos.topLeft();
+			inkParts.push_back(std::make_shared<CLabel>(center.x, center.y, WidgetLayout::font(seal["font"], FONT_TINY), ETextAlignment::CENTER,
+				WidgetLayout::color(seal["color"], Colors::WHITE), letter));
+		}
+
+		MetaString garrison = MetaString::createFromRawString(translate(town->stacksCount() ? "garrison" : "noGarrison"));
+		garrison.replaceNumber(town->stacksCount());
+		inkParts.push_back(WidgetLayout::label(ink["sub"], Point(), FONT_TINY, ETextAlignment::TOPLEFT, Colors::WHITE, garrison.toString(&GAME->translator())));
+	}
+
+	// 离当前修士的步数（走得到才写）
+	const CGHeroInstance * hero = GAME->interface()->localState->getCurrentHero();
+	if(object && hero)
+	{
+		CGPath path;
+		const auto paths = GAME->interface()->getPathsInfo(hero);
+		if(paths && paths->getPath(path, object->visitablePos()) && !path.nodes.empty())
+		{
+			MetaString steps = MetaString::createFromRawString(translate("steps"));
+			steps.replaceNumber(static_cast<int>(path.nodes.size()) - 1);
+			inkParts.push_back(WidgetLayout::label(ink["steps"], Point(), FONT_SMALL, ETextAlignment::TOPRIGHT, Colors::WHITE, steps.toString(&GAME->translator())));
+		}
+	}
+}
+
 void CObjectListWindow::CItem::select(bool on)
 {
 	ui8 mask = UPDATE | SHOWALL;
@@ -2843,6 +2935,8 @@ void CObjectListWindow::CItem::select(bool on)
 		border->recActions |= mask;
 	else
 		border->recActions &= ~mask;
+	if(owner->ink && text)
+		text->setColor(on ? inkSelectedColor : inkColor);
 	redraw();//???
 }
 
@@ -2872,8 +2966,42 @@ void CObjectListWindow::CItem::showPopupWindow(const Point & cursorPosition)
 		owner->onPopup(where);
 }
 
+/// 列表选择窗水墨版布局：gameWindows.json 的 "objectList"."ink"（没有这节时按原版）
+static const JsonNode & objectListInkLayout()
+{
+	return WidgetLayout::cached("config/widgets/gameWindows.json")["objectList"]["ink"];
+}
+
+static int objectListOptions()
+{
+	return objectListInkLayout().isStruct() ? WidgetLayout::windowOptions(objectListInkLayout()["window"], CWindowObject::PLAYER_COLORED) : CWindowObject::PLAYER_COLORED;
+}
+
+/// 先按纯文字版的底图建窗（居中），定下用哪一版后再换底图
+static ImagePath objectListBackground(bool blue)
+{
+	if(objectListInkLayout().isStruct())
+		return ImagePath::fromJson(objectListInkLayout()["plain"]["background"]);
+	return ImagePath::builtin(blue ? "TownPortalBackgroundBlue" : "TPGATE");
+}
+
+const JsonNode & CObjectListWindow::inkNode() const
+{
+	return objectListInkLayout()[inkRich ? "rich" : "plain"];
+}
+
+void CObjectListWindow::setupInk(bool rich)
+{
+	if(!objectListInkLayout().isStruct())
+		return;
+	ink = true;
+	inkRich = rich;
+	if(rich)
+		setBackground(ImagePath::fromJson(inkNode()["background"]));
+}
+
 CObjectListWindow::CObjectListWindow(const std::vector<int> & _items, std::shared_ptr<CIntObject> titleWidget_, const std::string & _title, const std::string & _descr, const std::function<void(int)> & Callback, size_t initialSelection, std::vector<std::shared_ptr<IImage>> images, bool searchBoxEnabled, bool blue)
-	: CWindowObject(PLAYER_COLORED, ImagePath::builtin(blue ? "TownPortalBackgroundBlue" : "TPGATE")),
+	: CWindowObject(objectListOptions(), objectListBackground(blue)),
 	onSelect(Callback),
 	selected(initialSelection),
 	imageLoader([images](size_t index) { return index < images.size() ? images[index] : std::shared_ptr<IImage>(); })
@@ -2882,18 +3010,26 @@ CObjectListWindow::CObjectListWindow(const std::vector<int> & _items, std::share
 
 	addUsedEvents(KEYBOARD);
 
+	objectIds = _items;
+	setupInk(true);
 	items.reserve(_items.size());
 
 	for(size_t i = 0; i < _items.size(); i++)
 	{
-		std::string objectName = GAME->interface()->cb->getObjInstance(ObjectInstanceID(_items[i]))->getObjectName().toString(&GAME->translator());
+		const CGObjectInstance * object = GAME->interface()->cb->getObjInstance(ObjectInstanceID(_items[i]));
+		const auto * town = dynamic_cast<const CGTownInstance *>(object);
+		// 水墨版宗门写城名（原版写“城镇”这类物件名）
+		std::string objectName = ink && town ? GAME->translator().translate(town->getNameTextID()) : object->getObjectName().toString(&GAME->translator());
 		trimTextIfTooWide(objectName, false);
 		items.emplace_back(static_cast<int>(i), objectName);
 	}
 	itemsVisible = items;
 
 	init(titleWidget_, _title, _descr, searchBoxEnabled, blue);
-	list->scrollTo(std::min(static_cast<int>(initialSelection + 4), static_cast<int>(items.size() - 1))); // 4 is for centering (list have 9 elements)
+	if(ink)
+		list->scrollTo(initialSelection);
+	else
+		list->scrollTo(std::min(static_cast<int>(initialSelection + 4), static_cast<int>(items.size() - 1))); // 4 is for centering (list have 9 elements)
 }
 
 CObjectListWindow::CObjectListWindow(const std::vector<std::string> & _items, std::shared_ptr<CIntObject> titleWidget_, const std::string & _title, const std::string & _descr, const std::function<void(int)> & Callback, size_t initialSelection, std::vector<std::shared_ptr<IImage>> images, bool searchBoxEnabled, bool blue)
@@ -2904,7 +3040,7 @@ CObjectListWindow::CObjectListWindow(const std::vector<std::string> & _items, st
 }
 
 CObjectListWindow::CObjectListWindow(const std::vector<std::string> & _items, std::shared_ptr<CIntObject> titleWidget_, const std::string & _title, const std::string & _descr, const std::function<void(int)> & Callback, size_t initialSelection, const std::function<std::shared_ptr<IImage>(size_t)> & _imageLoader, bool searchBoxEnabled, bool blue)
-	: CWindowObject(PLAYER_COLORED, ImagePath::builtin(blue ? "TownPortalBackgroundBlue" : "TPGATE")),
+	: CWindowObject(objectListOptions(), objectListBackground(blue)),
 	onSelect(Callback),
 	selected(initialSelection),
 	imageLoader(_imageLoader)
@@ -2912,6 +3048,7 @@ CObjectListWindow::CObjectListWindow(const std::vector<std::string> & _items, st
 	OBJECT_CONSTRUCTION;
 
 	addUsedEvents(KEYBOARD);
+	setupInk(_imageLoader && !_items.empty() && _imageLoader(0) != nullptr);
 
 	items.reserve(_items.size());
 
@@ -2924,12 +3061,20 @@ CObjectListWindow::CObjectListWindow(const std::vector<std::string> & _items, st
 	itemsVisible = items;
 
 	init(titleWidget_, _title, _descr, searchBoxEnabled, blue);
-	list->scrollTo(std::min(static_cast<int>(initialSelection + 4), static_cast<int>(items.size() - 1))); // 4 is for centering (list have 9 elements)
+	if(ink)
+		list->scrollTo(initialSelection);
+	else
+		list->scrollTo(std::min(static_cast<int>(initialSelection + 4), static_cast<int>(items.size() - 1))); // 4 is for centering (list have 9 elements)
 }
 
 void CObjectListWindow::init(std::shared_ptr<CIntObject> titleWidget_, const std::string & _title, const std::string & _descr, bool searchBoxEnabled, bool blue)
 {
 	titleWidget = titleWidget_;
+	if(ink)
+	{
+		initInk(_title, _descr, searchBoxEnabled);
+		return;
+	}
 
 	title = std::make_shared<CLabel>(152, titleWidget_ ? 27 : 51, FONT_BIG, ETextAlignment::CENTER, Colors::YELLOW, _title);
 	descr = std::make_shared<CLabel>(145, 133, FONT_SMALL, ETextAlignment::CENTER, Colors::WHITE, _descr);
@@ -2966,6 +3111,79 @@ void CObjectListWindow::init(std::shared_ptr<CIntObject> titleWidget_, const std
 
 	searchBox = std::make_shared<CTextInput>(r, FONT_SMALL, ETextAlignment::CENTER, true);
 	searchBox->setCallback(std::bind(&CObjectListWindow::itemsSearchCallback, this, std::placeholders::_1));
+}
+
+/// 水墨列表窗（概念图 28）：毛笔题字后跟一句说明、右上关闭；"rich" 版常带搜索框、四行带图，"plain" 版只在调用方要时带搜索框；
+/// 列表右边细滑条，下面“取消”“确定”（确定键的字随选中项换）。调用方给的题图（城门、法术图标）水墨版不画
+void CObjectListWindow::initInk(const std::string & _title, const std::string & _descr, bool searchBoxEnabled)
+{
+	const bool withSearch = inkRich || searchBoxEnabled;
+	const JsonNode & node = inkNode();
+	if(!inkRich && withSearch)
+		setBackground(ImagePath::fromJson(node["backgroundSearch"]));
+
+	const JsonNode & titleNode = node["title"];
+	title = WidgetLayout::label(titleNode, Point(), FONT_BIG, ETextAlignment::TOPLEFT, Colors::WHITE, _title);
+	const JsonNode & subNode = node["subtitle"];
+	const int titleWidth = static_cast<int>(ENGINE->renderHandler().loadFont(WidgetLayout::font(titleNode["font"], FONT_BIG))->getStringWidth(_title));
+	const Point subAt = WidgetLayout::point(titleNode, Point()) + Point(titleWidth + static_cast<int>(subNode["gap"].Integer()), static_cast<int>(subNode["dy"].Integer()));
+	descr = std::make_shared<CLabel>(subAt.x, subAt.y, WidgetLayout::font(subNode["font"], FONT_TINY), ETextAlignment::TOPLEFT,
+		WidgetLayout::color(subNode["color"], Colors::WHITE), _descr, pos.w - subAt.x - 44);
+
+	inkClose = std::make_shared<CButton>(WidgetLayout::point(node["close"], Point()), AnimationPath::fromJson(node["close"]["image"]),
+		CButton::tooltip(), std::bind(&CObjectListWindow::exitPressed, this));
+	exit = std::make_shared<CControllerActionButton>(WidgetLayout::point(node["cancel"], Point()), AnimationPath::fromJson(node["cancel"]["image"]),
+		CButton::tooltip(), std::bind(&CObjectListWindow::exitPressed, this), EShortcut::GLOBAL_CANCEL);
+
+	const JsonNode & listNode = node[withSearch && !inkRich ? "listSearch" : "list"];
+	const JsonNode & sliderNode = node[withSearch && !inkRich ? "sliderSearch" : "slider"];
+	const Point listAt = WidgetLayout::point(listNode, Point());
+	const Point sliderAt = WidgetLayout::point(sliderNode, Point()) - listAt;
+	list = std::make_shared<CListBox>(std::bind(&CObjectListWindow::genItem, this, _1), listAt, Point(0, static_cast<int>(listNode["step"].Integer())),
+		static_cast<int>(listNode["rows"].Integer()), itemsVisible.size(), 0, 1, Rect(sliderAt.x, sliderAt.y, static_cast<int>(sliderNode["length"].Integer()), 0));
+	list->setRedrawParent(true);
+	if(list->getSlider())
+	{
+		list->getSlider()->setInertiaEnabled(true);
+		WidgetLayout::applySliderSkin(list->getSlider(), sliderNode["skin"]);
+	}
+
+	ok = std::make_shared<CControllerActionButton>(WidgetLayout::point(node["ok"], Point()), AnimationPath::fromJson(node["ok"]["image"]),
+		CButton::tooltip(), std::bind(&CObjectListWindow::elementSelected, this), EShortcut::GLOBAL_ACCEPT);
+	ok->block(!list->size());
+	updateInkOk();
+
+	if(!withSearch)
+		return;
+	const JsonNode & searchNode = node["search"];
+	searchBoxDescription = WidgetLayout::label(searchNode["placeholder"], Point(), FONT_TINY, ETextAlignment::TOPLEFT, Colors::WHITE,
+		LIBRARY->generaltexth->translate("vcmi.inkList.search"));
+	searchBox = std::make_shared<CTextInput>(WidgetLayout::rect(searchNode, Rect()), WidgetLayout::font(searchNode["font"], FONT_SMALL), ETextAlignment::TOPLEFT, true);
+	searchBox->setColor(WidgetLayout::color(searchNode["color"], Colors::WHITE));
+	searchBox->setCallback(std::bind(&CObjectListWindow::itemsSearchCallback, this, std::placeholders::_1));
+}
+
+void CObjectListWindow::updateInkOk()
+{
+	if(!ink || !ok)
+		return;
+	const JsonNode & okNode = inkNode()["ok"];
+	const EFonts font = WidgetLayout::font(okNode["font"], FONT_SMALL);
+	std::string label = LIBRARY->generaltexth->translate("vcmi.inkList.ok");
+	// 全是宗门（传送、城门）时写“前往某某”，放不下就只写“确定”
+	const bool allTowns = !objectIds.empty() && std::all_of(objectIds.begin(), objectIds.end(), [](int id)
+	{
+		return dynamic_cast<const CGTownInstance *>(GAME->interface()->cb->getObj(ObjectInstanceID(id), false)) != nullptr;
+	});
+	if(allTowns && selected < itemsVisible.size())
+	{
+		MetaString go = MetaString::createFromRawString(LIBRARY->generaltexth->translate("vcmi.inkList.go"));
+		go.replaceRawString(itemsVisible[selected].second);
+		const std::string goText = go.toString(&GAME->translator());
+		if(ENGINE->renderHandler().loadFont(font)->getStringWidth(goText) + 24 < static_cast<size_t>(ok->pos.w))
+			label = goText;
+	}
+	ok->setTextOverlay(label, font, WidgetLayout::color(okNode["color"], Colors::WHITE));
 }
 
 void CObjectListWindow::setControllerActionPrompts(const std::string & acceptActionText,
@@ -3008,6 +3226,14 @@ void CObjectListWindow::trimTextIfTooWide(std::string & text, bool preserveCount
 {
 	std::string suffix = "...";
 	int maxWidth = pos.w - 60;	// 60 px for scrollbar and borders
+	EFonts fontType = FONT_SMALL;
+	if(ink)
+	{
+		// 水墨版按名字那栏的字体与宽度裁
+		const JsonNode & textNode = inkNode()[inkRich ? "name" : "text"];
+		maxWidth = static_cast<int>(textNode["maxWidth"].Integer());
+		fontType = WidgetLayout::font(textNode["font"], FONT_SMALL);
+	}
 
 	if(text[0] == '{')
 		suffix += "}";
@@ -3024,7 +3250,7 @@ void CObjectListWindow::trimTextIfTooWide(std::string & text, bool preserveCount
 		}
 	}
 
-	const auto & font = ENGINE->renderHandler().loadFont(FONT_SMALL);
+	const auto & font = ENGINE->renderHandler().loadFont(fontType);
 
 	if(font->getStringWidth(text) >= maxWidth)
 	{
@@ -3082,6 +3308,7 @@ void CObjectListWindow::itemsSearchCallback(const std::string & text)
 	list->resize(itemsVisible.size());
 	list->scrollTo(0);
 	ok->block(!itemsVisible.size());
+	updateInkOk();
 
 	redraw();
 }
@@ -3128,6 +3355,7 @@ void CObjectListWindow::changeSelection(size_t which)
 		}
 	}
 	selected = which;
+	updateInkOk();
 }
 
 void CObjectListWindow::keyPressed(EShortcut key)

@@ -112,6 +112,16 @@ public:
 	std::optional<Rect> getTileScreenArea(const int3 & tile) const;
 };
 
+/// 一小块静止的大地图（2026-12-14，行旅札记“位置”栏）：按迷雾画地形与物件（整块转灰，见 MapRendererPeekContext），以给定格为中心、按给定格宽缩放；
+/// 不响应点击与拖动，不占大地图的 GPU 图层（画在所在窗口里）
+class MapPeekView : public BasicMapView
+{
+public:
+	MapPeekView(const Point & offset, const Point & dimensions, const int3 & tileToCenter, int tileSize);
+	/// 静止画面：只在整窗重画时画一次，不逐帧重画（逐帧重画会盖掉压在上面的标记与地名）
+	void show(Canvas & to) override;
+};
+
 /// Main class that represents map view for puzzle map
 class PuzzleMapView : public BasicMapView
 {

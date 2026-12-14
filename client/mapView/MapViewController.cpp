@@ -658,6 +658,15 @@ void MapViewController::activateAdventureContext()
 	activateAdventureContext(0);
 }
 
+void MapViewController::activatePeekContext()
+{
+	resetContext();
+
+	adventureContext = std::make_shared<MapRendererPeekContext>(*state);
+	context = adventureContext;
+	updateState();
+}
+
 void MapViewController::activateWorldViewContext()
 {
 	if(worldViewContext)

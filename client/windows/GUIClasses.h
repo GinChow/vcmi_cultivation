@@ -216,6 +216,11 @@ class CObjectListWindow : public CWindowObject
 		std::shared_ptr<CLabel> text;
 		std::shared_ptr<CPicture> border;
 		std::shared_ptr<CPicture> icon;
+		/// 水墨版的行：行底、缩略图、宗门签、驻军、路程等（见 buildInk）
+		std::vector<std::shared_ptr<CIntObject>> inkParts;
+		ColorRGBA inkColor;
+		ColorRGBA inkSelectedColor;
+		void buildInk(const std::string & text, int imgIndex);
 	public:
 		const size_t index;
 		CItem(CObjectListWindow * owner, size_t id, std::string text);
@@ -243,6 +248,18 @@ class CObjectListWindow : public CWindowObject
 
 	std::vector< std::pair<int, std::string> > items; //all items present in list
 	std::vector< std::pair<int, std::string> > itemsVisible; //visible items present in list
+
+	/// 水墨版（gameWindows.json "objectList"."ink"，概念图 28）：有缩略图的列表（地图物件、带图的项）用 "rich"，其余用 "plain"
+	bool ink = false;
+	bool inkRich = false;
+	std::vector<int> objectIds; ///< 按地图物件建的列表：各项的物件编号（缩略图、驻军、路程从这里取）
+	std::shared_ptr<CButton> inkClose;
+	std::vector<std::shared_ptr<CIntObject>> inkParts;
+	const JsonNode & inkNode() const;
+	void setupInk(bool rich);
+	void initInk(const std::string & _title, const std::string & _descr, bool searchBoxEnabled);
+	/// 确定键上的字：全是宗门时写“前往某某”，否则“确定”
+	void updateInkOk();
 
 	void init(std::shared_ptr<CIntObject> titleWidget_, const std::string & _title, const std::string & _descr, bool searchBoxEnabled, bool blue);
 	void trimTextIfTooWide(std::string & text, bool preserveCountSuffix) const; // trim item's text to fit within window's width

@@ -153,6 +153,7 @@ set(vcmiclientcommon_SRCS
 	windows/InkTownWidgets.cpp
 	windows/CInkBackpackWindow.cpp
 	windows/CInkSpellWindow.cpp
+	windows/CInkJournalWindow.cpp
 	windows/CInkMarketWindow.cpp
 	windows/CCreatureWindow.cpp
 	windows/CStackExperienceDetailsWindow.cpp
@@ -392,6 +393,7 @@ set(vcmiclientcommon_HEADERS
 	windows/InkTownWidgets.h
 	windows/CInkBackpackWindow.h
 	windows/CInkSpellWindow.h
+	windows/CInkJournalWindow.h
 	windows/CInkMarketWindow.h
 	windows/CCreatureWindow.h
 	windows/CStackExperienceDetailsWindow.h

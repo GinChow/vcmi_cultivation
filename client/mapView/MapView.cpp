@@ -315,6 +315,18 @@ void MapView::exportScreenshot()
 	}
 }
 
+MapPeekView::MapPeekView(const Point & offset, const Point & dimensions, const int3 & tileToCenter, int tileSize)
+	: BasicMapView(offset, dimensions, false)
+{
+	controller->activatePeekContext();
+	controller->setTileSize(Point(tileSize, tileSize));
+	controller->setViewCenter(tileToCenter);
+}
+
+void MapPeekView::show(Canvas & to)
+{
+}
+
 PuzzleMapView::PuzzleMapView(const Point & offset, const Point & dimensions, const int3 & tileToCenter)
 	: BasicMapView(offset, dimensions, false)
 {

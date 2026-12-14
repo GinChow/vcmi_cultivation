@@ -67,6 +67,7 @@
 #include "windows/CMarketWindow.h"
 #include "windows/CInkMarketWindow.h"
 #include "windows/CPuzzleWindow.h"
+#include "windows/CInkJournalWindow.h"
 #include "windows/CQuestLog.h"
 #include "windows/CScenarioEventJournal.h"
 #include "windows/CSpellWindow.h"
@@ -1816,6 +1817,9 @@ void CPlayerInterface::showThievesGuildWindow (const CGObjectInstance * obj)
 void CPlayerInterface::showQuestLog()
 {
 	EVENT_HANDLER_CALLED_BY_CLIENT;
+	// 水墨行旅札记（概念图 17）：任务、宗门事务、主线与纪事同在一页
+	if(CInkJournalWindow::open(CInkJournalWindow::ETab::ACTIVE))
+		return;
 	auto quests = cb->getMyQuests();
 	vstd::erase_if(quests, [this](const QuestInfo & quest)
 	{
@@ -1833,6 +1837,8 @@ void CPlayerInterface::showQuestLog()
 void CPlayerInterface::showScenarioEventJournal()
 {
 	EVENT_HANDLER_CALLED_BY_CLIENT;
+	if(CInkJournalWindow::open(CInkJournalWindow::ETab::EVENTS))
+		return;
 	const auto entries = cb->getMyScenarioEventJournal();
 	ENGINE->windows().createAndPushWindow<ScenarioEventJournal>(entries);
 }
@@ -1853,7 +1859,8 @@ bool CPlayerInterface::hasScenarioEventJournalEntries() const
 
 bool CPlayerInterface::hasJournalEntries() const
 {
-	return hasDisplayableQuests() || hasScenarioEventJournalEntries();
+	// 水墨行旅札记总有主线一条（还列宗门事务），有水墨布局时随时可开
+	return CInkJournalWindow::available() || hasDisplayableQuests() || hasScenarioEventJournalEntries();
 }
 
 void CPlayerInterface::scenarioEventJournalChanged()

@@ -663,6 +663,17 @@ size_t MapRendererSpellViewContext::overlayImageIndex(const int3 & coordinates) 
 		return std::numeric_limits<size_t>::max();
 }
 
+bool MapRendererPeekContext::filterGrayscale() const
+{
+	return true;
+}
+
+const CGPath * MapRendererPeekContext::currentPath() const
+{
+	// 小窥里不画英雄的路线箭头
+	return nullptr;
+}
+
 MapRendererPuzzleMapContext::MapRendererPuzzleMapContext(const MapRendererContextState & viewState)
 	: MapRendererBaseContext(viewState)
 {

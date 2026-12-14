@@ -98,6 +98,16 @@ public:
 	bool showSpellRange(const int3 & position) const override;
 };
 
+/// 舆图小窥（2026-12-14，行旅札记“位置”栏）：同大地图，但整块转灰，像一页旧舆图。
+/// 窗口里的这一小块走 CPU 绘制，地形是原始图块、没有大地图着色器的水墨材质，转灰后才不显得突兀
+class MapRendererPeekContext : public MapRendererAdventureContext
+{
+public:
+	using MapRendererAdventureContext::MapRendererAdventureContext;
+	bool filterGrayscale() const override;
+	const CGPath * currentPath() const override;
+};
+
 class MapRendererAdventureTransitionContext : public MapRendererAdventureContext
 {
 public:

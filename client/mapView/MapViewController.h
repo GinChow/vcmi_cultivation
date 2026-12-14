@@ -110,6 +110,8 @@ public:
 	void activateWorldViewContext();
 	void activateSpellViewContext();
 	void activatePuzzleMapContext(const int3 & grailPosition);
+	/// 舆图小窥：冒险上下文转灰（见 MapRendererPeekContext）
+	void activatePeekContext();
 
 	void setTerrainVisibility(bool showAllTerrain);
 	void setOverlayVisibility(const std::vector<ObjectPosInfo> & objectPositions);
