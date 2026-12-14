@@ -1332,6 +1332,90 @@ void ScreenHandler::setTaskbarProgress(TaskbarProgress state, float value)
 #endif
 }
 
+namespace
+{
+/// 源图上 area（像素）居中裁成 size 的宽高比
+SDL_Rect centeredCrop(const Rect & area, const Point & size)
+{
+	SDL_Rect crop = {area.x, area.y, area.w, area.h};
+	const double aspect = static_cast<double>(size.x) / size.y;
+	if(crop.w > crop.h * aspect)
+	{
+		const int width = static_cast<int>(crop.h * aspect);
+		crop.x += (crop.w - width) / 2;
+		crop.w = width;
+	}
+	else
+	{
+		const int height = static_cast<int>(crop.w / aspect);
+		crop.y += (crop.h - height) / 2;
+		crop.h = height;
+	}
+	return crop;
+}
+}
+
+bool ScreenHandler::exportMapView(const boost::filesystem::path & path, const Point & size) const
+{
+	if(size.x <= 0 || size.y <= 0)
+		return false;
+
+	SDL_Surface * captured = nullptr;
+	Rect area(Point(0, 0), getLogicalResolution());
+
+	if(isGpuRenderingEnabled())
+	{
+		// 只合成地图层（和 composeFrame 里地图那一步相同），界面层不画，所以截出来没有面板和弹窗
+		const PresentedCanvas & map = presentedCanvases[static_cast<size_t>(GpuRenderLayer::MAP)];
+		if(!map.objects || map.regions.empty())
+			return false;
+
+		area = map.regions.front().target;
+		for(const PresentedRegion & region : map.regions)
+			area = area.include(region.target);
+
+		SDL_Renderer * renderer = GpuResources::get().renderer();
+		Canvas frame = createOffscreenCanvas(getLogicalResolution());
+		SDL_SetRenderTarget(renderer, frame.getRenderTargetTexture());
+		mapCompositor->prepare(renderer, mapCompositorInputs(map), map.regions);
+		SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+		SDL_RenderClear(renderer);
+		SDL_ScaleMode scaleMode = SDL_SCALEMODE_LINEAR;
+		SDL_GetDefaultTextureScaleMode(renderer, &scaleMode);
+		mapCompositor->compose(renderer, mapCompositorInputs(map), map.regions, scaleMode);
+		captured = SDL_RenderReadPixels(renderer, nullptr);
+		SDL_SetRenderTarget(renderer, nullptr);
+	}
+	else if(screen)
+		captured = SDL_DuplicateSurface(screen);
+
+	if(!captured)
+		return false;
+
+	// 区域若是逻辑坐标（落在逻辑分辨率之内）而离屏图按渲染分辨率建，要乘上倍率；已是像素坐标时不再放大
+	const Point logical = getLogicalResolution();
+	const bool logicalUnits = area.x + area.w <= logical.x + 1 && area.y + area.h <= logical.y + 1;
+	const double scale = logicalUnits ? static_cast<double>(captured->w) / logical.x : 1.0;
+	const Rect pixelArea(static_cast<int>(area.x * scale), static_cast<int>(area.y * scale), static_cast<int>(area.w * scale), static_cast<int>(area.h * scale));
+	const SDL_Rect crop = centeredCrop(pixelArea.intersect(Rect(0, 0, captured->w, captured->h)), size);
+
+	bool saved = false;
+	if(SDL_Surface * cropped = SDL_CreateSurface(crop.w, crop.h, SDL_PIXELFORMAT_ARGB8888))
+	{
+		SDL_BlitSurface(captured, &crop, cropped, nullptr);
+		if(SDL_Surface * scaled = SDL_ScaleSurface(cropped, size.x, size.y, SDL_SCALEMODE_LINEAR))
+		{
+			saved = IMG_SavePNG(scaled, TextOperations::filesystemPathToUtf8(path).c_str());
+			SDL_DestroySurface(scaled);
+		}
+		SDL_DestroySurface(cropped);
+	}
+	SDL_DestroySurface(captured);
+	if(!saved)
+		logGlobal->warn("Failed to export map view to %s: %s", TextOperations::filesystemPathToUtf8(path), SDL_GetError());
+	return saved;
+}
+
 void ScreenHandler::screenShot() const
 {
 	const boost::filesystem::path outPath = VCMIDirs::get().userExtractedPath() / "screenshots";

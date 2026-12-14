@@ -435,7 +435,9 @@ std::shared_ptr<SDLImageShared> RenderHandler::loadScaledImage(const ImageLocato
 		if((!isOverlay || !isShadow) || overlay || shadow)
 			img = hdImageLoader->getImage(imagePathOriginal, defFullSize, defMargins, shadow, overlay);
 	}
-	if(!img && CResourceHandler::get()->existsResource(imagePath))
+	// 存档目录里的图（存档缩略图）只有一份原尺寸：高倍数时不能把它当成高倍图，要退回下面按 1 倍图放大
+	const bool unscaledOnly = boost::starts_with(imagePathString, "SAVES/");
+	if(!img && (locator.scalingFactor == 1 || !unscaledOnly) && CResourceHandler::get()->existsResource(imagePath))
 		img = std::make_shared<SDLImageShared>(imagePath, optimizeImage);
 	if(!img && locator.scalingFactor == 1)
 		img = std::dynamic_pointer_cast<SDLImageShared>(assetGenerator->generateImage(imagePath));

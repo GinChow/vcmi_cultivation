@@ -18,6 +18,7 @@
 #include "../lobby/CBonusSelection.h"
 #include "../lobby/CSelectionBase.h"
 #include "../lobby/CLobbyScreen.h"
+#include "../lobby/InkSaveInfo.h"
 #include "media/IMusicPlayer.h"
 #include "media/IVideoPlayer.h"
 #include "../gui/CursorHandler.h"
@@ -741,7 +742,7 @@ void CLastSaveCard::refresh()
 
 	std::string mapName;
 	std::string who;
-	std::shared_ptr<CanvasImage> minimap;
+	std::shared_ptr<IImage> minimap;
 	try
 	{
 		CLoadFile lf(*CResourceHandler::get()->getResourceName(ResourcePath(save, EResType::SAVEGAME)), nullptr);
@@ -788,6 +789,11 @@ void CLastSaveCard::refresh()
 		}
 		label->setText(text);
 	};
+	// 存档旁注里有存档时截的大地图缩略图（水墨载入页同一张）就用它，比按舆图地形拼的小图像样
+	if(const ImagePath thumb = InkSaveInfo::thumbnail(save, InkSaveInfo::read(save)); !thumb.empty())
+		if(auto image = ENGINE->renderHandler().loadImage(thumb, EImageBlitMode::OPAQUE))
+			minimap = image;
+
 	fit(title, mapName.empty() ? saveName : mapName);
 	fit(line1, who.empty() ? saveName : who);
 	fit(line2, relativeTime(texts, time) + (who.empty() ? "" : " · " + saveName));

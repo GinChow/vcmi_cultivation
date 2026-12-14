@@ -13,6 +13,8 @@
 
 #include "SelectionTab.h"
 #include "CSelectionBase.h"
+#include "InkSaveInfo.h"
+#include "InkSaveWidgets.h"
 #include "CLobbyScreen.h"
 #include "BattleOnlyModeTab.h"
 
@@ -56,6 +58,10 @@
 #include "../../lib/GameLibrary.h"
 #include "../../lib/json/JsonUtils.h"
 #include "../../lib/json/JsonNode.h"
+#include "../../lib/StartInfo.h"
+#include "../../lib/callback/CCallback.h"
+#include "../../lib/callback/Calendar.h"
+#include "../../lib/texts/MetaString.h"
 
 #include <widgets/GraphicalPrimitiveCanvas.h>
 
@@ -221,6 +227,14 @@ SelectionTab::SelectionTab(ESelectionScreen Type)
 		
 	generalSortingBy = getSortBySelectionScreen(tabType);
 	sortingBy = _format;
+
+	if(const JsonNode & ink = inkLobbyLayout(tabType); !ink.isNull())
+	{
+		inkLayout = &ink;
+		buildInk();
+		filter(0);
+		return;
+	}
 
 	if(tabType != ESelectionScreen::campaignList)
 	{
@@ -536,10 +550,10 @@ void SelectionTab::keyPressed(EShortcut key)
 		moveBy = +1;
 		break;
 	case EShortcut::MOVE_PAGE_UP:
-		moveBy = -(int)listItems.size() + 1;
+		moveBy = -visibleRows() + 1;
 		break;
 	case EShortcut::MOVE_PAGE_DOWN:
-		moveBy = +(int)listItems.size() - 1;
+		moveBy = +visibleRows() - 1;
 		break;
 	case EShortcut::MOVE_FIRST:
 		select(-slider->getValue());
@@ -580,8 +594,8 @@ void SelectionTab::clickDouble(const Point & cursorPosition)
 
 	if(getLine() != -1) //double clicked scenarios list
 	{
-		(static_cast<CLobbyScreen *>(parent))->buttonStart->clickPressed(cursorPosition);
-		(static_cast<CLobbyScreen *>(parent))->buttonStart->clickReleased(cursorPosition);
+		(static_cast<CSelectionBase *>(parent))->buttonStart->clickPressed(cursorPosition);
+		(static_cast<CSelectionBase *>(parent))->buttonStart->clickReleased(cursorPosition);
 	}
 }
 
@@ -699,6 +713,9 @@ void SelectionTab::filter(int size, bool selectFirst)
 			continue;
 		}
 
+		if(inkLayout && (!elem->mapHeader || !inkCategoryMatches(*elem, inkCategory)))
+			continue;
+
 		if((elem->mapHeader && (!size || elem->mapHeader->width == size)) || tabType == ESelectionScreen::campaignList)
 		{
 			if(!isMapCompatibleWithLobbyPlayerCount(*elem))
@@ -790,11 +807,12 @@ void SelectionTab::select(int position)
 	vstd::amin(py, curItems.size() - 1);
 
 	selectionPos = py;
+	inkNewSelected = false;
 
 	if(position < 0)
 		slider->scrollBy(position);
-	else if(position >= listItems.size())
-		slider->scrollBy(position - (int)listItems.size() + 1);
+	else if(position >= visibleRows())
+		slider->scrollBy(position - visibleRows() + 1);
 
 	if(curItems[py]->isFolder)
 	{
@@ -833,6 +851,13 @@ void SelectionTab::select(int position)
 	redraw();
 	if(callOnSelect)
 		callOnSelect(curItems[py]);
+	// 水墨页右栏当场换成这份存档（载入页要等服务器回传才会刷新）
+	if(inkLayout)
+		if(auto * screen = dynamic_cast<CSelectionBase *>(parent); screen && screen->card)
+		{
+			screen->card->changeSelection();
+			screen->card->redraw();
+		}
 }
 
 void SelectionTab::selectAbs(int position)
@@ -856,6 +881,22 @@ void SelectionTab::updateListItems()
 	// slider->capacity contains the number of available screen lines
 	// slider->positionsAmnt is the number of elements after filtering
 	int elemIdx = slider->getValue();
+	if(inkLayout)
+	{
+		static const JsonNode noMeta;
+		for(const auto & row : inkRows)
+		{
+			if(elemIdx < curItems.size())
+			{
+				row->update(curItems[elemIdx].get(), inkMetaOf(*curItems[elemIdx]), !inkNewSelected && elemIdx == selectionPos);
+				elemIdx++;
+			}
+			else
+				row->update(nullptr, noMeta, false);
+		}
+		updateInkLook();
+		return;
+	}
 	for(auto item : listItems)
 	{
 		if(elemIdx < curItems.size())
@@ -885,6 +926,17 @@ int SelectionTab::getLine() const
 int SelectionTab::getLine(const Point & clickPos) const
 {
 	int line = -1;
+
+	if(inkLayout)
+	{
+		const JsonNode & list = (*inkLayout)["list"];
+		const int x = static_cast<int>(list["x"].Integer());
+		const int y = static_cast<int>(list[tabType == ESelectionScreen::saveGame ? "saveY" : "y"].Integer());
+		const int step = static_cast<int>(list["step"].Integer());
+		if(clickPos.x >= x && clickPos.x < x + list["w"].Integer() && clickPos.y >= y && clickPos.y < y + step * visibleRows())
+			line = (clickPos.y - y) / step;
+		return line;
+	}
 
 	// Ignore clicks on save name area
 	int maxPosY;
@@ -1135,6 +1187,8 @@ void SelectionTab::restoreLastSelection()
 
 bool SelectionTab::checkNameFilter(const std::string & fullstring) const
 {
+	if(!searchInput)
+		return true;
 	std::string filter = searchInput->getText();
 	return std::search(fullstring.begin(), fullstring.end(), filter.begin(), filter.end(),
 					   [](char a, char b) -> bool {return std::tolower(a) == std::tolower(b);}) != fullstring.end();
@@ -1357,6 +1411,16 @@ std::optional<bool> SelectionTab::isFolderCompatible(
 void SelectionTab::parseCurrentFolder()
 {
 	allItems.clear();
+	if(inkLayout)
+	{
+		// 水墨页不分文件夹：各局目录里的存档平铺，按存档时间排
+		inkMeta.clear();
+		if(tabType == ESelectionScreen::loadGame)
+			handleUnsupportedSavegames(parseSaves(resourceFiles));
+		else
+			parseSaves(resourceFiles);
+		return;
+	}
 	std::unordered_set<ResourcePath> currentFiles;
 	std::map<std::string, std::vector<ResourcePath>> folders;
 	std::map<std::string, std::time_t> folderLastWrite;
@@ -1655,4 +1719,217 @@ void SelectionTab::ListItem::updateItem(std::shared_ptr<ElementInfo> info, bool 
 	}
 	labelName->setText(info->name);
 	labelName->setColor(color);
+}
+
+// ---------------------------------------------------------------- 水墨载入 / 保存页
+
+void SelectionTab::buildInk()
+{
+	const JsonNode & ink = *inkLayout;
+	const bool saving = tabType == ESelectionScreen::saveGame;
+
+	// 总按存档时间新的在前
+	sortingBy = _changeDate;
+	generalSortingBy = _changeDate;
+	sortModeAscending = false;
+
+	// 占满整窗：左栏、列表、按钮都按窗口坐标摆
+	pos.w = parent->pos.w;
+	pos.h = parent->pos.h;
+
+	InkSaveInfo::pruneOrphans();
+
+	const std::string subtitle = saving && GAME->interface()
+		? GAME->interface()->cb->getMapHeader()->name.toString(&GAME->translator())
+		: LIBRARY->generaltexth->translate("vcmi.inkSave.category.0");
+	inkSubtitle = WidgetLayout::label(ink["subtitle"], Point(), FONT_TINY, ETextAlignment::TOPLEFT, Colors::WHITE, subtitle);
+
+	// 左上回退箭头：和底部“返回”同一回事
+	const JsonNode & arrow = ink["backArrow"];
+	inkBack = std::make_shared<CButton>(WidgetLayout::point(arrow, Point()), AnimationPath::fromJson(arrow["image"]), CButton::tooltipLocalized("vcmi.inkSave.back"), [this]()
+	{
+		if(auto * screen = dynamic_cast<CSelectionBase *>(parent); screen && screen->buttonBack)
+		{
+			screen->buttonBack->clickPressed(screen->buttonBack->pos.center());
+			screen->buttonBack->clickReleased(screen->buttonBack->pos.center());
+		}
+	});
+
+	// 左栏分类：全部、单人场景、征途、多人、自动存档；当前载入模式下不可能有的那几类压灰
+	const JsonNode & nav = ink["nav"];
+	inkNav = std::make_shared<CToggleGroup>(nullptr);
+	const auto & navImages = nav["images"].Vector();
+	for(size_t i = 0; i < navImages.size(); ++i)
+	{
+		const std::string key = "vcmi.inkSave.category." + std::to_string(i);
+		auto toggle = std::make_shared<CToggleButton>(WidgetLayout::point(nav, Point()) + Point(0, static_cast<int>(nav["step"].Float() * i)),
+			AnimationPath::fromJson(navImages[i]), CButton::tooltip(LIBRARY->generaltexth->translate(key), LIBRARY->generaltexth->translate(key + ".help")));
+		inkNav->addToggle(static_cast<int>(i), toggle);
+		if(!inkCategoryAvailable(static_cast<int>(i)))
+			toggle->block(true);
+	}
+	inkNav->setSelected(0);
+	inkNav->addCallback([this](int category)
+	{
+		inkCategory = category;
+		if(!isNewSaveSelected())
+			selectionPos = 0;
+		filter(-1, !isNewSaveSelected());
+		if(tabType == ESelectionScreen::loadGame)
+			inkSubtitle->setText(LIBRARY->generaltexth->translate("vcmi.inkSave.category." + std::to_string(category)));
+		redraw();
+	});
+
+	// 存档名输入框：保存页才显示（载入页也建着，toggleMode 会关掉它）
+	const JsonNode & input = ink["input"];
+	const Rect inputRect = WidgetLayout::rect(input, Rect(0, 0, 300, 20));
+	const int padding = static_cast<int>(input["padding"].Integer());
+	inputNameRect = inputRect;
+	inputName = std::make_shared<CTextInput>(Rect(inputRect.x + padding, inputRect.y, inputRect.w - padding * 2, inputRect.h), Point(-padding, 0), ImagePath::fromJson(input["image"]));
+	inputName->setFilterFilename();
+	inputName->setColor(WidgetLayout::color(input["color"], Colors::WHITE));
+
+	const JsonNode & list = ink["list"];
+	positionsToShow = static_cast<int>(list[saving ? "saveRows" : "rows"].Integer());
+	const int listX = static_cast<int>(list["x"].Integer());
+	const int listY = static_cast<int>(list[saving ? "saveY" : "y"].Integer());
+	const int step = static_cast<int>(list["step"].Integer());
+	for(int i = 0; i < positionsToShow; i++)
+		inkRows.push_back(std::make_shared<InkSaveRow>(ink["row"], Point(listX, listY + i * step)));
+
+	if(saving)
+	{
+		const JsonNode & newSave = ink["newSave"];
+		inkNewSave = std::make_shared<CButton>(WidgetLayout::point(newSave, Point()), AnimationPath::fromJson(newSave["image"]),
+			CButton::tooltipLocalized("vcmi.inkSave.newSave"), [this](){ selectNewSave(); });
+	}
+	else
+	{
+		const JsonNode & del = ink["buttons"]["delete"];
+		inkDelete = std::make_shared<CButton>(WidgetLayout::point(del, Point()), AnimationPath::fromJson(del["image"]),
+			CButton::tooltipLocalized("vcmi.inkSave.delete"), [this](){ deleteSelected(); });
+	}
+
+	inkEmpty = WidgetLayout::label(ink["empty"], Point(listX + list["w"].Integer() / 2, listY + step), FONT_SMALL, ETextAlignment::CENTER, Colors::WHITE);
+
+	const JsonNode & sliderNode = ink["slider"];
+	const int length = step * positionsToShow - static_cast<int>(list["gap"].Integer());
+	slider = std::make_shared<CSlider>(Point(static_cast<int>(sliderNode["x"].Integer()), listY), length, std::bind(&SelectionTab::sliderMove, this, _1),
+		positionsToShow, 0, 0, Orientation::VERTICAL, CSlider::BLUE);
+	WidgetLayout::applySliderSkin(slider, sliderNode[saving ? "saveSkin" : "skin"]);
+	slider->setPanningStep(step);
+	slider->setInertiaEnabled(true);
+	slider->setScrollBounds(Rect(listX - slider->pos.x + pos.x, 0, slider->pos.x - pos.x + slider->pos.w - listX, length));
+}
+
+bool SelectionTab::inkCategoryMatches(const ElementInfo & info, int category) const
+{
+	const bool campaign = info.scenarioOptionsOfSave && info.scenarioOptionsOfSave->mode == EStartMode::CAMPAIGN;
+	const bool multiplayer = info.amountOfHumanPlayersInSave > 1;
+	switch(category)
+	{
+	case 1:
+		return !campaign && !multiplayer;
+	case 2:
+		return campaign;
+	case 3:
+		return multiplayer;
+	case 4:
+		return InkSaveInfo::isAutosave(info.fileURI);
+	default:
+		return true;
+	}
+}
+
+bool SelectionTab::inkCategoryAvailable(int category) const
+{
+	// 保存页列的是各种存档，哪类都能看；载入页只列当前入口载得了的那类
+	if(tabType == ESelectionScreen::saveGame)
+		return true;
+	const ELoadMode mode = GAME->server().getLoadMode();
+	switch(category)
+	{
+	case 1:
+		return mode == ELoadMode::SINGLE;
+	case 2:
+		return mode == ELoadMode::CAMPAIGN;
+	case 3:
+		return mode == ELoadMode::MULTI;
+	default:
+		return true;
+	}
+}
+
+int SelectionTab::visibleRows() const
+{
+	return inkLayout ? static_cast<int>(inkRows.size()) : static_cast<int>(listItems.size());
+}
+
+const JsonNode & SelectionTab::inkMetaOf(const ElementInfo & info)
+{
+	auto it = inkMeta.find(info.fileURI);
+	if(it == inkMeta.end())
+		it = inkMeta.emplace(info.fileURI, InkSaveInfo::read(info.fileURI)).first;
+	return it->second;
+}
+
+void SelectionTab::updateInkLook()
+{
+	if(inkEmpty)
+		inkEmpty->setText(curItems.empty() ? LIBRARY->generaltexth->translate("vcmi.inkSave.empty") : "");
+	if(inkNewSave)
+		inkNewSave->setImage(AnimationPath::fromJson((*inkLayout)["newSave"][inkNewSelected ? "selectedImage" : "image"]));
+	if(inkDelete)
+		inkDelete->block(getSelectedMapInfo() == nullptr);
+}
+
+void SelectionTab::selectNewSave()
+{
+	inkNewSelected = true;
+	selectionPos = curItems.size();
+	if(inputName && GAME->interface())
+	{
+		// 默认名：舆图名 · 几月几周几日
+		const auto calendar = GAME->interface()->cb->getCalendar();
+		MetaString name = MetaString::createFromTextID("vcmi.inkSave.defaultName");
+		name.replaceRawString(GAME->interface()->cb->getMapHeader()->name.toString(&GAME->translator()));
+		name.replaceNumber(calendar.getMonth());
+		name.replaceNumber(calendar.getWeek());
+		name.replaceNumber(calendar.getDayOfWeek());
+		inputName->setText(name.toString(&GAME->translator()));
+		inputName->giveFocus();
+	}
+	updateListItems();
+	redraw();
+	if(callOnNewSave)
+		callOnNewSave();
+}
+
+void SelectionTab::deleteSelected()
+{
+	const auto selected = getSelectedMapInfo();
+	if(!selected)
+		return;
+	// 存档叫什么：自动存档写“自动存档 · 时日”，其余写存档名（以舆图名开头的去掉舆图名，舆图名另起一行）
+	std::string saveName = InkSave::saveLabel(*selected);
+	if(saveName.empty())
+		saveName = InkSaveInfo::fileStem(selected->originalFileURI.empty() ? selected->fileURI : selected->originalFileURI);
+	if(InkSaveInfo::isAutosave(selected->fileURI))
+	{
+		saveName = LIBRARY->generaltexth->translate("vcmi.inkSave.tag.autosave");
+		if(const std::string date = InkSaveInfo::dateText(selected->fileURI, inkMetaOf(*selected)); !date.empty())
+			saveName += LIBRARY->generaltexth->translate("vcmi.inkSave.separatorShort") + date;
+	}
+	MetaString text = MetaString::createFromTextID("vcmi.inkSave.deleteConfirm");
+	text.replaceRawString(selected->getNameTranslated(&GAME->translator()));
+	text.replaceRawString(saveName);
+	const std::string fileURI = selected->fileURI;
+	CInfoWindow::showYesNoDialog(text.toString(&GAME->translator()), std::vector<std::shared_ptr<CComponent>>(), [fileURI]()
+	{
+		InkSaveInfo::remove(fileURI);
+		LobbyDelete request;
+		request.type = LobbyDelete::EType::SAVEGAME;
+		request.name = fileURI;
+		GAME->server().sendLobbyPack(request);
+	}, nullptr);
 }

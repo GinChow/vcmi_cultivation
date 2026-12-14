@@ -20,6 +20,7 @@ class CGTownInstance;
 class CStackInstance;
 class CCreature;
 class CArtifact;
+class CHero;
 VCMI_LIB_NAMESPACE_END
 
 class IImage;
@@ -53,6 +54,8 @@ struct Sprite
 /// 英雄的圆形头像：目录 dir 下、以英雄大头像路径命名（'/' 换成 '_'、去扩展名）的图；
 /// 模组没给这张图（如原版英雄）时返回空，调用方改用 PortraitsLarge 裁方
 std::shared_ptr<IImage> loadRoundFace(const std::string & dir, const CGHeroInstance * hero);
+/// 同上，按修士类型取（大厅里还没有修士实例，如存档列表的头像）
+std::shared_ptr<IImage> loadRoundFace(const std::string & dir, const CHero * type);
 /// 城镇的圆形徽图：目录 dir 下 "town_<阵营名>"（阵营名去掉模组前缀）；没有时返回空
 std::shared_ptr<IImage> loadRoundTown(const std::string & dir, const CGTownInstance * town);
 /// 英雄“境界几层”（修仙规则开着时，如“筑基二层”），否则“第 N 级”

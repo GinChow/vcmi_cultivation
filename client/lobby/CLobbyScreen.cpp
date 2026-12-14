@@ -138,6 +138,7 @@ CLobbyScreen::CLobbyScreen(ESelectionScreen screenType, bool hideScreen)
 
 	// 按钮换位置、换图（大厅布局 lobby.json 的 "buttons"，没写的保持原版）
 	const JsonNode & buttonsLayout = lobbyLayout()["buttons"];
+	const bool ink = !inkLobbyLayout(screenType).isNull();
 	WidgetLayout::applyButton(buttonSelect, buttonsLayout["select"]);
 	WidgetLayout::applyButton(buttonRMG, buttonsLayout["randomMap"]);
 	WidgetLayout::applyButton(buttonOptions, buttonsLayout["options"]);
@@ -145,13 +146,20 @@ CLobbyScreen::CLobbyScreen(ESelectionScreen screenType, bool hideScreen)
 	WidgetLayout::applyButton(buttonBattleMode, buttonsLayout["battleMode"]);
 	WidgetLayout::applyButton(buttonChat, buttonsLayout["chat"]);
 	const char * startKey = screenType == ESelectionScreen::newGame ? "startNewGame" : (screenType == ESelectionScreen::loadGame ? "startLoadGame" : "startCampaign");
-	WidgetLayout::applyButton(buttonStart, buttonsLayout[startKey]);
-	WidgetLayout::applyButton(buttonBack, buttonsLayout["back"]);
+	WidgetLayout::applyButton(buttonStart, buttonLayout(startKey));
+	WidgetLayout::applyButton(buttonBack, buttonLayout("back"));
+	if(ink)
+	{
+		// 水墨载入页只有存档列表：存档的选项页、附加选项页不露出来
+		for(const auto & button : {buttonSelect, buttonOptions, buttonExtraOptions})
+			if(button)
+				button->disable();
+	}
 
 	// Make sure scenario selection is centered
 	// 布局写了 "contentOffset" 时不论界面增强开没开都按它平移（底图按固定位置画）；没写时保持原版
 	const JsonNode & offsetLayout = lobbyLayout()["contentOffset"];
-	if(offsetLayout.isStruct() || settings["general"]["enableUiEnhancements"].Bool())
+	if(!ink && (offsetLayout.isStruct() || settings["general"]["enableUiEnhancements"].Bool()))
 	{
 		if((screenType == ESelectionScreen::newGame || screenType == ESelectionScreen::loadGame) && !ENGINE->isDemoData())
 		{

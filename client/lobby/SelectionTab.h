@@ -22,6 +22,9 @@ class IImage;
 class CAnimation;
 class CToggleButton;
 class ScenarioTabConfigurable;
+class InkSaveRow;
+class CToggleGroup;
+class CButton;
 
 enum ESortBy
 {
@@ -130,7 +133,40 @@ public:
 	void restoreLastSelection();
 	bool checkNameFilter(const std::string & fullstring) const;
 
+	/// 水墨载入/保存页（lobby.json "ink"，概念图 12a/12b）：整屏卡片列表、左栏分类、存档平铺不分文件夹
+	bool isInk() const { return inkLayout != nullptr; }
+	/// 保存页：选“新存档”（存成新的一条，不覆盖旧档）
+	void selectNewSave();
+	bool isNewSaveSelected() const { return inkNewSelected; }
+	/// 保存页选“新存档”时调用（换右栏为当前这局）
+	std::function<void()> callOnNewSave;
+	/// 删当前选中的存档（先问一声，旁注一并删）
+	void deleteSelected();
+	/// 一份存档的旁注（按文件缓存，重读存档列表时清空）
+	const JsonNode & inkMetaOf(const ElementInfo & info);
+
 private:
+	const JsonNode * inkLayout = nullptr;
+	std::vector<std::shared_ptr<InkSaveRow>> inkRows;
+	std::shared_ptr<CToggleGroup> inkNav;
+	std::shared_ptr<CButton> inkBack;
+	std::shared_ptr<CButton> inkDelete;
+	std::shared_ptr<CButton> inkNewSave;
+	std::shared_ptr<CLabel> inkSubtitle;
+	std::shared_ptr<CLabel> inkEmpty;
+	std::map<std::string, JsonNode> inkMeta;
+	int inkCategory = 0;
+	bool inkNewSelected = false;
+
+	void buildInk();
+	/// 存档是否属于左栏第 category 类（0 全部、1 单人场景、2 征途、3 多人、4 自动存档）
+	bool inkCategoryMatches(const ElementInfo & info, int category) const;
+	/// 这一类在当前载入模式下能不能有存档（征途 / 多人存档要从主菜单对应入口进）
+	bool inkCategoryAvailable(int category) const;
+	void updateInkLook();
+	/// 一页能显示几条
+	int visibleRows() const;
+
 	std::shared_ptr<CPicture> background;
 	std::shared_ptr<CSlider> slider;
 	std::vector<std::shared_ptr<CButton>> buttonsSortBy;

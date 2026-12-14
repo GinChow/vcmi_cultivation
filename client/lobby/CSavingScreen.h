@@ -28,6 +28,13 @@ public:
 
 	const CMapInfo * getMapInfo() override;
 	const StartInfo * getStartInfo() override;
+	const JsonNode * inkLiveMeta() override;
+
+private:
+	/// 水墨保存页：打开时截的大地图临时图（存档后挪成缩略图，没存就删）、当前这局的旁注、当前这局的地图信息
+	std::string liveThumbnail;
+	JsonNode liveMeta;
+	std::shared_ptr<CMapInfo> liveMap;
 	
 protected:
 	void close() override;

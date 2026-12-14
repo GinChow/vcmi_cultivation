@@ -103,10 +103,14 @@ std::shared_ptr<CPicture> InkHud::Sprite::create(const Point & offset) const
 
 std::shared_ptr<IImage> InkHud::loadRoundFace(const std::string & dir, const CGHeroInstance * hero)
 {
-	if(dir.empty() || !hero)
+	if(!hero)
 		return nullptr;
-	const auto * type = hero->getPortraitSource().toHeroType();
-	if(!type || type->portraitLarge.empty())
+	return loadRoundFace(dir, hero->getPortraitSource().toHeroType());
+}
+
+std::shared_ptr<IImage> InkHud::loadRoundFace(const std::string & dir, const CHero * type)
+{
+	if(dir.empty() || !type || type->portraitLarge.empty())
 		return nullptr;
 
 	std::string name = type->portraitLarge;

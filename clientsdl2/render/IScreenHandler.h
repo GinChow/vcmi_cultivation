@@ -130,6 +130,10 @@ public:
 
 	virtual void screenShot() const = 0;
 
+	/// 把大地图画面（只取地图层，不含界面）居中裁成 size 的宽高比、缩到 size 存成 PNG；做存档缩略图用。
+	/// 地图层还没画过（或不在大地图上）时返回 false
+	virtual bool exportMapView(const boost::filesystem::path & path, const Point & size) const = 0;
+
 	/// Window has focus
 	virtual bool hasFocus() = 0;
 

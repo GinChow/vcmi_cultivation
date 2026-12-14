@@ -15,6 +15,8 @@
 #include "OptionsTab.h"
 #include "RandomMapTab.h"
 #include "SelectionTab.h"
+#include "InkSaveInfo.h"
+#include "InkSaveWidgets.h"
 
 #include "../CPlayerInterface.h"
 #include "../CServerHandler.h"
@@ -54,12 +56,25 @@
 #include "../../lib/entities/faction/CTown.h"
 #include "../../lib/entities/faction/CTownHandler.h"
 #include "../../lib/GameLibrary.h"
+#include "../../lib/callback/CCallback.h"
 #include "../../lib/json/JsonNode.h"
 
 const JsonNode & lobbyLayout()
 {
 	static const JsonNode layout = WidgetLayout::load(JsonPath::builtin("config/widgets/lobby.json"));
 	return layout;
+}
+
+const JsonNode & inkLobbyLayout(ESelectionScreen type)
+{
+	static const JsonNode none;
+	const JsonNode & ink = lobbyLayout()["ink"];
+	if((type != ESelectionScreen::loadGame && type != ESelectionScreen::saveGame) || !ink["background"].isStruct())
+		return none;
+	// 联网多人读档要和别人在大厅里聊天、改选项，水墨页没有这些，仍用原版
+	if(type == ESelectionScreen::loadGame && GAME->server().loadMode == ELoadMode::MULTI && !GAME->server().hotseatMode)
+		return none;
+	return ink;
 }
 
 ISelectionScreenInfo::ISelectionScreenInfo(ESelectionScreen ScreenType)
@@ -105,6 +120,12 @@ CSelectionBase::CSelectionBase(ESelectionScreen type)
 		setBackground(ImagePath::builtin("CamCust.bmp"));
 		pos = background->center();
 	}
+	else if(const JsonNode & ink = inkLobbyLayout(screenType); !ink.isNull())
+	{
+		// 水墨载入/保存页：整屏底图（标题、右栏底、四行键名都画在图上）
+		setBackground(ImagePath::fromJson(ink["background"][screenType == ESelectionScreen::saveGame ? "save" : "load"]));
+		pos = background->center();
+	}
 	else
 	{
 
@@ -129,7 +150,13 @@ CSelectionBase::CSelectionBase(ESelectionScreen type)
 	
 	card = std::make_shared<InfoCard>();
 	buttonBack = std::make_shared<CButton>(Point(581, 535), AnimationPath::builtin("SCNRBACK.DEF"), LIBRARY->generaltexth->zelp[105], [this](){ close();}, EShortcut::GLOBAL_CANCEL);
-	WidgetLayout::applyButton(buttonBack, lobbyLayout()["buttons"]["back"]);
+	WidgetLayout::applyButton(buttonBack, buttonLayout("back"));
+}
+
+const JsonNode & CSelectionBase::buttonLayout(const std::string & name) const
+{
+	const JsonNode & ink = inkLobbyLayout(screenType);
+	return ink.isNull() ? lobbyLayout()["buttons"][name] : ink["buttons"][name];
 }
 
 void CSelectionBase::keyPressed(EShortcut key)
@@ -248,6 +275,40 @@ InfoCard::InfoCard()
 	setChat(false);
 	if (GAME->server().inLobbyRoom())
 		setChat(true); // FIXME: less ugly version?
+
+	if(const JsonNode & ink = inkLobbyLayout(SEL->screenType); !ink.isNull())
+	{
+		// 水墨载入/保存页：原版信息卡的部件全藏起，右栏改画存档详情（按窗口坐标）
+		for(auto * child : children)
+			child->disable();
+		if(background)
+			background->disable();
+		pos = parent->pos;
+		inkDetail = std::make_shared<InkSaveDetail>(ink["detail"]);
+	}
+}
+
+void InfoCard::showInkDetail()
+{
+	static const JsonNode noMeta;
+	auto * screen = dynamic_cast<CSelectionBase *>(SEL);
+	const auto selected = screen && screen->tabSel ? screen->tabSel->getSelectedMapInfo() : nullptr;
+	const JsonNode * live = SEL->inkLiveMeta();
+	if(live)
+	{
+		// 保存页选着“新存档”：显示当前这局
+		inkDetail->show(SEL->getMapInfo(), (*live)["meta"], GAME->interface() ? GAME->interface()->cb->getStartInfo() : nullptr,
+			LIBRARY->generaltexth->translate("vcmi.inkSave.note.new"));
+		return;
+	}
+	// 详情跟着列表里选中的那份走（本地读的存档信息最全），不等服务器回传
+	if(!selected)
+	{
+		inkDetail->show(nullptr, noMeta, nullptr, "");
+		return;
+	}
+	const std::string note = LIBRARY->generaltexth->translate(SEL->screenType == ESelectionScreen::saveGame ? "vcmi.inkSave.note.overwrite" : "vcmi.inkSave.note.load");
+	inkDetail->show(selected.get(), screen->tabSel->inkMetaOf(*selected), selected->scenarioOptionsOfSave.get(), note);
 }
 
 void InfoCard::disableLabelRedraws()
@@ -264,6 +325,11 @@ void InfoCard::disableLabelRedraws()
 
 void InfoCard::changeSelection()
 {
+	if(inkDetail)
+	{
+		showInkDetail();
+		return;
+	}
 	auto mapInfo = SEL->getMapInfo();
 	if(!mapInfo)
 		return;
@@ -329,6 +395,12 @@ void InfoCard::changeSelection()
 
 void InfoCard::clearSelection()
 {
+	if(inkDetail)
+	{
+		static const JsonNode noMeta;
+		inkDetail->show(nullptr, noMeta, nullptr, "");
+		return;
+	}
 	labelSaveDate->setText("");
 	mapName->setText("");
 	mapDescription->setText("");
@@ -352,7 +424,7 @@ void InfoCard::toggleChat()
 
 void InfoCard::setChat(bool activateChat)
 {
-	if(showChat == activateChat)
+	if(showChat == activateChat || inkDetail)
 		return;
 
 	if(activateChat)

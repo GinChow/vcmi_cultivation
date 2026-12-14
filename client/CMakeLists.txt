@@ -56,6 +56,8 @@ set(vcmiclientcommon_SRCS
 	lobby/CCampaignInfoScreen.cpp
 	lobby/CLobbyScreen.cpp
 	lobby/CSavingScreen.cpp
+	lobby/InkSaveInfo.cpp
+	lobby/InkSaveWidgets.cpp
 	lobby/CScenarioInfoScreen.cpp
 	lobby/CSelectionBase.cpp
 	lobby/TurnOptionsTab.cpp
@@ -278,6 +280,8 @@ set(vcmiclientcommon_HEADERS
 	lobby/CCampaignInfoScreen.h
 	lobby/CLobbyScreen.h
 	lobby/CSavingScreen.h
+	lobby/InkSaveInfo.h
+	lobby/InkSaveWidgets.h
 	lobby/CScenarioInfoScreen.h
 	lobby/CSelectionBase.h
 	lobby/TurnOptionsTab.h

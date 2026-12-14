@@ -31,6 +31,7 @@
 #include "lib/texts/TextOperations.h"
 
 #include <vstd/DateUtils.h>
+#include <SDL_image.h>
 
 #ifdef VCMI_ANDROID
 #include "lib/CAndroidVMHelper.h"
@@ -793,6 +794,36 @@ bool ScreenHandler::hasFocus()
 void ScreenHandler::setColorScheme(ColorScheme scheme)
 {
 	colorScheme = scheme;
+}
+
+bool ScreenHandler::exportMapView(const boost::filesystem::path & path, const Point & size) const
+{
+	// SDL2 版没有分层合成，只能从整屏裁（会带上盖在地图上的界面）
+	if(!screen || size.x <= 0 || size.y <= 0)
+		return false;
+
+	SDL_Rect crop = {0, 0, screen->w, screen->h};
+	const double aspect = static_cast<double>(size.x) / size.y;
+	if(crop.w > crop.h * aspect)
+	{
+		const int width = static_cast<int>(crop.h * aspect);
+		crop.x = (crop.w - width) / 2;
+		crop.w = width;
+	}
+	else
+	{
+		const int height = static_cast<int>(crop.w / aspect);
+		crop.y = (crop.h - height) / 2;
+		crop.h = height;
+	}
+
+	SDL_Surface * scaled = SDL_CreateRGBSurfaceWithFormat(0, size.x, size.y, 32, SDL_PIXELFORMAT_ARGB8888);
+	if(!scaled)
+		return false;
+	SDL_BlitScaled(screen, &crop, scaled, nullptr);
+	const bool saved = IMG_SavePNG(scaled, TextOperations::filesystemPathToUtf8(path).c_str()) == 0;
+	SDL_FreeSurface(scaled);
+	return saved;
 }
 
 void ScreenHandler::screenShot() const

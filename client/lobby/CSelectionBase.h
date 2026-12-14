@@ -41,10 +41,13 @@ class CLabelGroup;
 class TransparentFilledRectangle;
 class FilledTexturePlayerColored;
 class LRClickableArea;
+class InkSaveDetail;
 
 /// 大厅布局（模组换皮用）：config/widgets/lobby.json，没有这个文件时返回空节点，大厅保持原版排布。
 /// 只读一次；字段见各处 WidgetLayout 调用的默认值（信息卡位置与字色、各按钮位置与图、场景列表字色与滑条等）。
 const JsonNode & lobbyLayout();
+/// 水墨载入 / 保存页布局（lobby.json "ink"，只用于载入、保存两种画面，布局里有 "background" 才算数），不用时为空节点
+const JsonNode & inkLobbyLayout(ESelectionScreen type);
 
 class ISelectionScreenInfo
 {
@@ -58,6 +61,9 @@ public:
 
 	virtual int getCurrentDifficulty();
 	virtual PlayerInfo getPlayerInfo(PlayerColor color);
+
+	/// 水墨保存页选“新存档”时右栏显示的当前这局：旁注与说明（其余画面为空）
+	virtual const JsonNode * inkLiveMeta() { return nullptr; }
 
 };
 
@@ -74,6 +80,9 @@ public:
 	std::shared_ptr<CButton> buttonExtraOptions;
 	std::shared_ptr<CButton> buttonStart;
 	std::shared_ptr<CButton> buttonBack;
+
+	/// 按钮布局：水墨载入/保存页读 lobby.json "ink"."buttons"，其余读 "buttons"
+	const JsonNode & buttonLayout(const std::string & name) const;
 	std::shared_ptr<CButton> buttonSimturns;
 
 	std::vector<std::shared_ptr<CPicture>> images;
@@ -123,6 +132,9 @@ class InfoCard : public CIntObject
 	std::shared_ptr<CButton> buttonOpenGlobalLobby;
 
 	std::shared_ptr<PvPBox> pvpBox;
+	/// 水墨载入/保存页的右栏（有它时原版信息卡的部件全藏起）
+	std::shared_ptr<InkSaveDetail> inkDetail;
+	void showInkDetail();
 public:
 
 	bool showChat;

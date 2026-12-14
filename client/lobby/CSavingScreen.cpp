@@ -13,6 +13,7 @@
 #include "../widgets/WidgetLayout.h"
 #include "../../lib/json/JsonNode.h"
 #include "SelectionTab.h"
+#include "InkSaveInfo.h"
 
 #include "../CPlayerInterface.h"
 #include "../GameEngine.h"
@@ -43,13 +44,37 @@ CSavingScreen::CSavingScreen()
 		*GAME->interface()->cb->getStartInfo(),
 		*GAME->interface()->cb->getMapHeader());
 	tabSel->callOnSelect = std::bind(&CSavingScreen::changeSelection, this, _1);
+	if(tabSel->isInk())
+	{
+		// 水墨保存页：先截当前大地图（列表读存档目录前截，虚拟文件系统才收得进这张图），右栏“新存档”显示这一局
+		liveThumbnail = InkSaveInfo::captureLiveThumbnail();
+		liveMeta["meta"] = InkSaveInfo::describeCurrentGame();
+		if(!liveThumbnail.empty())
+			liveMeta["meta"]["thumb"].String() = InkSaveInfo::fileStem(liveThumbnail) + ".png";
+		liveMap = localMi;
+		liveMap->fileURI = "Saves/_current"; // 缩略图按存档目录根找临时图
+		tabSel->callOnNewSave = [this]()
+		{
+			localMi = liveMap;
+			card->changeSelection();
+			card->redraw();
+		};
+	}
 	tabSel->toggleMode();
 	curTab = tabSel;
-		
+
 	buttonStart = std::make_shared<CButton>(Point(411, 535), AnimationPath::builtin("SCNRSAV.DEF"), LIBRARY->generaltexth->zelp[103], std::bind(&CSavingScreen::saveGame, this), EShortcut::LOBBY_SAVE_GAME);
-	WidgetLayout::applyButton(buttonStart, lobbyLayout()["buttons"]["save"]);
-	
+	WidgetLayout::applyButton(buttonStart, buttonLayout("save"));
+
+	if(tabSel->isInk())
+		tabSel->selectNewSave();
+
 	GAME->interface()->gamePause(true);
+}
+
+const JsonNode * CSavingScreen::inkLiveMeta()
+{
+	return tabSel && tabSel->isInk() && tabSel->isNewSaveSelected() ? &liveMeta : nullptr;
 }
 
 const CMapInfo * CSavingScreen::getMapInfo()
@@ -76,6 +101,8 @@ void CSavingScreen::changeSelection(std::shared_ptr<CMapInfo> to)
 
 void CSavingScreen::close()
 {
+	InkSaveInfo::discardLiveThumbnail(liveThumbnail);
+	liveThumbnail.clear();
 	GAME->interface()->gamePause(false);
 	CSelectionBase::close();
 }
@@ -85,12 +112,31 @@ void CSavingScreen::saveGame()
 	if(!(tabSel && tabSel->inputName && tabSel->inputName->getText().size()))
 		return;
 
-	std::string path = "Saves/" + tabSel->curFolder + tabSel->inputName->getText();
+	std::string folder = tabSel->curFolder;
+	if(tabSel->isInk() && !tabSel->isNewSaveSelected())
+	{
+		// 水墨保存页点了已有的存档：存进那份存档所在的局目录（列表不分目录，可能是别的局）
+		if(const auto selected = tabSel->getSelectedMapInfo())
+		{
+			const std::string & uri = selected->originalFileURI.empty() ? selected->fileURI : selected->originalFileURI;
+			const auto slash = uri.find_last_of('/');
+			const auto first = uri.find('/');
+			if(slash != std::string::npos && first != std::string::npos)
+				folder = slash > first ? uri.substr(first + 1, slash - first) : std::string();
+		}
+	}
+	std::string path = "Saves/" + folder + tabSel->inputName->getText();
 
 	auto overWrite = [this, path]() -> void
 	{
 		tabSel->rememberSave(path);
 		GAME->interface()->cb->save(path, true);
+		if(tabSel->isInk())
+		{
+			// 旁注、缩略图跟着存档写（临时截图挪过去，下面 close 就不再删它）
+			InkSaveInfo::write(path, liveThumbnail, liveMeta["meta"]);
+			liveThumbnail.clear();
+		}
 		close();
 	};
 

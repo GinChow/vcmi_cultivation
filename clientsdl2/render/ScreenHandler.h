@@ -136,6 +136,7 @@ public:
 	Rect convertLogicalPointsToWindow(const Rect & input) const final;
 
 	void screenShot() const final;
+	bool exportMapView(const boost::filesystem::path & path, const Point & size) const final;
 
 	void setColorScheme(ColorScheme filter) final;
 };

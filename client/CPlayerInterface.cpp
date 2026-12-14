@@ -36,6 +36,8 @@
 #include "gui/WindowHandler.h"
 
 #include "lobby/SelectionTab.h"
+#include "lobby/InkSaveInfo.h"
+#include "lobby/CSelectionBase.h"
 
 #include "mainmenu/CMainMenu.h"
 #include "mainmenu/CHighScoreScreen.h"
@@ -270,6 +272,9 @@ void CPlayerInterface::performAutosave()
 		const auto autosavePath = SavegamePath::getAutosavePath(*cb->getStartInfo(), *cb->getMapHeader(), calendar);
 		SelectionTab::rememberSave(autosavePath);
 		cb->saveAutosave(autosavePath, autosaveCountLimit);
+		// 水墨载入页要显示的修士、时日、灵石和大地图缩略图
+		if(!inkLobbyLayout(ESelectionScreen::saveGame).isNull())
+			InkSaveInfo::write(autosavePath);
 	}
 }
 
@@ -2048,6 +2053,8 @@ void CPlayerInterface::quickSaveGame()
 	GAME->server().getGameChat().sendMessageGameplay(txt.toString(&GAME->translator()));
 	SelectionTab::rememberSave(quickSavePath);
 	GAME->interface()->cb->save(quickSavePath, false);
+	if(!inkLobbyLayout(ESelectionScreen::saveGame).isNull())
+		InkSaveInfo::write(quickSavePath);
 	hasQuickSave = true;
 	if(adventureInt)
 		adventureInt->updateActiveState();
