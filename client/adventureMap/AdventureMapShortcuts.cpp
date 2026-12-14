@@ -22,6 +22,7 @@
 #include "../lobby/CSavingScreen.h"
 #include "../mapView/mapHandler.h"
 #include "../windows/CKingdomInterface.h"
+#include "../windows/CInkKingdomWindow.h"
 #include "../windows/CSpellWindow.h"
 #include "../windows/CInkSpellWindow.h"
 #include "../windows/CMarketWindow.h"
@@ -140,7 +141,8 @@ std::vector<AdventureMapShortcutState> AdventureMapShortcuts::getShortcuts()
 
 void AdventureMapShortcuts::showOverview()
 {
-	ENGINE->windows().createAndPushWindow<CKingdomInterface>();
+	if(!CInkKingdomWindow::open())
+		ENGINE->windows().createAndPushWindow<CKingdomInterface>();
 }
 
 void AdventureMapShortcuts::worldViewBack()
