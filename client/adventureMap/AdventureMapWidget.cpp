@@ -65,6 +65,7 @@ AdventureMapWidget::AdventureMapWidget( std::shared_ptr<AdventureMapShortcuts> s
 	REGISTER_BUILDER("adventureHeroCard",           &AdventureMapWidget::buildHeroCard            );
 	REGISTER_BUILDER("adventureArmyBar",            &AdventureMapWidget::buildArmyBar             );
 	REGISTER_BUILDER("adventureQuestTracker",       &AdventureMapWidget::buildQuestTracker        );
+	REGISTER_BUILDER("adventureWorldViewStats",     &AdventureMapWidget::buildWorldViewStats      );
 
 	for (const auto & entry : shortcuts->getShortcuts())
 		addShortcut(entry.shortcut, entry.callback);
@@ -337,6 +338,13 @@ std::shared_ptr<CIntObject> AdventureMapWidget::buildArmyBar(const JsonNode & in
 std::shared_ptr<CIntObject> AdventureMapWidget::buildQuestTracker(const JsonNode & input)
 {
 	auto result = std::make_shared<CInkQuestTracker>(readTargetArea(input["area"]), input["layout"]);
+	inkWidgets.push_back(result);
+	return result;
+}
+
+std::shared_ptr<CIntObject> AdventureMapWidget::buildWorldViewStats(const JsonNode & input)
+{
+	auto result = std::make_shared<CInkWorldViewStats>(readTargetArea(input["area"]), input["layout"]);
 	inkWidgets.push_back(result);
 	return result;
 }

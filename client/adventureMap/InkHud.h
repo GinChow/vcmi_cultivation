@@ -133,6 +133,18 @@ public:
 };
 
 /// 左侧行旅栏：主线（地图胜利条件）、宗门（修炼院培养、藏经阁参悟）、支线（任务日志）各一行；可收起
+/// 察看世界右栏的数目（概念图 23）：图例各类看得见几处、各灵材矿脉“我方 / 已见”。
+/// 布局 config["counts"]：[{"what": "town|hero|artifact|teleport|gate|mine", "resource": 资源号（矿脉用）, "x", "y"}]，
+/// 字体字色取 config 的 font / color / zeroColor；开察看世界时 refresh() 重数。
+class CInkWorldViewStats : public CIntObject, public IInkHudWidget
+{
+	JsonNode config;
+	std::vector<std::shared_ptr<CIntObject>> parts;
+public:
+	CInkWorldViewStats(const Rect & area, const JsonNode & config);
+	void refresh() override;
+};
+
 class CInkQuestTracker : public CIntObject, public IInkHudWidget
 {
 	struct Entry

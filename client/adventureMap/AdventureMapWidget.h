@@ -70,6 +70,7 @@ class AdventureMapWidget : public InterfaceObjectConfigurable
 	std::shared_ptr<CIntObject> buildHeroCard(const JsonNode & input);
 	std::shared_ptr<CIntObject> buildArmyBar(const JsonNode & input);
 	std::shared_ptr<CIntObject> buildQuestTracker(const JsonNode & input);
+	std::shared_ptr<CIntObject> buildWorldViewStats(const JsonNode & input);
 
 	void setPlayerChildren(CIntObject * widget, const PlayerColor & player);
 	void updateActiveStateChildren(CIntObject * widget);

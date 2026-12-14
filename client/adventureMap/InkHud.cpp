@@ -40,6 +40,7 @@
 #include "../../lib/gameState/QuestInfo.h"
 #include "../../lib/mapObjects/CGHeroInstance.h"
 #include "../../lib/mapObjects/CGTownInstance.h"
+#include "../../lib/mapObjects/MiscObjects.h"
 #include "../../lib/mapObjects/army/CStackInstance.h"
 #include "../../lib/mapping/CMapHeader.h"
 #include "../../lib/mapObjects/Quest.h"
@@ -783,3 +784,75 @@ void CInkQuestTracker::mouseMoved(const Point & cursorPosition, const Point & la
 			ENGINE->statusbar()->clear();
 	}
 }
+
+CInkWorldViewStats::CInkWorldViewStats(const Rect & area, const JsonNode & layout)
+	: config(layout)
+{
+	pos = area;
+	refresh();
+}
+
+void CInkWorldViewStats::refresh()
+{
+	OBJECT_CONSTRUCTION;
+	parts.clear();
+	if(!GAME->interface() || !GAME->interface()->cb)
+		return;
+	auto * cb = GAME->interface()->cb.get();
+	const PlayerColor me = GAME->interface()->playerID;
+
+	// 与察看世界地图上画图标的归类一致（MapRendererWorldViewContext::selectOverlayImageForObject）
+	std::map<std::string, int> seen;
+	std::map<int, int> minesSeen;
+	std::map<int, int> minesOurs;
+	for(const auto * object : cb->getAllVisitableObjs())
+	{
+		const auto id = object->ID;
+		if(id == Obj::TOWN)
+			seen["town"]++;
+		else if(id == Obj::HERO)
+			seen["hero"]++;
+		else if(id == Obj::ARTIFACT)
+			seen["artifact"]++;
+		else if(id == Obj::MONOLITH_ONE_WAY_ENTRANCE || id == Obj::MONOLITH_ONE_WAY_EXIT || id == Obj::MONOLITH_TWO_WAY)
+			seen["teleport"]++;
+		else if(id == Obj::SUBTERRANEAN_GATE)
+			seen["gate"]++;
+		else if(id == Obj::MINE)
+		{
+			if(const auto * mine = dynamic_cast<const CGMine *>(object))
+			{
+				minesSeen[mine->producedResource.getNum()]++;
+				if(mine->getOwner() == me)
+					minesOurs[mine->producedResource.getNum()]++;
+			}
+		}
+	}
+
+	const EFonts font = WidgetLayout::font(config["font"], FONT_SMALL);
+	for(const auto & node : config["counts"].Vector())
+	{
+		const std::string what = node["what"].String();
+		std::string text;
+		bool zero = false;
+		if(what == "mine")
+		{
+			const int resource = static_cast<int>(node["resource"].Integer());
+			const int total = minesSeen[resource];
+			const int ours = minesOurs[resource];
+			zero = total == 0;
+			text = total == 0 && node["dashWhenNone"].Bool() ? "—" : std::to_string(ours) + " / " + std::to_string(total);
+		}
+		else
+		{
+			const int total = seen[what];
+			zero = total == 0;
+			text = std::to_string(total);
+		}
+		const Point at = pos.topLeft() + WidgetLayout::point(node, Point());
+		parts.push_back(std::make_shared<CLabel>(at.x - pos.x, at.y - pos.y, font, ETextAlignment::TOPRIGHT,
+			WidgetLayout::color(zero ? config["zeroColor"] : config["color"], Colors::WHITE), text));
+	}
+	redraw();
+}
+

@@ -1076,6 +1076,7 @@ void AdventureMapInterface::openWorldView(int tileSize)
 {
 	setState(EAdventureState::WORLD_VIEW);
 	widget->getMapView()->onViewWorldActivated(tileSize);
+	widget->refreshInkHud(); // 察看世界右栏的数目按现在看得见的重数
 }
 
 void AdventureMapInterface::openWorldView()
