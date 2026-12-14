@@ -546,9 +546,11 @@ int ServerCallbackProxy::healUnit(lua_State * L)
 	S.get(6, healPower);
 
 	// 修仙场景的复活额度附着在本方肉身上，所有标准治疗脚本共用此入口。
-	const auto budgetId = LIBRARY->identifiers()->getIdentifier("cultivation", "bonus", "RESURRECTION_BUDGET", true);
-	const auto usedId = LIBRARY->identifiers()->getIdentifier("cultivation", "bonus", "RESURRECTION_USED", true);
-	const auto escapedId = LIBRARY->identifiers()->getIdentifier("cultivation", "bonus", "SOUL_ESCAPED", true);
+	// 这三个加成原来定义在已作废的 cultivation 模组里；按 game 范围查找，任何启用的模组定义了都能找到，
+	// 没定义时安静地跳过（按旧模组名查找会在每次治疗时报 “Mod not found: 'cultivation'”）。2026-12-14
+	const auto budgetId = LIBRARY->identifiers()->getIdentifier(ModScope::scopeGame(), "bonus", "RESURRECTION_BUDGET", true);
+	const auto usedId = LIBRARY->identifiers()->getIdentifier(ModScope::scopeGame(), "bonus", "RESURRECTION_USED", true);
+	const auto escapedId = LIBRARY->identifiers()->getIdentifier(ModScope::scopeGame(), "bonus", "SOUL_ESCAPED", true);
 	const battle::Unit * budgetHolder = nullptr;
 	if(healLevel != EHealLevel::HEAL && budgetId && usedId)
 	{
