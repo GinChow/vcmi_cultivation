@@ -133,6 +133,8 @@ struct DLL_LINKAGE SectCultivationState
 	/// 本周期经坊市获得的各资源数量（每周期第 1 回合清零）
 	std::map<GameResID, int32_t> marketAcquired;
 	bool initialized = false;
+	/// 整局从成长妖兽群拿到的陨铁（有上限，见规则表 wild.growth.yuntieCap）
+	int32_t growthYuntie = 0;
 
 	int32_t researchedRealm(int school) const
 	{
@@ -148,6 +150,8 @@ struct DLL_LINKAGE SectCultivationState
 		h & spellElement;
 		h & marketAcquired;
 		h & initialized;
+		if(h.hasFeature(Handler::Version::SECT_GROWTH_YUNTIE))
+			h & growthYuntie;
 	}
 };
 

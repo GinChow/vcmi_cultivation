@@ -218,6 +218,9 @@ public:
 		int spacing = 6;
 		std::vector<Band> realmTable;
 		std::vector<int> gold; ///< 下标 = 境界
+		std::vector<int> yuntie; ///< 打赢给的陨铁，下标 = 境界（《野外》11.1：只有元婴档掉，每群 10）
+		int yuntieCap = 0; ///< 每家整局从成长妖兽群最多拿这么多陨铁；0 = 不限
+		GameResID yuntieResource = GameResID::NONE;
 		std::vector<std::vector<CreatureID>> species; ///< 每种的境界版本，下标 0 = 炼气
 
 		bool enabled() const { return groupsPerSpawn > 0 && firstDay > 0 && !species.empty() && !realmTable.empty(); }
@@ -226,6 +229,7 @@ public:
 		/// 某天是不是刷新日
 		bool spawnDay(int day) const { return enabled() && day >= firstDay && (day - firstDay) % std::max(1, interval) == 0; }
 		int goldFor(int realm) const { return realm >= 0 && realm < static_cast<int>(gold.size()) ? gold[realm] : 0; }
+		int yuntieFor(int realm) const { return realm >= 0 && realm < static_cast<int>(yuntie.size()) ? yuntie[realm] : 0; }
 	};
 	/// S3：打败比英雄低这么多个境界及以上的野外妖兽，该单位不给这名英雄经验；0 = 不限
 	int wildExpRealmGap = 0;

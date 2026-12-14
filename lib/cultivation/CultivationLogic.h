@@ -163,6 +163,10 @@ public:
 	static int wildCultivationGain(const CultivationRules & rules, const CGHeroInstance * hero, const CArmedInstance * monster);
 	/// 是不是成长妖兽群（兵种带境界标记的野外妖兽，S1）
 	static bool isGrowthGroup(const CArmedInstance * monster);
+	/// 成长妖兽群的境界（各单位境界的最高值）；不是成长群返回 -1
+	static int growthGroupRealm(const CArmedInstance * monster);
+	/// 这家打赢这群成长妖兽能拿到的陨铁（规则表该境界的掉落，扣掉本家已拿到的、不超过上限）
+	static int growthYuntieReward(const IGameInfoCallback & cb, PlayerColor player, const CArmedInstance * monster);
 
 	enum class ESeclusionCheck : int8_t
 	{

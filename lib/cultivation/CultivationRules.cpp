@@ -401,6 +401,9 @@ CultivationRules::CultivationRules(const JsonNode & config)
 			wildGrowth.realmTable.push_back(band);
 		}
 		wildGrowth.gold = parseIntVector(growth["gold"]);
+		wildGrowth.yuntie = parseIntVector(growth["yuntie"]);
+		wildGrowth.yuntieCap = intOr("yuntieCap", 0);
+		wildGrowth.yuntieResource = lookupResource("yuntie");
 		for(const auto & sp : growth["species"].Vector())
 		{
 			std::vector<CreatureID> versions;

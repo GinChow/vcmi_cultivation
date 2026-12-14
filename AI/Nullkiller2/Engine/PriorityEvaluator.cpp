@@ -554,6 +554,27 @@ float RewardEvaluator::getStrategicalValue(const CGObjectInstance * target, cons
 	case Obj::KEYMASTER:
 		return 0.6f;
 
+	case Obj::MONSTER:
+	{
+		// 成长妖兽群元婴档掉陨铁（《野外》11.1，每家整局有上限）：按本家还能拿到的量估值，同资源堆；
+		// 缺陨铁（化神突破现在就要、手上不够）的家按能补上缺口的比例另加，最多 +YUNTIE_NEED_BONUS
+		static constexpr float YUNTIE_NEED_BONUS = 2.0f;
+		const auto * monster = dynamic_cast<const CArmedInstance *>(target);
+		const GameResID yuntie = CultivationRules::get(aiNk->cc->getSettings())->wildGrowth.yuntieResource;
+		if(!monster || yuntie == GameResID::NONE)
+			return 0;
+		const int amount = CultivationLogic::growthYuntieReward(*aiNk->cc, aiNk->playerID, monster);
+		if(amount <= 0)
+			return 0;
+		TResources res;
+		res[yuntie] = amount;
+		float value = getCombinedResourceRequirementStrength(res);
+		const auto missing = aiNk->buildAnalyzer->getMissingResourcesNow()[yuntie];
+		if(missing > 0)
+			value += YUNTIE_NEED_BONUS * std::min(1.0f, static_cast<float>(amount) / missing);
+		return value;
+	}
+
 	default:
 		break;
 	}

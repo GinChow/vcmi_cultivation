@@ -28,8 +28,33 @@
 #include "../serializer/JsonSerializeFormat.h"
 #include "../entities/faction/CTownHandler.h"
 #include "../entities/ResourceTypeHandler.h"
+#include "../cultivation/CultivationLogic.h"
+#include "../cultivation/CultivationRules.h"
 
 #include <vstd/RNG.h>
+
+/// 成长妖兽群（修仙宗门玩法 S1，《野外》11.1）开战前查看：数量、桀骜、对查看方还掉不掉陨铁
+static void appendGrowthGroupInfo(MetaString & ms, const CGCreature * creature, PlayerColor player)
+{
+	if(!creature->cb || creature->stacks.empty())
+		return;
+	const int realm = CultivationLogic::growthGroupRealm(creature);
+	if(realm < 0)
+		return;
+	auto rules = CultivationRules::get(creature->cb->getSettings());
+	ms.appendRawString("\n\n成长妖兽群：" + std::to_string(creature->stacks.begin()->second->getCount()) + " 只，桀骜（不逃、不投靠）");
+	const int gold = rules->wildGrowth.goldFor(realm);
+	if(gold > 0)
+		ms.appendRawString("\n击败可得灵石 " + std::to_string(gold));
+	const int drop = rules->wildGrowth.yuntieFor(realm);
+	if(drop <= 0 || !player.isValidPlayer())
+		return;
+	const int amount = CultivationLogic::growthYuntieReward(*creature->cb, player, creature);
+	if(amount > 0)
+		ms.appendRawString("\n击败可得陨铁 " + std::to_string(amount));
+	else
+		ms.appendRawString("\n本宗从成长妖兽群所得陨铁已达上限，击败不再掉陨铁");
+}
 
 MetaString CGCreature::getHoverText(PlayerColor player) const
 {
@@ -115,6 +140,7 @@ MetaString CGCreature::getPopupText(const CGHeroInstance * hero) const
 	{
 		hoverName = getHoverText(hero->tempOwner);
 	}
+	appendGrowthGroupInfo(hoverName, this, hero->tempOwner);
 
 	if (settings["general"]["enableUiEnhancements"].Bool())
 	{
@@ -148,6 +174,7 @@ MetaString CGCreature::getPopupText(PlayerColor player) const
 	MetaString hoverName = getHoverText(player);
 	if (settings["general"]["enableUiEnhancements"].Bool())
 		hoverName.append(getMonsterLevelText());
+	appendGrowthGroupInfo(hoverName, this, player);
 	return hoverName;
 }
 

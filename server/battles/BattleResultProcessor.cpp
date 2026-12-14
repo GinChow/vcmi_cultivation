@@ -18,6 +18,7 @@
 #include "../CGameHandler.h"
 #include "../TurnTimerHandler.h"
 #include "../processors/HeroPoolProcessor.h"
+#include "../processors/CultivationProcessor.h"
 #include "../activities/ActivityProcessor.h"
 #include "BattleProcessor.h"
 #include "../activities/BattleActivities.h"
@@ -254,9 +255,13 @@ void BattleResultProcessor::endBattle(const CBattleInfoCallback & battle)
 			r.exp[r.winner] += exp;
 		}
 		if (wildBattle)
-			logGlobal->info("Cultivation wild battle: hero %s owner %d day %d, hero realm %d, source %s, units [%s], exp %d, voided %d",
+		{
+			// 金钱在妖兽身上（CGCreature 结算时发给胜方）；陨铁由 CultivationProcessor::onWildVictory 按上限另发，这里记应得的量
+			logGlobal->info("Cultivation wild battle: hero %s owner %d day %d, hero realm %d, source %s, units [%s], exp %d, voided %d, reward gold %d yuntie %d",
 				winnerHero->getNameTextID(), winnerHero->getOwner().getNum(), gameHandler->gameInfo().getCalendar().getCurrentDay(), heroRealm,
-				growthGroup ? "growth" : "guard", units, r.exp[r.winner], voided);
+				growthGroup ? "growth" : "guard", units, r.exp[r.winner], voided, wildArmy->resources[EGameResID::GOLD],
+				CultivationLogic::growthYuntieReward(gameHandler->gameInfo(), winnerHero->getOwner(), wildArmy));
+		}
 	};
 
 	LOG_TRACE(logGlobal);
@@ -353,6 +358,14 @@ void BattleResultProcessor::endBattleConfirm(const CBattleInfoCallback & battle)
 			gameHandler->giveExperienceWithoutLevelUp(winnerHero, battleResult->exp[finishingBattle->winnerSide]);
 			levellingHero = winnerHero->id;
 		}
+	}
+	// 成长妖兽群的陨铁（不看经验是否为 0）
+	if(!finishingBattle->isDraw())
+	{
+		const auto winnerHero = battle.battleGetFightingHero(finishingBattle->winnerSide);
+		const auto * wildArmy = dynamic_cast<const CGCreature *>(battle.battleGetArmyObject(CBattleInfoEssentials::otherSide(finishingBattle->winnerSide)));
+		if(winnerHero && wildArmy)
+			gameHandler->cultivation->onWildVictory(winnerHero, wildArmy);
 	}
 
 	// Add statistics

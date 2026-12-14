@@ -54,6 +54,8 @@ public:
 	bool heroCultivates(const CGHeroInstance * hero) const;
 	/// 经验按当前境界折算成修为；满 100 后溢出作废。战斗、学识之石、宝箱、知识之树都走这里
 	void grantCultivation(const CGHeroInstance * hero, TExpType experience);
+	/// 英雄打赢了野外妖兽（战斗确认后、妖兽移除前）：成长妖兽群按规则表另发陨铁（每家整局有上限）
+	void onWildVictory(const CGHeroInstance * hero, const CArmedInstance * monster);
 	/// 英雄在大地图上移动过：本回合不再算静修
 	void onHeroMoved(const CGHeroInstance * hero);
 	/// 开始闭关：检查、扣费、本回合移动力清零；返回 false 表示不满足条件（不报错）

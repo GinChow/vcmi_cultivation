@@ -15,6 +15,7 @@
 #include "../GameLibrary.h"
 #include "../entities/ResourceTypeHandler.h"
 #include "../callback/IGameInfoCallback.h"
+#include "../mapObjects/CGCreature.h"
 #include "../mapObjects/CGHeroInstance.h"
 #include "../mapObjects/CGTownInstance.h"
 
@@ -642,14 +643,34 @@ int CultivationLogic::wildCultivationGain(const CultivationRules & rules, const 
 	return static_cast<int>(std::min<int64_t>(points, rules.heroMaxProgress - state.progress));
 }
 
+int CultivationLogic::growthGroupRealm(const CArmedInstance * monster)
+{
+	// 看怪物对象本身的兵种（战斗结算后部队可能已经清空），成长妖兽群一群只有一种
+	const auto * creature = dynamic_cast<const CGCreature *>(monster);
+	if(!creature)
+		return -1;
+	return CreatureCultivation::of(creature->getCreatureID()).realm;
+}
+
 bool CultivationLogic::isGrowthGroup(const CArmedInstance * monster)
 {
-	if(!monster || monster->ID != Obj::MONSTER)
-		return false;
-	for(const auto & [slot, stack] : monster->Slots())
-		if(CreatureCultivation::of(stack->getCreature()).realm >= 0)
-			return true;
-	return false;
+	return growthGroupRealm(monster) >= 0;
+}
+
+int CultivationLogic::growthYuntieReward(const IGameInfoCallback & cb, PlayerColor player, const CArmedInstance * monster)
+{
+	const int realm = growthGroupRealm(monster);
+	if(realm < 0)
+		return 0;
+	auto r = rules(cb);
+	const int drop = r->wildGrowth.yuntieFor(realm);
+	if(drop <= 0 || r->wildGrowth.yuntieResource == GameResID::NONE)
+		return 0;
+	if(r->wildGrowth.yuntieCap <= 0)
+		return drop;
+	const SectCultivationState * state = sect(cb, player);
+	const int got = state ? state->growthYuntie : 0;
+	return std::clamp(r->wildGrowth.yuntieCap - got, 0, drop);
 }
 
 ResourceSet CultivationLogic::breakthroughCost(const CGHeroInstance * hero, const CGTownInstance * town)

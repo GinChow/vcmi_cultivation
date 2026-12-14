@@ -69,12 +69,13 @@ enum class ESerializationVersion : int32_t
 	BATTLE_DAMAGE_SOURCE, // 伤害包记录英雄施法来源
 	CULTIVATION_STATE, // 城镇存灵脉、修炼院批次、散修池；玩家存藏经阁研究与坊市额度（修仙宗门玩法）
 	HERO_CULTIVATION_STATE, // 英雄存修为、闭关、静修与最近一次加点（修仙宗门玩法）
+	SECT_GROWTH_YUNTIE, // 玩家存从成长妖兽群拿到的陨铁（修仙宗门玩法，每家有上限）
 
 	RELEASE_170 = HOTA_MAP_STACK_COUNT,
 	RELEASE_174 = CUSTOM_GARRISON_TITLE,
 
 	MINIMAL = RELEASE_170,
-	CURRENT = HERO_CULTIVATION_STATE,
+	CURRENT = SECT_GROWTH_YUNTIE,
 };
 
 static_assert(ESerializationVersion::MINIMAL <= ESerializationVersion::CURRENT, "Invalid serialization version definition!");

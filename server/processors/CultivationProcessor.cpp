@@ -717,6 +717,42 @@ void CultivationProcessor::autoManage(PlayerColor player)
 		}
 	}
 
+	// 预留突破费用（境界节奏方案，2026-12-14）：修为 ≥ 70% 的最高境界英雄下一次突破的费用，研究、建修炼院、培养都只用扣掉这部分后的资源，
+	// 免得主资源、陨铁先被练兵和研究花掉（与 Nullkiller2 的 SeclusionBehavior::breakthroughDemand 同口径）
+	ResourceSet reserve;
+	if(r->heroCultivationEnabled())
+	{
+		const CGHeroInstance * reserveHero = nullptr;
+		for(const auto * hero : ps->getHeroes())
+		{
+			if(!heroCultivates(hero) || hero->cultivation.inSeclusion() || hero->cultivation.progress * 100 < r->heroMaxProgress * 70)
+				continue;
+			const int realm = CultivationLogic::heroRealm(*r, hero);
+			if(realm + 1 >= r->realmCount())
+				continue;
+			if(!reserveHero || realm > CultivationLogic::heroRealm(*r, reserveHero)
+				|| (realm == CultivationLogic::heroRealm(*r, reserveHero) && hero->cultivation.progress > reserveHero->cultivation.progress))
+				reserveHero = hero;
+		}
+		const CGTownInstance * reserveTown = reserveHero ? CultivationLogic::heroSectTown(reserveHero) : nullptr;
+		for(const auto * town : ps->getTowns())
+			if(!reserveTown && CultivationLogic::isCultivationTown(town))
+				reserveTown = town;
+		if(reserveHero && reserveTown)
+		{
+			reserve = CultivationLogic::breakthroughCost(reserveHero, reserveTown);
+			logGlobal->info("Cultivation: AI %s day %d reserves %s for %s breakthrough (realm %d, progress %d)", player.toString(),
+				gameHandler->gameInfo().getCalendar().getCurrentDay(), reserve.toString(), reserveHero->getNameTextID(),
+				CultivationLogic::heroRealm(*r, reserveHero), reserveHero->cultivation.progress);
+		}
+	}
+	auto spendable = [&]()
+	{
+		ResourceSet available = gameHandler->gameInfo().getPlayerState(player, false)->resources - reserve;
+		available.positive();
+		return available;
+	};
+
 	// 研究：先研究本宗英雄的流派，其次已经起步的流派
 	std::vector<int> priorities;
 	for(const auto * hero : ps->getHeroes())
@@ -735,8 +771,7 @@ void CultivationProcessor::autoManage(PlayerColor player)
 			continue;
 		for(int school : priorities)
 		{
-			const PlayerState * fresh = gameHandler->gameInfo().getPlayerState(player, false);
-			if(CultivationLogic::canStartResearch(town, school, fresh->resources) == CultivationLogic::EResearchCheck::OK)
+			if(CultivationLogic::canStartResearch(town, school, spendable()) == CultivationLogic::EResearchCheck::OK)
 			{
 				startResearch(town, school);
 				break;
@@ -759,9 +794,8 @@ void CultivationProcessor::autoManage(PlayerColor player)
 		if(level >= researchedMax || level >= static_cast<int>(r->trainingHall.size()))
 			continue;
 		BuildingID next = r->trainingHall[level];
-		const PlayerState * fresh = gameHandler->gameInfo().getPlayerState(player, false);
 		if(gameHandler->gameState().canBuildStructure(town, next) == EBuildingState::ALLOWED
-			&& (fresh->resources * 6 / 10).canAfford(town->getBuildingCost(next)))
+			&& (spendable() * 6 / 10).canAfford(town->getBuildingCost(next)))
 		{
 			logGlobal->info("Cultivation: AI %s builds training hall level %d in town %d", player.toString(), level + 1, town->id.getNum());
 			gameHandler->buildStructure(town->id, next);
@@ -820,8 +854,7 @@ void CultivationProcessor::autoManage(PlayerColor player)
 			if(!bestSlot.validSlot())
 				break;
 
-			const PlayerState * fresh = gameHandler->gameInfo().getPlayerState(player, false);
-			ResourceSet budget = fresh->resources * 6 / 10;
+			ResourceSet budget = spendable() * 6 / 10;
 			ResourceSet unitCost = CultivationLogic::stageCost(town, bestTarget, 1);
 			int count = std::min(bestCount, freePeople);
 			if(army->stacksCount() == 1 && army->needsLastStack())
@@ -1120,6 +1153,7 @@ void CultivationProcessor::spawnGrowthGroups()
 			monster->joiningPercentage = 0;
 			monster->initialCharacter = CGCreature::Character::SAVAGE;
 			monster->gainedArtifact = ArtifactID::NONE;
+			// 陨铁不放在妖兽身上：打赢时按击败方本局已拿的量另发（有上限，见 onWildVictory）
 			monster->resources[EGameResID::GOLD] = growth.goldFor(realm);
 			monster->addToSlot(SlotID(0), std::make_unique<CStackInstance>(&gameHandler->gameInfo(), creature, units));
 			gameHandler->newObject(object, PlayerColor::NEUTRAL);
@@ -1128,14 +1162,41 @@ void CultivationProcessor::spawnGrowthGroups()
 			spawned++;
 			const bool isRelaxed = index >= strict[zone].size();
 			spawnedRelaxed += isRelaxed ? 1 : 0;
-			logGlobal->info("Cultivation growth: day %d zone %d spawn %s x%d realm %d at %s, gold %d%s", day, zone,
-				type->getJsonKey(), units, realm, pos.toString(), growth.goldFor(realm), isRelaxed ? ", relaxed" : "");
+			logGlobal->info("Cultivation growth: day %d zone %d spawn %s x%d realm %d at %s, gold %d, yuntie %d%s", day, zone,
+				type->getJsonKey(), units, realm, pos.toString(), growth.goldFor(realm), growth.yuntieFor(realm), isRelaxed ? ", relaxed" : "");
 		}
 		const auto & counts = filterCounts[zone];
 		logGlobal->info("Cultivation growth: day %d zone %d (%d-%d) alive %d removed %d spawned %d (relaxed %d), candidates strict %d relaxed %d (zone tiles %d, free %d)",
 			day, zone, zones.pairs[zone].first, zones.pairs[zone].second, alive, removed[zone], spawned, spawnedRelaxed,
 			counts[3], counts[2] - counts[3], counts[0], counts[1]);
 	}
+}
+
+void CultivationProcessor::onWildVictory(const CGHeroInstance * hero, const CArmedInstance * monster)
+{
+	if(!hero || !monster || !CultivationLogic::isGrowthGroup(monster))
+		return;
+	auto r = rules();
+	const PlayerColor player = hero->getOwner();
+	const PlayerState * ps = gameHandler->gameInfo().getPlayerState(player, false);
+	if(!ps)
+		return;
+	const int realm = CultivationLogic::growthGroupRealm(monster);
+	const int drop = r->wildGrowth.yuntieFor(realm);
+	if(drop <= 0)
+		return;
+	const int amount = CultivationLogic::growthYuntieReward(gameHandler->gameInfo(), player, monster);
+	SectCultivationState state = ps->cultivation;
+	if(amount > 0)
+	{
+		ResourceSet reward;
+		reward[r->wildGrowth.yuntieResource] = amount;
+		gameHandler->giveResources(player, reward);
+		state.growthYuntie += amount;
+		sendSect(player, state);
+	}
+	logGlobal->info("Cultivation growth yuntie: player %d hero %s day %d, realm %d, +%d (drop %d, total %d/%d)", player.getNum(), hero->getNameTextID(),
+		gameHandler->gameInfo().getCalendar().getCurrentDay(), realm, amount, drop, state.growthYuntie, r->wildGrowth.yuntieCap);
 }
 
 void CultivationProcessor::onHeroMoved(const CGHeroInstance * hero)
