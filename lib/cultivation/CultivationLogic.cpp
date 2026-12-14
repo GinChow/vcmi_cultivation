@@ -679,11 +679,28 @@ int CultivationLogic::nearestEnemyHeroDistance(const IGameInfoCallback & cb, con
 	return best;
 }
 
-bool CultivationLogic::aiSeclusionSafe(const IGameInfoCallback & cb, const CGTownInstance * town)
+bool CultivationLogic::aiSeclusionSafe(const IGameInfoCallback & cb, const CGTownInstance * town, const CGHeroInstance * hero)
 {
 	// 2026-12-14 P4：80 天三局里，开始闭关时 10 格内有敌方英雄的 9 次中 3 次被迫出关，其余 37 次中 2 次
-	const int distance = nearestEnemyHeroDistance(cb, town);
-	return distance < 0 || distance > AI_SECLUSION_ENEMY_DISTANCE;
+	if(!town || !hero)
+		return true;
+	const int3 at = town->visitablePos();
+	const uint64_t defenders = hero->getArmyStrength() + town->getArmyStrength();
+	for(const auto & color : PlayerColor::ALL_PLAYERS())
+	{
+		const PlayerState * ps = cb.getPlayerState(color, false);
+		if(!ps || cb.getPlayerRelations(color, town->getOwner()) != PlayerRelations::ENEMIES)
+			continue;
+		for(const auto * enemy : ps->getHeroes())
+		{
+			const int3 pos = enemy->visitablePos();
+			if(pos.z != at.z || std::max(std::abs(pos.x - at.x), std::abs(pos.y - at.y)) > AI_SECLUSION_ENEMY_DISTANCE)
+				continue;
+			if(enemy->getArmyStrength() * 100 >= defenders * AI_SECLUSION_ENEMY_STRENGTH_PERCENT)
+				return false;
+		}
+	}
+	return true;
 }
 
 std::string CultivationLogic::realmName(int realm)

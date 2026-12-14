@@ -56,6 +56,7 @@ struct DLL_EXPORT EvaluationContext
 	float closestWayRatio;
 	float armyLossRatio;
 	float armyReward;
+	float breakthroughReward; // 闭关突破的价值（也计入 armyReward），只有 SeclusionBehavior 的任务有
 	uint64_t armyGrowth;
 	int32_t goldReward;
 	int32_t goldCost;
@@ -112,6 +113,7 @@ public:
 		BUILDINGS = 0,
 		INSTAKILL,
 		INSTADEFEND,
+		SECLUSION, // 修仙英雄修为已满，回本宗城镇闭关突破（P4，Behaviors/SeclusionBehavior.h）
 		KILL,
 		ONE_WAY_PORTAL_PROBE,
 		ESCAPE,

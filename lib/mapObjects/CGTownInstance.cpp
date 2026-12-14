@@ -429,7 +429,7 @@ void CGTownInstance::offerSeclusion(IGameEventCallback & gameEvents, const CGHer
 		return;
 	if(!owner->isHuman())
 	{
-		if(CultivationLogic::aiSeclusionSafe(*cb, this))
+		if(CultivationLogic::aiSeclusionSafe(*cb, this, h))
 			startSeclusion(gameEvents, h);
 		return;
 	}

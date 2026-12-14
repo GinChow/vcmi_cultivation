@@ -68,8 +68,21 @@ TResources SeclusionBehavior::reservation(const Nullkiller * aiNk)
 	return TResources();
 }
 
+bool SeclusionBehavior::townThreatened(const Nullkiller * aiNk, const CGTownInstance * town)
+{
+	const auto & threat = aiNk->dangerHitMap->getTileThreat(town->visitablePos()).fastestDanger;
+	return threat.danger > 0 && threat.turn <= 1;
+}
+
+bool SeclusionBehavior::wantsToStay(const Nullkiller * aiNk, const CGHeroInstance * hero, const CGTownInstance * town)
+{
+	return hero->getVisitedTown() != town || townThreatened(aiNk, town);
+}
+
 Goals::TGoalVec SeclusionBehavior::decompose(const Nullkiller * aiNk) const
 {
+	// 修为已满、钱够的英雄回本宗城镇停一回合，回合开始时 CultivationProcessor::autoManage 让它闭关（或进城时直接闭关）。
+	// 任务在 PriorityEvaluator 的 SECLUSION 档评分：只让“眼前能拿下的城和英雄”“马上要被打的城”排在它前面
 	Goals::TGoalVec tasks;
 	const auto resources = aiNk->cc->getResourceAmount();
 	std::vector<AIPath> paths;
@@ -80,7 +93,7 @@ Goals::TGoalVec SeclusionBehavior::decompose(const Nullkiller * aiNk) const
 		for(const auto * hero : aiNk->cc->getHeroesInfo())
 		{
 			auto cost = breakthroughCost(aiNk, hero, town);
-			if(readyForBreakthrough(aiNk, hero) && cost && resources.canAfford(*cost) && hero->getVisitedTown() != town)
+			if(readyForBreakthrough(aiNk, hero) && cost && resources.canAfford(*cost) && wantsToStay(aiNk, hero, town))
 				anyReady = true;
 		}
 		if(!anyReady)
@@ -91,10 +104,10 @@ Goals::TGoalVec SeclusionBehavior::decompose(const Nullkiller * aiNk) const
 		{
 			const CGHeroInstance * hero = path.targetHero;
 			auto cost = breakthroughCost(aiNk, hero, town);
-			if(!readyForBreakthrough(aiNk, hero) || !cost || !resources.canAfford(*cost))
+			if(!readyForBreakthrough(aiNk, hero) || !cost || !resources.canAfford(*cost) || !wantsToStay(aiNk, hero, town))
 				continue;
-			// 只走英雄本人（不经他人接力），城门口没人挡着
-			if(path.getFirstBlockedAction() || path.exchangeCount > 0 || path.heroArmy != hero)
+			// 只走英雄本人（exchangeCount 1 = 只有自己，不经他人接力），路上没有挡路的守卫，城门口没人
+			if(path.getFirstBlockedAction() || path.exchangeCount > 1 || path.heroArmy != hero)
 				continue;
 			if(town->getVisitingHero() && town->getVisitingHero() != hero)
 				continue;

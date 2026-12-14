@@ -48,6 +48,10 @@ namespace Goals
 		static std::optional<TResources> breakthroughCost(const Nullkiller * aiNk, const CGHeroInstance * hero, const CGTownInstance * town);
 		/// 回合开始时为突破预留的资源：境界最高的一名待突破英雄的费用（一次只攒一份，免得把建设全停掉）
 		static TResources reservation(const Nullkiller * aiNk);
+		/// 这座城下一回合内会被敌人打到（DangerHitMap）。待突破的英雄已经在城里时留下守城，等敌人走了服务器再让它闭关
+		static bool townThreatened(const Nullkiller * aiNk, const CGTownInstance * town);
+		/// 这名英雄回这座城闭关值得做：不在城里，或者在城里但城马上要被打（留下守城）
+		static bool wantsToStay(const Nullkiller * aiNk, const CGHeroInstance * hero, const CGTownInstance * town);
 	};
 }
 }

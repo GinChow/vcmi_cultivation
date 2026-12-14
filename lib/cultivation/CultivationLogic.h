@@ -169,9 +169,12 @@ public:
 	static ResourceSet breakthroughCost(const CGHeroInstance * hero, const CGTownInstance * town);
 	/// 离这座城最近的敌方英雄（同一层，按格的切比雪夫距离）；没有时 -1。闭关日志用，看电脑是不是在前线吃紧时闭关（P4）
 	static int nearestEnemyHeroDistance(const IGameInfoCallback & cb, const CGTownInstance * town);
-	/// 电脑玩家闭关前的前线检查：AI_SECLUSION_ENEMY_DISTANCE 格内有敌方英雄时先不闭关（城被打就得出关，闭关费用作废），之后的回合再试
+	/// 电脑玩家闭关前的前线检查（城被打就得出关，闭关费用作废）：AI_SECLUSION_ENEMY_DISTANCE 格内有敌方英雄、
+	/// 且它的军队不弱于守城一方（闭关英雄的军队 + 城中驻军）的 AI_SECLUSION_ENEMY_STRENGTH_PERCENT% 时先不闭关，之后的回合再试。
+	/// 只带几个兵的侦察英雄不算，免得前线附近的城长期闭不了关
 	static constexpr int AI_SECLUSION_ENEMY_DISTANCE = 10;
-	static bool aiSeclusionSafe(const IGameInfoCallback & cb, const CGTownInstance * town);
+	static constexpr int AI_SECLUSION_ENEMY_STRENGTH_PERCENT = 50;
+	static bool aiSeclusionSafe(const IGameInfoCallback & cb, const CGTownInstance * town, const CGHeroInstance * hero);
 	static int breakthroughTurns(const CultivationRules & rules, const CGHeroInstance * hero);
 	static ESeclusionCheck canStartSeclusion(const CGHeroInstance * hero, const CGTownInstance * town, const ResourceSet & available);
 	/// 招贤价格（灵石 + 英雄本流派主资源）；规则未启用英雄修为时为原版 2500 灵石

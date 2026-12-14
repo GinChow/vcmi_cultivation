@@ -110,7 +110,12 @@ void CultivationProcessor::onNewTurn(bool firstTurn, bool newWeek)
 	{
 		for(const auto & [color, state] : gameHandler->gameState().players)
 			if(color.isValidPlayer() && state.status == EPlayerStatus::INGAME)
+			{
 				advanceHeroes(color);
+				// 跑局核对用：每家每天的城镇、英雄数（看城池失守，P4）
+				logGlobal->info("Cultivation player: %d day %d towns %d heroes %d", color.getNum(), gameHandler->gameInfo().getCalendar().getCurrentDay(),
+					static_cast<int>(state.getTowns().size()), static_cast<int>(state.getHeroes().size()));
+			}
 	}
 
 	if(r->aiAutoManage)
@@ -695,7 +700,7 @@ void CultivationProcessor::autoManage(PlayerColor player)
 	if(!ps)
 		return;
 
-	// 闭关：修为已满、回合开始时站在本宗城镇的英雄，钱够就闭关突破（P2）；附近有敌方英雄时先不闭关（P4，aiSeclusionSafe）
+	// 闭关：修为已满、回合开始时站在本宗城镇的英雄，钱够就闭关突破（P2）；附近有够强的敌方英雄时先不闭关（P4，aiSeclusionSafe）
 	if(r->heroCultivationEnabled())
 	{
 		for(const auto * hero : ps->getHeroes())
@@ -703,7 +708,7 @@ void CultivationProcessor::autoManage(PlayerColor player)
 			const CGTownInstance * town = CultivationLogic::heroSectTown(hero);
 			const PlayerState * fresh = gameHandler->gameInfo().getPlayerState(player, false);
 			if(town && CultivationLogic::canStartSeclusion(hero, town, fresh->resources) == CultivationLogic::ESeclusionCheck::OK
-				&& CultivationLogic::aiSeclusionSafe(gameHandler->gameInfo(), town))
+				&& CultivationLogic::aiSeclusionSafe(gameHandler->gameInfo(), town, hero))
 				startSeclusion(hero, town);
 		}
 	}

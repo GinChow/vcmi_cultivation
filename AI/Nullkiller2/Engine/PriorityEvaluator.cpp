@@ -80,6 +80,7 @@ EvaluationContext::EvaluationContext(const Nullkiller* aiNk)
 	goldReward(0),
 	goldCost(0),
 	armyReward(0),
+	breakthroughReward(0),
 	armyLossRatio(0),
 	heroRole(HeroRole::SCOUT),
 	turn(0),
@@ -459,7 +460,7 @@ uint64_t RewardEvaluator::townArmyGrowth(const CGTownInstance * town) const
 float RewardEvaluator::getBreakthroughArmyReward(const CGHeroInstance * hero, const CGTownInstance * town) const
 {
 	static constexpr float BREAKTHROUGH_MIN_REWARD = 10000;
-	if(!hero || hero->getVisitedTown() == town || !Goals::SeclusionBehavior::readyForBreakthrough(aiNk, hero))
+	if(!hero || !Goals::SeclusionBehavior::readyForBreakthrough(aiNk, hero) || !Goals::SeclusionBehavior::wantsToStay(aiNk, hero, town))
 		return 0;
 	const auto cost = Goals::SeclusionBehavior::breakthroughCost(aiNk, hero, town);
 	if(!cost || !aiNk->cc->getResourceAmount().canAfford(*cost))
@@ -1003,7 +1004,9 @@ public:
 
 		// 修仙英雄回城闭关突破（P4，Behaviors/SeclusionBehavior.h）：突破后肉身四项翻倍、四维 +5、学新功法，
 		// 按英雄所带军队的价值计（至少 BREAKTHROUGH_MIN_REWARD），钱不够时不加（SeclusionBehavior 只在够钱时给任务）
-		evaluationContext.armyReward += evaluationContext.evaluator.getBreakthroughArmyReward(stayAtTown.getHero(), stayAtTown.town);
+		const float breakthrough = evaluationContext.evaluator.getBreakthroughArmyReward(stayAtTown.getHero(), stayAtTown.town);
+		evaluationContext.armyReward += breakthrough;
+		evaluationContext.breakthroughReward += breakthrough;
 
 		if (vstd::isAlmostZero(evaluationContext.armyReward))
 			evaluationContext.isDefend = true;
@@ -1608,6 +1611,17 @@ float PriorityEvaluator::evaluate(
 					score *= evaluationContext.closestWayRatio;
 					score = evaluateMovement(score, evaluationContext.movementCost);
 				}
+				break;
+			}
+			case SECLUSION: // 修为已满的英雄回本宗城镇闭关：排在“眼前能拿下的城和英雄”“马上要被打的城”之后、其他一切之前（P4）
+			{
+				if(evaluationContext.breakthroughReward <= 0)
+					return 0;
+				if(evaluationContext.enemyHeroDangerRatio > maxEnemyDangerRatio && !amIWithoutCastle)
+					return 0;
+				if(maxWillingToLoseForTask - evaluationContext.armyLossRatio < 0)
+					return 0;
+				score = evaluateMovement(evaluationContext.breakthroughReward, evaluationContext.movementCost);
 				break;
 			}
 			case KILL: //Take towns / kill heroes that are further away
