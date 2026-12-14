@@ -417,7 +417,8 @@ static TUpdaterPtr parseUpdater(const JsonNode & updaterJson)
 			{"CULTIVATION_HERO_BODY_HEALTH", std::make_shared<CultivationHeroBodyUpdater>(CultivationHeroBodyUpdater::EStat::HEALTH)},
 			{"CULTIVATION_HERO_BODY_DAMAGE", std::make_shared<CultivationHeroBodyUpdater>(CultivationHeroBodyUpdater::EStat::DAMAGE)},
 			{"CULTIVATION_HERO_BODY_DEFENSE", std::make_shared<CultivationHeroBodyUpdater>(CultivationHeroBodyUpdater::EStat::DEFENSE)},
-			{"CULTIVATION_HERO_BODY_REALM", std::make_shared<CultivationHeroBodyUpdater>(CultivationHeroBodyUpdater::EStat::REALM)}
+			{"CULTIVATION_HERO_BODY_REALM", std::make_shared<CultivationHeroBodyUpdater>(CultivationHeroBodyUpdater::EStat::REALM)},
+			{"CULTIVATION_HERO_BODY_POWER", std::make_shared<CultivationHeroBodyUpdater>(CultivationHeroBodyUpdater::EStat::POWER)}
 	};
 
 	switch(updaterJson.getType())

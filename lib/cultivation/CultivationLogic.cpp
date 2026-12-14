@@ -555,10 +555,11 @@ CultivationLogic::HeroBodyStats CultivationLogic::heroBodyStats(const Cultivatio
 	const auto & standard = rules.realmStandard[realm];
 	const auto & f = rules.heroBody;
 	const auto roundHalfUp = [](double x){ return static_cast<int>(std::floor(x + 0.5 + 1e-9)); };
-	result.attack = roundHalfUp(standard.attack * f.attackScale * (1.0 + f.attackPercent / 100.0 * stats[0]));
-	result.hp = roundHalfUp(standard.hp * f.hpScale * (1.0 + f.hpPercent / 100.0 * stats[1]));
+	const double compensation = f.compensationFor(realm); // 低境界补偿只乘攻击、生命、法力三个基准，防御、灵力不乘
+	result.attack = roundHalfUp(standard.attack * f.attackScale * compensation * (1.0 + f.attackPercent / 100.0 * stats[0]));
+	result.hp = roundHalfUp(standard.hp * f.hpScale * compensation * (1.0 + f.hpPercent / 100.0 * stats[1]));
 	result.defense = std::max(0, roundHalfUp(standard.defense) + stats[1] + f.defenseOffset);
-	result.power = standard.attack * f.powerScale * (1.0 + f.powerPercent / 100.0 * stats[2]);
+	result.power = standard.attack * f.powerScale * compensation * (1.0 + f.powerPercent / 100.0 * stats[2]);
 	result.mana = rules.heroManaBase + rules.heroManaPerPoint * stats[3];
 	return result;
 }
@@ -571,6 +572,18 @@ CultivationLogic::HeroBodyStats CultivationLogic::heroBodyStats(const Cultivatio
 	for(int i = 0; i < 4; ++i)
 		stats[i] = hero->getPrimSkillLevel(PrimarySkill(i));
 	return heroBodyStats(rules, heroRealm(rules, hero), stats);
+}
+
+std::vector<SecondarySkill> CultivationLogic::heroTechniques(const CultivationRules & rules, int school, int fromRealm, int toRealm)
+{
+	std::vector<SecondarySkill> result;
+	auto it = rules.heroTechniques.find(school);
+	if(it == rules.heroTechniques.end())
+		return result;
+	for(const auto & [realm, skills] : it->second)
+		if(realm >= fromRealm && realm <= toRealm)
+			result.insert(result.end(), skills.begin(), skills.end());
+	return result;
 }
 
 bool CultivationLogic::heroCultivates(const CultivationRules & rules, const CGHeroInstance * hero)

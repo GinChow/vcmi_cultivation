@@ -54,6 +54,8 @@ public:
 	static int heroSchool(const CultivationRules & rules, const CGHeroInstance * hero);
 	/// 英雄境界：骨架按等级推，每 heroLevelsPerRealm 级一境，Lv1 为炼气，封顶化神
 	static int heroRealm(const CultivationRules & rules, const CGHeroInstance * hero);
+	/// 功法解锁表里 fromRealm..toRealm（含两端）各境界的功法（《英雄技能体系》第三节），按境界顺序
+	static std::vector<SecondarySkill> heroTechniques(const CultivationRules & rules, int school, int fromRealm, int toRealm);
 	static int maxHeroRealm(const IGameInfoCallback & cb, PlayerColor player);
 	static int maxLibraryLevel(const IGameInfoCallback & cb, PlayerColor player);
 	static int researchSlots(const IGameInfoCallback & cb, PlayerColor player);

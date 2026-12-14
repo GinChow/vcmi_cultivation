@@ -14,6 +14,7 @@
 #include "../../lib/callback/GameRandomizer.h"
 #include "../../lib/CCreatureHandler.h"
 #include "../../lib/CPlayerState.h"
+#include "../../lib/CSkillHandler.h"
 #include "../../lib/GameLibrary.h"
 #include "../../lib/entities/ResourceTypeHandler.h"
 #include "../../lib/texts/MetaString.h"
@@ -980,7 +981,18 @@ void CultivationProcessor::breakthrough(const CGHeroInstance * hero)
 		hero->getPrimSkillLevel(PrimarySkill::ATTACK), hero->getPrimSkillLevel(PrimarySkill::DEFENSE),
 		hero->getPrimSkillLevel(PrimarySkill::SPELL_POWER), hero->getPrimSkillLevel(PrimarySkill::KNOWLEDGE));
 
-	// %s突破%s！四维 +%d（%s）。（9.4；“领悟功法”随 P3 功法一起加）
+	// 突破自动学会新境界的功法（《英雄技能体系》第三节、E6）
+	std::vector<SecondarySkill> learned;
+	for(const auto & skill : CultivationLogic::heroTechniques(*r, CultivationLogic::heroSchool(*r, hero), realm, realm))
+	{
+		if(hero->getSecSkillLevel(skill) > 0)
+			continue;
+		gameHandler->changeSecSkill(hero, skill, MasteryLevel::BASIC, ChangeValueMode::ABSOLUTE);
+		learned.push_back(skill);
+		logGlobal->info("Cultivation hero: %s learned technique %s (realm %d)", hero->getNameTextID(), skill.toSkill()->getJsonKey(), realm);
+	}
+
+	// %s突破%s！四维 +%d（%s）。领悟功法：%s。（9.4；没有新功法时省略后半句）
 	static const std::array<std::string, 4> statNames = {"武力", "体魄", "神识", "灵蕴"};
 	std::string detail;
 	for(int g = 0; g < 4; ++g)
@@ -989,6 +1001,17 @@ void CultivationProcessor::breakthrough(const CGHeroInstance * hero)
 	MetaString text;
 	text.appendTextID(hero->getNameTextID());
 	text.appendRawString("突破" + CultivationLogic::realmName(realm) + "！四维 +" + std::to_string(points) + "（" + detail + "）。");
+	if(!learned.empty())
+	{
+		text.appendRawString("领悟功法：");
+		for(size_t i = 0; i < learned.size(); ++i)
+		{
+			if(i > 0)
+				text.appendRawString("、");
+			text.appendTextID(learned[i].toSkill()->getNameTextID());
+		}
+		text.appendRawString("。");
+	}
 	notify(hero->getOwner(), text);
 }
 

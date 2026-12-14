@@ -489,6 +489,11 @@ void CGHeroInstance::initHero(IGameRandomizer & gameRandomizer, bool isFake)
 		mapLevel.reset();
 		exp = 0;
 		level = 1 + (cultivationRules->heroRecruitRealm - 1) * cultivationRules->heroLevelsPerRealm;
+		// 功法（《英雄技能体系》第三节、E6）：招入时给齐当前境界及以下的功法，学会 = 入门（技能等级 1）
+		const int school = CultivationLogic::heroSchool(*cultivationRules, this);
+		for(const auto & skill : CultivationLogic::heroTechniques(*cultivationRules, school, 0, CultivationLogic::heroRealm(*cultivationRules, this)))
+			if(getSecSkillLevel(skill) == 0)
+				secSkills.emplace_back(skill, MasteryLevel::BASIC);
 	}
 	else if(mapLevel.has_value())
 	{

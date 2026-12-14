@@ -236,6 +236,26 @@ CultivationRules::CultivationRules(const JsonNode & config)
 			heroBody.powerScale = body["powerScale"].Float();
 			heroBody.powerPercent = body["powerPercent"].Float();
 			heroBody.defenseOffset = static_cast<int>(body["defenseOffset"].Integer());
+			for(const auto & factor : body["compensation"].Vector())
+				heroBody.compensation.push_back(factor.isNull() ? 1.0 : factor.Float());
+		}
+		for(const auto & [schoolKey, realms] : heroes["techniques"].Struct())
+		{
+			const int school = std::atoi(schoolKey.c_str());
+			for(const auto & [realmKey, skills] : realms.Struct())
+			{
+				const int realm = std::atoi(realmKey.c_str());
+				for(const auto & skill : skills.Vector())
+				{
+					auto id = lookup("secondarySkill", skill.String());
+					if(!id)
+					{
+						logMod->error("Cultivation rules: unknown technique '%s'", skill.String());
+						continue;
+					}
+					heroTechniques[school][realm].push_back(SecondarySkill(*id));
+				}
+			}
 		}
 	}
 

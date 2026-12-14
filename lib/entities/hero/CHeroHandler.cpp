@@ -325,7 +325,11 @@ void CHeroHandler::loadHeroSpecialty(CHero * hero, const JsonNode & node) const
 	}
 
 	for(const auto & keyValue : specialtyNode["bonuses"].Struct())
+	{
+		if(keyValue.second.isNull()) // 模组用 null 删掉原版专长里的某条加成（修仙宗门换成流派专精）
+			continue;
 		hero->specialty.push_back(prepSpec(JsonUtils::parseBonus(keyValue.second, hero->getSpecialtyBonusTextID(keyValue.first))));
+	}
 }
 
 void CHeroHandler::loadExperience()

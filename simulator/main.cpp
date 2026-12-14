@@ -10,6 +10,13 @@
 #include "lib/callback/GameRandomizer.h"
 #include "lib/callback/IClient.h"
 #include "lib/gameState/CGameState.h"
+#include "lib/logging/CBasicLogConfigurator.h"
+#include "lib/CConsoleHandler.h"
+#include "lib/CBonusTypeHandler.h"
+#include "lib/bonuses/BonusSelector.h"
+#include "lib/modding/IdentifierStorage.h"
+#include "lib/spells/CSpellHandler.h"
+#include "lib/spells/ISpellMechanics.h"
 #include "lib/mapObjects/CGHeroInstance.h"
 #include "lib/mapping/CMap.h"
 #include "lib/mapping/CMapService.h"
@@ -56,6 +63,30 @@ class Simulation final : public IGameServer, public IClient
 	JsonNode mana;
 	JsonNode damageEvents;
 	int packetSequence = 0;
+	JsonNode testOptions; ///< 场景里的 "test" 段：给单位加测试用的加成等（P3 验证用）
+
+	/// 单位身上与修仙战斗有关的临时状态（破绽、金汤、护盾、震地、封术、冷却等），按加成类型名合计数值。2026-12-14 · Claude（P3 验证用）
+	static JsonNode cultivationMarks(const battle::Unit * unit)
+	{
+		static const std::set<std::string> watched = {
+			"CULTIVATION_FLAW", "CULTIVATION_GOLDEN", "CULTIVATION_SHIELD", "CULTIVATION_QUAKE_WEAK", "CULTIVATION_SILENCE",
+			"CULTIVATION_TECHNIQUE_COOLDOWN", "CULTIVATION_SEAL_MARK", "CULTIVATION_SWORD_MARK", "CULTIVATION_SUBSTITUTE", "CULTIVATION_ELIXIR",
+			"CULTIVATION_DEFENSE", "CULTIVATION_REALM", "CULTIVATION_HERO_POWER"};
+		JsonNode result;
+		result.setType(JsonNode::JsonType::DATA_STRUCT);
+		if(!unit)
+			return result;
+		const auto bonuses = unit->getBonuses(Selector::all); // 先存住指针：直接在 range-for 里解引用临时 shared_ptr 会悬空
+		for(const auto & bonus : *bonuses)
+		{
+			std::string name = LIBRARY->bth->bonusToString(bonus->type);
+			if(name.find(':') != std::string::npos)
+				name = name.substr(name.find(':') + 1);
+			if(watched.count(name))
+				result[name].Integer() += bonus->val;
+		}
+		return result;
+	}
 
 	JsonNode describeDamage(const BattleStackAttacked & hit, const std::string & kind, int fallbackSource = -1) const
 	{
@@ -79,6 +110,31 @@ class Simulation final : public IGameServer, public IClient
 		row["health_before"].Integer() = target->getAvailableHealth();
 		row["count_before"].Integer() = target->getCount();
 		row["reported_damage"].Integer() = hit.damageAmount;
+		row["target_hex"].Integer() = target->getPosition().toInt();
+		row["source_hex"].Integer() = source ? source->getPosition().toInt() : -1;
+		row["source_count"].Integer() = source ? source->getCount() : 0;
+		row["target_marks"] = cultivationMarks(target);
+		row["source_marks"] = cultivationMarks(source);
+		// 原版攻防里不来自英雄的部分（防御姿态等）；伤害公式扣掉了来自英雄的四维（sectFormula.lua）
+		const auto ownPrimary = [](const battle::Unit * unit, PrimarySkill skill)
+		{
+			if(!unit)
+				return 0;
+			int total = unit->valOfBonuses(Selector::typeSubtype(BonusType::PRIMARY_SKILL, BonusSubtypeID(skill)));
+			for(BonusSource source : {BonusSource::HERO_BASE_SKILL, BonusSource::ARTIFACT, BonusSource::ARTIFACT_INSTANCE, BonusSource::SECONDARY_SKILL, BonusSource::HERO_SPECIAL, BonusSource::CAMPAIGN_BONUS})
+				total -= unit->valOfBonuses(Selector::typeSubtype(BonusType::PRIMARY_SKILL, BonusSubtypeID(skill)).And(Selector::sourceTypeSel(source)));
+			return total;
+		};
+		row["source_attack"].Integer() = ownPrimary(source, PrimarySkill::ATTACK);
+		row["target_defense"].Integer() = ownPrimary(target, PrimarySkill::DEFENSE);
+		for(BattleSide side : {BattleSide::ATTACKER, BattleSide::DEFENDER})
+		{
+			int hex = -1;
+			for(const auto * unit : battle.battleGetAllUnits(false))
+				if(unit->unitSide() == side && unit->alive() && unit->unitSlot() == SlotID::COMMANDER_SLOT_PLACEHOLDER)
+					hex = unit->getPosition().toInt();
+			row["bodies"].Vector().emplace_back(hex);
+		}
 		return row;
 	}
 
@@ -95,6 +151,11 @@ class Simulation final : public IGameServer, public IClient
 			row["count"].Integer() = unit->getCount();
 			row["health"].Integer() = unit->getAvailableHealth();
 			row["hex"].Integer() = unit->getPosition().toInt();
+			row["alive"].Bool() = unit->alive();
+			for(const auto & hex : unit->getHexes())
+				row["hexes"].Vector().emplace_back(hex.toInt());
+			row["summoned"].Bool() = unit->isSummoned();
+			row["marks"] = cultivationMarks(unit.get());
 			snapshot.Vector().push_back(row);
 		}
 		return snapshot;
@@ -154,6 +215,14 @@ public:
 			event["hero"].Bool() = cast->castByHero;
 			const auto * active = gs->currentBattles.front()->battleActiveUnit();
 			event["active_unit"].Integer() = active ? static_cast<int>(active->unitId()) : -1;
+			event["active_hex"].Integer() = active ? active->getPosition().toInt() : -1;
+			event["active_marks"] = cultivationMarks(active);
+			event["units"] = unitSnapshot(*gs->currentBattles.front());
+			event["mana_before"].Integer() = gs->currentBattles.front()->getSideHero(cast->side)->mana;
+			event["packet"].Integer() = packetSequence;
+			event["tile"].Integer() = cast->tile.toInt();
+			for(const auto & id : cast->affectedCres)
+				event["affected"].Vector().emplace_back(static_cast<int>(id));
 			spells.Vector().push_back(event);
 		}
 		gs->apply(pack);
@@ -172,6 +241,73 @@ public:
 		if(!gs->currentBattles.empty())
 			rounds = std::max(rounds, gs->currentBattles.front()->getRound());
 	}
+
+	/// 英雄能放的法术（肉身行动时记录，核对冷却、封术、灵力用）。2026-12-14 · Claude
+	static JsonNode castableSpells(const BattleInfo & battle, const CGHeroInstance * hero)
+	{
+		JsonNode result;
+		result.setType(JsonNode::JsonType::DATA_VECTOR);
+		if(!hero)
+			return result;
+		for(const auto & spell : LIBRARY->spellh->objects)
+			if(spell && spell->isCombat() && !spell->isCreatureAbility() && hero->canCastThisSpell(spell.get())
+				&& spell->canBeCast(&battle, spells::Mode::HERO, hero))
+				result.Vector().emplace_back(spell->getJsonKey());
+		return result;
+	}
+
+	/// 每个可放的有目标功法，按引擎（含 Lua 射程判断）能选中的单位：单位功法试单位本身，落点功法试单位所在格。P3 射程核对用
+	static JsonNode castableTargets(const BattleInfo & battle, const CGHeroInstance * hero, const JsonNode & castable)
+	{
+		JsonNode result;
+		result.setType(JsonNode::JsonType::DATA_STRUCT);
+		for(const auto & key : castable.Vector())
+		{
+			const auto id = LIBRARY->identifiers()->getIdentifier(ModScope::scopeGame(), "spell", key.String(), true);
+			if(!id)
+				continue;
+			const CSpell * spell = SpellID(*id).toSpell();
+			spells::BattleCast cast(&battle, hero, spells::Mode::HERO, spell);
+			auto mechanics = spell->battleMechanics(&cast);
+			const auto types = mechanics->getTargetTypes();
+			if(types.empty() || types.front() == spells::AimType::NOTHING)
+				continue;
+			JsonNode & list = result[key.String()];
+			list.setType(JsonNode::JsonType::DATA_VECTOR);
+			for(const auto * unit : battle.battleGetAllUnits(false))
+			{
+				if(!unit->alive())
+					continue;
+				spells::Target target;
+				if(types.front() == spells::AimType::LOCATION)
+					target.emplace_back(unit->getPosition());
+				else
+					target.emplace_back(unit);
+				if(mechanics->canBeCastAt(target))
+					list.Vector().emplace_back(static_cast<int>(unit->unitId()));
+			}
+		}
+		return result;
+	}
+
+	/// "test": {"bodyBonuses": [{"side": 0, "type": "CULTIVATION_SILENCE", "val": 1}]}：开战后给该方英雄肉身加一条整场有效的加成
+	void applyTestOptions(BattleInfo & battle)
+	{
+		for(const auto & entry : testOptions["bodyBonuses"].Vector())
+		{
+			const auto side = static_cast<BattleSide>(entry["side"].Integer());
+			auto type = LIBRARY->identifiers()->getIdentifier(ModScope::scopeGame(), "bonus", entry["type"].String(), false);
+			if(!type)
+				throw std::runtime_error("Unknown test bonus type " + entry["type"].String());
+			for(const auto & stack : battle.stacks)
+				if(stack->unitSide() == side && stack->unitSlot() == SlotID::COMMANDER_SLOT_PLACEHOLDER)
+					stack->addNewBonus(std::make_shared<Bonus>(BonusDuration::ONE_BATTLE, BonusType(*type), BonusSource::OTHER,
+						static_cast<int>(entry["val"].Integer()), BonusSourceID()));
+		}
+	}
+
+public:
+	void setTestOptions(const JsonNode & options) { testOptions = options; }
 
 	JsonNode run(const BattleOnlyModeStartInfo & scenario, int seed, int maxRounds)
 	{
@@ -203,6 +339,7 @@ public:
 		handler->battles->startBattle(heroes.at(0), heroes.at(1));
 		auto * battle = gs->currentBattles.front().get();
 		const BattleID id = battle->getBattleID();
+		applyTestOptions(*battle);
 		for(int i = 0; i < 2; ++i)
 		{
 			callbacks[i] = std::make_shared<CBattleCallback>(PlayerColor(i), this);
@@ -233,6 +370,19 @@ public:
 			event["side"].Integer() = side;
 			event["unit"].Integer() = active->unitId();
 			event["action"].Integer() = static_cast<int>(action.actionType);
+			if(active->unitSlot() == SlotID::COMMANDER_SLOT_PLACEHOLDER)
+			{
+				const auto * hero = battle->getSideHero(active->unitSide());
+				event["castable"] = castableSpells(*battle, hero);
+				event["targets"] = castableTargets(*battle, hero, event["castable"]);
+				if(!event["targets"].Struct().empty())
+					event["units"] = unitSnapshot(*battle);
+				event["mana"].Integer() = hero ? hero->mana : 0;
+				event["hex"].Integer() = active->getPosition().toInt();
+				event["marks"] = cultivationMarks(active);
+				if(action.actionType == EActionType::HERO_SPELL)
+					event["spell"].String() = action.spell.hasValue() ? action.spell.toSpell()->getJsonKey() : "";
+			}
 			events.Vector().push_back(event);
 			++actions;
 			if(!handler->battles->makePlayerBattleAction(id, player, action))
@@ -286,6 +436,15 @@ int main(int argc, char ** argv)
 		if(seed < 1 || count < 1 || count > 100000 || maxRounds < 1 || maxRounds > 10000 || seed > INT_MAX - count)
 			throw std::runtime_error("Invalid seed, count or round limit");
 		auto node = readJson(argv[1]);
+		// 环境变量 BATTLE_SIM_LOG=文件路径 时把引擎日志（含 Lua 报错）写到这个文件；默认不写日志（2026-12-14 · Claude）
+		std::unique_ptr<CConsoleHandler> console;
+		std::unique_ptr<CBasicLogConfigurator> logConfigurator;
+		if(const char * logPath = std::getenv("BATTLE_SIM_LOG"))
+		{
+			console = std::make_unique<CConsoleHandler>();
+			logConfigurator = std::make_unique<CBasicLogConfigurator>(boost::filesystem::path(logPath), console.get());
+			logConfigurator->configureDefault();
+		}
 		GameLibrary library;
 		LIBRARY = &library;
 		// 模组列表默认旧的 cultivation；环境变量 BATTLE_SIM_MODS（逗号分隔）可换成别的组合，
@@ -321,6 +480,7 @@ int main(int argc, char ** argv)
 		for(int i = 0; i < count; ++i)
 		{
 			Simulation simulation;
+			simulation.setTestOptions(node["test"]);
 			auto line = simulation.run(scenario, seed + i, maxRounds).toCompactString();
 			// JsonWriter 会美化复杂节点；字符串内换行已转义，可去掉排版换行。
 			std::erase(line, '\n');

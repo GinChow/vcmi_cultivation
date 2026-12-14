@@ -141,7 +141,8 @@ public:
 
 /// 修仙英雄肉身（2026-12-14，Claude，《英雄技能体系 v0.1》5.1）：肉身兵种只写炼气、四维全 0 的底数，
 /// 这个更新器在肉身（指挥官）身上按所属英雄的境界与四维算出数值：
-/// HEALTH、DAMAGE 返回“应有值 − 兵种底数”的差额，DEFENSE 返回肉身防御，REALM 返回英雄境界。公式见 CultivationLogic::heroBodyStats。
+/// HEALTH、DAMAGE 返回“应有值 − 兵种底数”的差额，DEFENSE 返回肉身防御，REALM 返回英雄境界，
+/// POWER 返回肉身法力 P（取整，功法 Lua 按它算伤害、护盾）。公式见 CultivationLogic::heroBodyStats。
 class DLL_LINKAGE CultivationHeroBodyUpdater : public IUpdater
 {
 public:
@@ -150,7 +151,8 @@ public:
 		HEALTH,
 		DAMAGE,
 		DEFENSE,
-		REALM
+		REALM,
+		POWER
 	};
 
 	EStat stat = EStat::HEALTH;

@@ -146,7 +146,17 @@ bool BattleActionProcessor::doHeroSpellAction(const CBattleInfoCallback & battle
 		return false;
 	}
 
-	parameters.cast(gameHandler->spellcastEnvironment(), ba.getTarget(&battle));
+	// 有目标的功法核对目标：修仙功法的射程（按英雄肉身位置算）写在法术效果的 Lua 里，
+	// 不核对的话射程外的目标也能放，白扣灵力、白挂冷却。只管特殊法术（功法），原版法术维持原来的不核对。2026-12-14 Claude，《英雄技能体系》E7
+	const battle::Target target = ba.getTarget(&battle);
+	const auto targetTypes = m->getTargetTypes();
+	if(s->isSpecial() && !targetTypes.empty() && targetTypes.front() != spells::AimType::NOTHING && !target.empty() && !m->canBeCastAt(target, problem))
+	{
+		logGlobal->warn("Spell %s cannot be cast by %s at this target!", s->getJsonKey(), h->getNameTextID());
+		return false;
+	}
+
+	parameters.cast(gameHandler->spellcastEnvironment(), target);
 	gameHandler->useChargeBasedSpell(h->id, ba.spell);
 
 	return true;

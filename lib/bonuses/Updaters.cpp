@@ -242,6 +242,9 @@ std::shared_ptr<Bonus> CultivationHeroBodyUpdater::createUpdatedBonus(const std:
 		case EStat::REALM:
 			newBonus->val = CultivationLogic::heroRealm(*rules, hero);
 			break;
+		case EStat::POWER:
+			newBonus->val = static_cast<int>(std::floor(body.power + 0.5));
+			break;
 	}
 	return newBonus;
 }
@@ -259,6 +262,7 @@ JsonNode CultivationHeroBodyUpdater::toJsonNode() const
 		case EStat::DAMAGE: return JsonNode("CULTIVATION_HERO_BODY_DAMAGE");
 		case EStat::DEFENSE: return JsonNode("CULTIVATION_HERO_BODY_DEFENSE");
 		case EStat::REALM: return JsonNode("CULTIVATION_HERO_BODY_REALM");
+		case EStat::POWER: return JsonNode("CULTIVATION_HERO_BODY_POWER");
 	}
 	return JsonNode();
 }
