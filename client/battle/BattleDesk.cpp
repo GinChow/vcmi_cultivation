@@ -9,6 +9,7 @@
  */
 #include "StdInc.h"
 #include "BattleDesk.h"
+#include "../windows/cultivation/CultivationWindows.h"
 
 #include "BattleInterface.h"
 
@@ -395,7 +396,7 @@ void BattleDesk::buildInkPortrait()
 		const Point disk = inkLevelDisk ? inkLevelDisk->pos.dimensions() : Point();
 		const Point at = WidgetLayout::point(level, Point()) + disk / 2;
 		inkLevel = std::make_shared<CLabel>(at.x, at.y, WidgetLayout::font(level["font"], FONT_TINY), ETextAlignment::CENTER,
-			WidgetLayout::color(level["color"], Colors::WHITE), std::to_string(hero->level));
+			WidgetLayout::color(level["color"], Colors::WHITE), CultivationUI::realmShort(hero)); // 修士写境界首字（P5）
 	}
 }
 
@@ -795,7 +796,7 @@ BattleEnemyBanner::BattleEnemyBanner(BattleInterface & owner, const JsonNode & l
 		const Point disk = levelDisk ? levelDisk->pos.dimensions() : Point();
 		const Point at = WidgetLayout::point(levelNode, Point()) + disk / 2;
 		level = std::make_shared<CLabel>(at.x, at.y, WidgetLayout::font(levelNode["font"], FONT_TINY), ETextAlignment::CENTER,
-			WidgetLayout::color(levelNode["color"], Colors::WHITE), std::to_string(hero->level));
+			WidgetLayout::color(levelNode["color"], Colors::WHITE), CultivationUI::realmShort(hero)); // 修士写境界首字（P5）
 	}
 
 	const auto & nameNode = config["name"];

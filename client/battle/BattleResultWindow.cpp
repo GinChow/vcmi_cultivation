@@ -26,6 +26,7 @@
 #include "../widgets/TextControls.h"
 #include "../widgets/VideoWidget.h"
 #include "../adventureMap/InkHud.h"
+#include "../windows/cultivation/CultivationWindows.h"
 #include "BattleInterface.h"
 #include "render/IImage.h"
 #include "../render/IRenderHandler.h"
@@ -586,9 +587,11 @@ std::string BattleResultWindow::sideSubtitle(const BattleResult & br, BattleSide
 			if(const auto * s = rules->school(rules->schoolOfHeroClass(hero->getHeroClassID())))
 				school = s->name;
 		}
-		MetaString text = MetaString::createFromTextID("cultivation.battleResult.heroLine");
+		// 按修为成长的修士写境界（“体修 · 筑基”，英雄技能体系 P5），否则写等级
+		const bool cultivates = CultivationUI::heroCultivates(hero);
+		MetaString text = MetaString::createFromTextID(cultivates ? "cultivation.battleResult.heroRealmLine" : "cultivation.battleResult.heroLine");
 		text.replaceRawString(school);
-		text.replaceRawString(chineseNumber(static_cast<int>(hero->level)));
+		text.replaceRawString(cultivates ? CultivationUI::heroLevelText(hero) : chineseNumber(static_cast<int>(hero->level)));
 		return text.toString(&GAME->translator());
 	}
 	if(side == BattleSide::DEFENDER && battle->battleGetDefendedTown())
@@ -603,6 +606,12 @@ void BattleResultWindow::addExperience(const BattleResult & br, const JsonNode &
 	const CGHeroInstance * hero = battle->battleGetMyHero();
 	if(!node.isStruct() || !hero || br.winner != mySide)
 		return;
+
+	if(CultivationUI::heroCultivates(hero))
+	{
+		addCultivation(br, node);
+		return;
+	}
 
 	// 结算窗是收到结算包时当场建的，那时修为还没加上：加完后 = 现有 + 本场所得（服务端已按学识算过）
 	const TExpType gained = br.exp[mySide];
@@ -633,6 +642,48 @@ void BattleResultWindow::addExperience(const BattleResult & br, const JsonNode &
 		experienceFill = std::make_shared<CPicture>(WidgetLayout::image(bar["fill"], ImagePath()), at + WidgetLayout::point(bar["fillOffset"], Point()));
 		// 填充图按本级进度裁宽（引擎按逻辑像素裁）
 		experienceFill->srcRect = Rect(0, 0, static_cast<int>(experienceFill->pos.w * progress), experienceFill->pos.h);
+	}
+}
+
+/// 英雄技能体系 P5（2026-12-15）：按修为成长的修士，所得一栏写本场涨的修为点（0–100），条按加完后的修为裁，
+/// 布局 "experience"."bar" 有 "gainFill" 时本场涨的那一段用它（更亮）；境界与“63 → 100 圆满”写在 "levelUp"."text"（addLevelUp）
+void BattleResultWindow::addCultivation(const BattleResult & br, const JsonNode & node)
+{
+	auto battle = owner.cb->getBattle(br.battleID);
+	const CGHeroInstance * hero = battle->battleGetMyHero();
+	const auto gain = CultivationUI::cultivationGain(hero, br.exp[battle->battleGetMySide()]);
+
+	MetaString label = MetaString::createFromTextID("cultivation.battleResult.experience");
+	label.replaceNumber(gain.after - gain.before);
+	if(auto l = resultLabel(node["label"], Point(), FONT_SMALL, ETextAlignment::CENTERRIGHT, Colors::WHITE, label.toString(&GAME->translator())))
+		labels.push_back(l);
+	MetaString value = MetaString::createFromTextID("cultivation.battleResult.experienceValue");
+	value.replaceNumber(gain.after);
+	value.replaceNumber(100);
+	if(auto l = resultLabel(node["value"], Point(), FONT_SMALL, ETextAlignment::CENTERLEFT, Colors::WHITE, value.toString(&GAME->translator())))
+		labels.push_back(l);
+
+	const JsonNode & bar = node["bar"];
+	if(!bar.isStruct())
+		return;
+	const Point at = WidgetLayout::point(bar, Point());
+	if(bar["track"].isString())
+		experienceTrack = std::make_shared<CPicture>(WidgetLayout::image(bar["track"], ImagePath()), at);
+	const Point fillAt = at + WidgetLayout::point(bar["fillOffset"], Point());
+	const bool split = bar["gainFill"].isString() && gain.after > gain.before;
+	if(bar["fill"].isString())
+	{
+		experienceFill = std::make_shared<CPicture>(WidgetLayout::image(bar["fill"], ImagePath()), fillAt);
+		const int before = experienceFill->pos.w * (split ? gain.before : gain.after) / 100;
+		experienceFill->srcRect = Rect(0, 0, before, experienceFill->pos.h);
+	}
+	if(split)
+	{
+		auto image = ENGINE->renderHandler().loadImage(WidgetLayout::image(bar["gainFill"], ImagePath()), EImageBlitMode::COLORKEY);
+		const Point size = image->dimensions();
+		const int x0 = size.x * gain.before / 100;
+		const int x1 = std::max(x0 + 1, size.x * gain.after / 100);
+		inkParts.push_back(std::make_shared<CPicture>(image, Rect(x0, 0, x1 - x0, size.y), fillAt.x + x0, fillAt.y));
 	}
 }
 
@@ -677,7 +728,9 @@ void BattleResultWindow::addFigure(const BattleResult & br, const std::string & 
 	// 名下的印：赢了写加完修为后的等级（“八级”），输了按结局用印图（败 / 遁 / 和 写在图里）
 	const auto battle = owner.cb->getBattle(br.battleID);
 	const TExpType total = hero->exp + (resultKey == "victory" ? br.exp[battle->battleGetMySide()] : 0);
-	const ui32 levelAfter = std::max<ui32>(hero->level, LIBRARY->heroh->level(total));
+	const bool cultivates = CultivationUI::heroCultivates(hero);
+	// 按修为成长的修士不靠经验升级（突破要闭关），印上写境界
+	const ui32 levelAfter = cultivates ? hero->level : std::max<ui32>(hero->level, LIBRARY->heroh->level(total));
 	const JsonNode & seal = layout["figureSeal"];
 	if(seal.isStruct() && seal["images"][resultKey].isString())
 	{
@@ -689,8 +742,8 @@ void BattleResultWindow::addFigure(const BattleResult & br, const std::string & 
 		inkParts.push_back(picture);
 		if(resultKey == "victory" && seal["label"].isStruct())
 		{
-			MetaString text = MetaString::createFromTextID("cultivation.battleResult.levelSeal");
-			text.replaceRawString(WidgetLayout::chineseNumber(static_cast<int>(levelAfter)));
+			MetaString text = MetaString::createFromTextID(cultivates ? "cultivation.battleResult.realmSeal" : "cultivation.battleResult.levelSeal");
+			text.replaceRawString(cultivates ? CultivationUI::heroLevelText(hero) : WidgetLayout::chineseNumber(static_cast<int>(levelAfter)));
 			if(auto l = offsetLabel(seal["label"], at, FONT_SMALL, ETextAlignment::CENTER, Colors::WHITE, text.toString(&GAME->translator())))
 				labels.push_back(l);
 		}
@@ -699,7 +752,13 @@ void BattleResultWindow::addFigure(const BattleResult & br, const std::string & 
 	// 底下一句提示（墨刷小牌）：赢了且晋升时“可领悟一门功法”，输了按结局（客栈招回）
 	const JsonNode & note = layout["figureNote"];
 	const bool levelled = levelAfter > hero->level;
-	const std::string noteKey = resultKey == "victory" ? (levelled ? "levelUp" : "") : resultKey;
+	// 修士本场修为满了（之前未满）：“修为圆满 · 回宗闭关”
+	const bool filled = cultivates && resultKey == "victory" && [&]()
+	{
+		const auto gain = CultivationUI::cultivationGain(hero, br.exp[battle->battleGetMySide()]);
+		return gain.full && gain.after > gain.before;
+	}();
+	const std::string noteKey = resultKey == "victory" ? (levelled ? "levelUp" : (filled ? "full" : "")) : resultKey;
 	if(note.isStruct() && !noteKey.empty() && note["texts"][noteKey].isString())
 	{
 		const Point at = WidgetLayout::point(note, Point());
@@ -717,6 +776,18 @@ void BattleResultWindow::addLevelUp(const BattleResult & br)
 	const CGHeroInstance * hero = battle->battleGetMyHero();
 	if(!node.isStruct() || !hero || br.winner != battle->battleGetMySide())
 		return;
+	// 修士：“金丹　63 → 100　圆满”，不盖晋升印（英雄技能体系 P5）
+	if(CultivationUI::heroCultivates(hero))
+	{
+		const auto gain = CultivationUI::cultivationGain(hero, br.exp[battle->battleGetMySide()]);
+		MetaString text = MetaString::createFromTextID(gain.full ? "cultivation.battleResult.progressFull" : "cultivation.battleResult.progressChange");
+		text.replaceRawString(CultivationUI::heroLevelText(hero));
+		text.replaceNumber(gain.before);
+		text.replaceNumber(gain.after);
+		if(auto l = resultLabel(node["text"], Point(), FONT_SMALL, ETextAlignment::CENTERLEFT, Colors::WHITE, text.toString(&GAME->translator())))
+			labels.push_back(l);
+		return;
+	}
 	const ui32 levelAfter = LIBRARY->heroh->level(hero->exp + br.exp[battle->battleGetMySide()]);
 	if(levelAfter <= hero->level)
 		return;

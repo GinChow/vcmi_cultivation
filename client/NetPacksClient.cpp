@@ -659,6 +659,14 @@ void ApplyClientNetPackVisitor::visitSetTownCultivation(SetTownCultivation & pac
 		win->refresh(pack.town);
 }
 
+void ApplyClientNetPackVisitor::visitSetHeroCultivation(SetHeroCultivation & pack)
+{
+	if(!ENGINE) // 无界面模式
+		return;
+	// 英雄技能体系 P5：修士窗口刷新修为、闭关键；包里带了新等级 = 突破，本方英雄弹突破窗
+	CultivationUI::heroCultivationChanged(cl.gameInfo().getHero(pack.hero), pack.level > 0);
+}
+
 void ApplyClientNetPackVisitor::visitSetSectCultivation(SetSectCultivation & pack)
 {
 	if(!ENGINE) // 无界面模式

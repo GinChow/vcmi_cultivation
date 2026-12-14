@@ -9,6 +9,7 @@
  */
 #include "StdInc.h"
 #include "CCreatureWindow.h"
+#include "cultivation/CultivationWindows.h"
 #include "wiki/WikiWindow.h"
 #include "wiki/CInkWikiWindow.h"
 #include "CStackExperienceDetailsWindow.h"
@@ -1330,10 +1331,11 @@ void CStackWindow::initInk()
 				ETextAlignment::TOPLEFT, WidgetLayout::color(note["color"], Colors::WHITE), row.note));
 	}
 
-	// 道心、气运两枚圆印：字、数值、一句话
+	// 道心、气运两枚圆印：字、数值、一句话（士气、运气停用或布局里没有 "moraleLuck" 时不画，英雄技能体系 P5）
 	const JsonNode & moraleLuck = layout["moraleLuck"];
 	const AFactionMember * member = battleStack ? static_cast<const AFactionMember *>(battleStack) : static_cast<const AFactionMember *>(info->stackNode);
-	for(int i = 0; i < 2; ++i)
+	const int moraleLuckCount = moraleLuck.isStruct() && !CultivationUI::moraleLuckHidden() ? 2 : 0;
+	for(int i = 0; i < moraleLuckCount; ++i)
 	{
 		const bool morale = i == 0;
 		const auto [amount, unaffected] = inkMoraleLuck(member, morale);

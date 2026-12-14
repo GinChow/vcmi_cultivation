@@ -16,6 +16,8 @@
 VCMI_LIB_NAMESPACE_BEGIN
 class CGTownInstance;
 class CArmedInstance;
+class CGHeroInstance;
+class CSpell;
 VCMI_LIB_NAMESPACE_END
 
 class CFilledTexture;
@@ -130,8 +132,77 @@ public:
 	void refresh(ObjectInstanceID changedTown);
 };
 
+/// 突破成功窗（英雄技能体系 P5，2026-12-15）：复用修为精进的水墨墨带。布局 gameWindows.json "breakthrough"."ink"，缺的键退回 "levelUp"."ink"：
+/// "background"、"figure"、"line"、"primary"（同修为精进，加的那几项标 +n）、"hint"、"note"、"cards"（只读、不用选）、"ok"。
+/// 客户端收到 SetHeroCultivation 且英雄境界升了时弹出（CultivationUI::heroCultivationChanged），内容全按本地数据算：
+/// 四维加点取 HeroCultivationState::lastPoints，新功法取规则表的解锁表（服务器随后才发 SetSecSkill）
+class CultivationBreakthroughWindow : public CWindowObject
+{
+	const CGHeroInstance * hero;
+	std::vector<std::shared_ptr<CIntObject>> parts;
+
+public:
+	explicit CultivationBreakthroughWindow(const CGHeroInstance * hero);
+	void close() override; ///< 按提示框排队弹出，关窗时放行下一个排队窗口
+};
+
 namespace CultivationUI
 {
+/// ---- 英雄技能体系 P5 界面用（2026-12-15） ----
+/// 修仙规则下这名英雄按修为成长（境界 = 等级）
+bool heroCultivates(const CGHeroInstance * hero);
+/// 士气、运气已停用（settings.combat 四张骰子表都为空）：界面不再显示道心、气运
+bool moraleLuckHidden();
+/// 境界首字（炼 / 筑 / 金 / 元 / 化），头像角标用；不按修为成长的英雄写等级数字
+std::string realmShort(const CGHeroInstance * hero);
+/// 境界名（筑基）；不按修为成长的英雄写“%d级”
+std::string heroLevelText(const CGHeroInstance * hero);
+/// “地品 · 剑修”（没有品阶时只写流派）
+std::string gradeSchoolLine(const CGHeroInstance * hero);
+/// 修为悬停（《英雄技能体系》9.2 / 9.4）
+std::string progressHover(const CGHeroInstance * hero);
+
+/// 功法格：主动 4 + 被动 2，按解锁表排位
+struct TechniqueSlot
+{
+	SecondarySkill skill = SecondarySkill::NONE; ///< NONE = 空位（如体修第 4 主动）
+	int realm = 0; ///< 解锁境界
+	bool learned = false;
+	bool aura = false;
+	bool trigger = false; ///< 触发专精的那门（炼气第一门）
+	int mana = 0; ///< 主动功法的灵力
+};
+struct TechniqueSlots
+{
+	std::array<TechniqueSlot, 4> active;
+	std::array<TechniqueSlot, 2> passive;
+	int activeLearned = 0;
+	int passiveLearned = 0;
+};
+TechniqueSlots techniqueSlots(const CGHeroInstance * hero);
+/// 这门功法是不是主动（技能带 SPELL 加成）；主动时 spell 填对应法术
+bool techniqueActive(SecondarySkill skill, SpellID * spell = nullptr);
+/// 英雄有没有能施放的功法（不用法术书）
+bool hasTechniqueSpells(const CGHeroInstance * hero);
+/// 功法法术的射程（battleEffects.technique.reach）；不是功法时 -1
+int techniqueReach(const CSpell * spell);
+
+/// 一场战斗的经验折成多少修为（同服务器 grantCultivation：余数结转、满了作废、闭关中不涨）
+struct CultivationGain
+{
+	int realm = 0;
+	int before = 0;
+	int after = 0;
+	bool full = false;
+};
+CultivationGain cultivationGain(const CGHeroInstance * hero, int64_t experience);
+
+/// 修士窗口的闭关键：本地先查条件，弹 9.4 确认框，确认后发 CultivationAction
+void askStartSeclusion(const CGHeroInstance * hero);
+void askEndSeclusion(const CGHeroInstance * hero);
+/// 收到 SetHeroCultivation 后：刷新开着的修士窗口；brokeThrough（包里带了新等级）时给本方玩家弹突破窗
+void heroCultivationChanged(const CGHeroInstance * hero, bool brokeThrough);
+
 /// “灵石 1,200、庚金 30”
 std::string resourceText(const ResourceSet & resources);
 std::string realmName(int realm);

@@ -1442,37 +1442,17 @@ void CultivationProcessor::breakthrough(const CGHeroInstance * hero)
 		hero->getBasePrimarySkillValue(PrimarySkill::SPELL_POWER), hero->getBasePrimarySkillValue(PrimarySkill::KNOWLEDGE));
 
 	// 突破自动学会新境界的功法（《英雄技能体系》第三节、E6）
-	std::vector<SecondarySkill> learned;
 	for(const auto & skill : CultivationLogic::heroTechniques(*r, CultivationLogic::heroSchool(*r, hero), realm, realm))
 	{
 		if(hero->getSecSkillLevel(skill) > 0)
 			continue;
 		gameHandler->changeSecSkill(hero, skill, MasteryLevel::BASIC, ChangeValueMode::ABSOLUTE);
-		learned.push_back(skill);
 		logGlobal->info("Cultivation hero: %s learned technique %s (realm %d)", hero->getNameTextID(), skill.toSkill()->getJsonKey(), realm);
 	}
 
-	// %s突破%s！四维 +%d（%s）。领悟功法：%s。（9.4；没有新功法时省略后半句）
-	static const std::array<std::string, 4> statNames = {"武力", "体魄", "神识", "灵蕴"};
-	std::string detail;
-	for(int g = 0; g < 4; ++g)
-		if(rolled[g] != 0)
-			detail += (detail.empty() ? "" : "、") + statNames[g] + " +" + std::to_string(rolled[g]);
-	MetaString text;
-	text.appendTextID(hero->getNameTextID());
-	text.appendRawString("突破" + CultivationLogic::realmName(realm) + "！四维 +" + std::to_string(points) + "（" + detail + "）。");
-	if(!learned.empty())
-	{
-		text.appendRawString("领悟功法：");
-		for(size_t i = 0; i < learned.size(); ++i)
-		{
-			if(i > 0)
-				text.appendRawString("、");
-			text.appendTextID(learned[i].toSkill()->getNameTextID());
-		}
-		text.appendRawString("。");
-	}
-	notify(hero->getOwner(), text);
+	// 英雄技能体系 P5（2026-12-15）：突破提示（9.4“%s突破%s！四维 +%d（%s）。领悟功法：%s。”）改由客户端突破窗显示
+	// （CultivationBreakthroughWindow，收到 SetHeroCultivation 时弹，加点取 lastPoints、功法取解锁表），这里不再给人类玩家发文字框，免得弹两次；
+	// 电脑玩家 notify 本来就不发。加点、学会的功法上面已记日志
 }
 
 void CultivationProcessor::sendHero(const CGHeroInstance * hero, const HeroCultivationState & state, int level)

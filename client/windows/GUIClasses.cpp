@@ -15,6 +15,7 @@
 #include "CCreatureWindow.h"
 #include "CHeroWindow.h"
 #include "InfoWindows.h"
+#include "cultivation/CultivationWindows.h"
 
 #include "../CServerHandler.h"
 #include "../Client.h"
@@ -1556,9 +1557,14 @@ void CTavernWindow::buildInkCard(int index, const CGHeroInstance * hero)
 		inkParts.push_back(std::make_shared<CLabel>(center.x, center.y, WidgetLayout::font(seal["font"], FONT_SMALL), ETextAlignment::CENTER,
 			WidgetLayout::color(seal["color"], Colors::WHITE), className.substr(0, first)));
 	}
-	MetaString classLine = MetaString::createFromRawString(inkTavernText("level"));
+	// 按修为成长的修士写境界（“剑修　·　炼气”，英雄技能体系 P5），否则写等级
+	const bool cultivates = CultivationUI::heroCultivates(hero);
+	MetaString classLine = MetaString::createFromRawString(inkTavernText(cultivates ? "realm" : "level"));
 	classLine.replaceRawString(className);
-	classLine.replaceNumber(hero->level);
+	if(cultivates)
+		classLine.replaceRawString(CultivationUI::heroLevelText(hero));
+	else
+		classLine.replaceNumber(hero->level);
 	inkParts.push_back(label(cards["class"], classLine.toString(&GAME->translator()), ETextAlignment::TOPLEFT, FONT_TINY));
 
 	// 专精
@@ -1865,9 +1871,14 @@ CTavernWindow::HeroPortrait::HeroPortrait(int & sel, int id, int x, int y, const
 			if(vstd::contains(h->artifactsWorn, ArtifactPosition(i)))
 				artifs--;
 
-		MetaString descriptionText = MetaString::createFromTextID("core.genrltxt.215");
+		// 修士写境界：“沈砚秋是一位炼气剑修”（英雄技能体系 P5）
+		const bool cultivates = CultivationUI::heroCultivates(h);
+		MetaString descriptionText = MetaString::createFromTextID(cultivates ? "vcmi.inkTavern.description" : "core.genrltxt.215");
 		descriptionText.replaceTextID(h->getNameTextID());
-		descriptionText.replaceNumber(h->level);
+		if(cultivates)
+			descriptionText.replaceRawString(CultivationUI::heroLevelText(h));
+		else
+			descriptionText.replaceNumber(h->level);
 		descriptionText.replaceTextID(h->getClassNameTextID());
 		descriptionText.replaceNumber(artifs);
 		description = descriptionText.toString(&GAME->translator());
@@ -2297,9 +2308,10 @@ void CUniversityWindow::buildInk()
 			Rect(faceAt + Point((faceSize - inner) / 2, (faceSize - inner) / 2), Point(inner, inner)), true));
 	}
 	label(layout["heroName"], GAME->translator().translate(hero->getNameTextID()));
-	MetaString heroLine = MetaString::createFromRawString(inkUniversityText("heroLine"));
+	const bool cultivates = CultivationUI::heroCultivates(hero);
+	MetaString heroLine = MetaString::createFromRawString(inkUniversityText(cultivates ? "realmLine" : "heroLine"));
 	heroLine.replaceRawString(hero->getHeroClass()->getNameTranslated());
-	heroLine.replaceRawString(WidgetLayout::chineseNumber(hero->level));
+	heroLine.replaceRawString(cultivates ? CultivationUI::heroLevelText(hero) : WidgetLayout::chineseNumber(hero->level));
 	label(layout["heroLine"], heroLine.toString(&GAME->translator()));
 
 	// 已悟功法 n / 上限 与各门小图标（一排几枚，满了换行）

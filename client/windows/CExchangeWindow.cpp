@@ -9,6 +9,7 @@
  */
 #include "StdInc.h"
 #include "CExchangeWindow.h"
+#include "cultivation/CultivationWindows.h"
 
 #include "CHeroBackpackWindow.h"
 
@@ -296,9 +297,12 @@ CExchangeWindow::CExchangeWindow(ObjectInstanceID hero1, ObjectInstanceID hero2,
 		const JsonNode & lineNode = exchangeSide(layout["lines"], side);
 		if(lineNode.isStruct())
 		{
-			MetaString line = MetaString::createFromTextID("vcmi.inkExchange.line");
+			// 按修为成长的修士只写“剑修 · 金丹”（境界即等级，英雄技能体系 P5）
+			const bool cultivates = CultivationUI::heroCultivates(hero);
+			MetaString line = MetaString::createFromTextID(cultivates ? "vcmi.inkExchange.realmLine" : "vcmi.inkExchange.line");
 			line.replaceRawString(InkHud::heroSchoolText(hero));
-			line.replaceRawString(WidgetLayout::chineseNumber(hero->level));
+			if(!cultivates)
+				line.replaceRawString(WidgetLayout::chineseNumber(hero->level));
 			line.replaceRawString(InkHud::heroRealmText(hero));
 			lines[side] = WidgetLayout::label(lineNode, Point(), FONT_TINY, ETextAlignment::TOPLEFT, Colors::WHITE, line.toString(&GAME->translator()));
 		}

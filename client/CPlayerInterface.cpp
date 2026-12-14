@@ -1079,6 +1079,24 @@ void CPlayerInterface::showInfoDialog(const std::string &text, const std::vector
 	}
 }
 
+void CPlayerInterface::showCustomDialog(std::function<void()> pushWindow)
+{
+	auto showDialog = [this, pushWindow]()
+	{
+		showingDialog->setBusy();
+		movementController->requestMovementAbort();
+		pushWindow();
+	};
+
+	if(!showingDialog->isBusy() && dialogs.empty() && makingTurn && ENGINE->windows().count() > 0 && GAME->interface() == this)
+	{
+		closeActiveLevelUpDialog();
+		showDialog();
+	}
+	else
+		queueDialog(PendingDialog::Type::Blocking, std::move(showDialog));
+}
+
 void CPlayerInterface::showInfoDialogAndWait(std::vector<Component> & components, const MetaString & text)
 {
 	EVENT_HANDLER_CALLED_BY_CLIENT;

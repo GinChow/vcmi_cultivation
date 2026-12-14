@@ -67,6 +67,7 @@ private:
 	std::string sideSubtitle(const BattleResult & br, BattleSide side) const;
 	/// 本方修士得了修为时建“修为 +N”、进度条和“现有 / 下一级”（模组布局 "experience"）
 	void addExperience(const BattleResult & br, const JsonNode & node);
+	void addCultivation(const BattleResult & br, const JsonNode & node); ///< 修士的修为所得（英雄技能体系 P5）
 	/// 水墨结算：右边本方修士立绘、竖排名字、等级 / 败遁和印、底下一句提示（布局 "figure" 等）
 	void addFigure(const BattleResult & br, const std::string & resultKey);
 	/// 水墨结算：晋升印和“七级 → 八级”（布局 "levelUp"）

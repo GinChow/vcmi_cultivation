@@ -220,6 +220,8 @@ public: // public interface for use by client via GAME->interface() access
 	void showInfoDialog(const std::string &text, std::shared_ptr<CComponent> component);
 	void showInfoDialog(const std::string &text, const std::vector<std::shared_ptr<CComponent>> & components = std::vector<std::shared_ptr<CComponent>>(), int soundID = 0);
 	void showInfoDialogAndWait(std::vector<Component> & components, const MetaString & text);
+	/// 英雄技能体系 P5：自建窗口按阻塞提示框排队显示（新一天结算时收到也不会被回合开始关掉）；窗口关闭时须 showingDialog->setFree()
+	void showCustomDialog(std::function<void()> pushWindow);
 	void showYesNoDialog(const std::string &text, CFunctionList<void()> onYes, CFunctionList<void()> onNo, const std::vector<std::shared_ptr<CComponent>> & components = std::vector<std::shared_ptr<CComponent>>(), uint32_t timeoutMs = 0, QuestionID questionID = QuestionID::NONE);
 
 	void moveHero(const CGHeroInstance *h, const CGPath& path);

@@ -47,6 +47,8 @@ class BattleFieldController : public CIntObject
 	std::shared_ptr<IImage> cellAttackShade;
 	std::shared_ptr<IImage> cellAttackBorder;
 	std::shared_ptr<IImage> cellSpellShade;
+	std::shared_ptr<IImage> cellReachShade; ///< 功法射程底色（英雄技能体系 P5，主题 hexReach）
+	std::shared_ptr<IImage> cellReachBorder; ///< 功法射程描边（主题 hexReachBorder）
 	std::shared_ptr<IImage> cellSpellBorder;
 	std::shared_ptr<CAnimation> rangedFullDamageLimitImages;
 	std::shared_ptr<CAnimation> shootingRangeLimitImages;

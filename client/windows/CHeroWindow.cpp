@@ -36,6 +36,9 @@
 #include "../adventureMap/InkHud.h"
 #include "CSpellWindow.h"
 #include "CInkSpellWindow.h"
+#include "cultivation/CultivationWindows.h"
+#include "InfoWindows.h"
+#include "InkTownWidgets.h"
 #include "../../lib/entities/hero/CHeroClass.h"
 #include "render/IFont.h"
 #include "render/IImage.h"
@@ -56,6 +59,8 @@
 #include "../../lib/entities/artifact/CArtifact.h"
 #include "../../lib/mapObjects/army/CArmedInstance.h"
 #include "../../lib/texts/MetaString.h"
+#include "../../lib/cultivation/CultivationLogic.h"
+#include "../../lib/cultivation/CultivationRules.h"
 
 namespace
 {
@@ -106,7 +111,8 @@ CHeroSwitcher::CHeroSwitcher(CHeroWindow * owner_, Point pos_, const CGHeroInsta
 			inkParts.push_back(ring);
 		if(auto badge = InkHud::Sprite::read(style["badge"]).create())
 			inkParts.push_back(badge);
-		inkParts.push_back(WidgetLayout::label(style["level"], Point(size, size), FONT_TINY, ETextAlignment::CENTER, Colors::WHITE, std::to_string(hero->level)));
+		// 角标：修仙英雄写境界首字（英雄技能体系 P5），否则写等级
+		inkParts.push_back(WidgetLayout::label(style["level"], Point(size, size), FONT_TINY, ETextAlignment::CENTER, Colors::WHITE, CultivationUI::realmShort(hero)));
 		const JsonNode & nameNode = style["name"];
 		inkParts.push_back(std::make_shared<CLabel>(size / 2, static_cast<int>(nameNode["y"].Integer()), WidgetLayout::font(nameNode["font"], FONT_TINY), ETextAlignment::TOPCENTER,
 			WidgetLayout::color(selected ? nameNode["selectedColor"] : nameNode["color"], Colors::WHITE), GAME->translator().translate(hero->getNameTextID())));
@@ -288,11 +294,15 @@ CHeroWindow::CHeroWindow(const CGHeroInstance * hero)
 	specName = WidgetLayout::label(specLayout["name"], Point(69, 205), FONT_SMALL, ETextAlignment::TOPLEFT, Colors::WHITE);
 
 	expArea = std::make_shared<LRClickableAreaWText>(WidgetLayout::rect(layout["experience"]["area"], Rect(18, 228, 136, 42)), LIBRARY->generaltexth->translate("core.heroscrn.9"));
-	morale = std::make_shared<MoraleLuckBox>(true, WidgetLayout::rect(layout["morale"], Rect(175, 179, 53, 45)));
-	luck = std::make_shared<MoraleLuckBox>(false, WidgetLayout::rect(layout["luck"], Rect(233, 179, 53, 45)));
-	// 布局 "morale" / "luck" 的 "image"：换道心、气运图（如水墨版朱印，7 帧）
-	morale->customImage = WidgetLayout::animation(layout["morale"]["image"], AnimationPath());
-	luck->customImage = WidgetLayout::animation(layout["luck"]["image"], AnimationPath());
+	// 士气、运气停用（骰子表为空）且水墨布局里没写 "morale"/"luck" 时不建道心、气运（英雄技能体系 P5）
+	if(!(ink && CultivationUI::moraleLuckHidden() && layout["morale"].isNull() && layout["luck"].isNull()))
+	{
+		morale = std::make_shared<MoraleLuckBox>(true, WidgetLayout::rect(layout["morale"], Rect(175, 179, 53, 45)));
+		luck = std::make_shared<MoraleLuckBox>(false, WidgetLayout::rect(layout["luck"], Rect(233, 179, 53, 45)));
+		// 布局 "morale" / "luck" 的 "image"：换道心、气运图（如水墨版朱印，7 帧）
+		morale->customImage = WidgetLayout::animation(layout["morale"]["image"], AnimationPath());
+		luck->customImage = WidgetLayout::animation(layout["luck"]["image"], AnimationPath());
+	}
 	spellPointsArea = std::make_shared<LRClickableAreaWText>(WidgetLayout::rect(layout["mana"]["area"], Rect(162,228, 136, 42)), LIBRARY->generaltexth->translate("core.heroscrn.22"));
 
 	expValue = WidgetLayout::label(layout["experience"]["value"], Point(68, 252), FONT_SMALL, ETextAlignment::TOPLEFT, Colors::WHITE);
@@ -300,7 +310,7 @@ CHeroWindow::CHeroWindow(const CGHeroInstance * hero)
 
 	// 功法（二级技能）：布局 "secondarySkills": {"slots": [8 个 {x,y}], "value": {dx,dy}, "name": {dx,dy}, "width", "color", "slider": {x,y,length}}
 	const JsonNode & secLayout = layout["secondarySkills"];
-	if(hero->secSkills.size() > 8)
+	if(hero->secSkills.size() > 8 && !inkTechniques)
 	{
 		auto divisionRoundUp = [](int x, int y){ return (x + (y - 1)) / y; };
 		int lines = divisionRoundUp(hero->secSkills.size(), 2);
@@ -316,7 +326,9 @@ CHeroWindow::CHeroWindow(const CGHeroInstance * hero)
 	const Point secNameOffset = WidgetLayout::point(secLayout["name"], Point(50, 24));
 	const ColorRGBA secColor = WidgetLayout::color(secLayout["color"], Colors::WHITE);
 	// 水墨版 8 格都建（空格写“未悟”），名与级的字体、对齐可由布局 "name"/"value" 的 "font"、"alignment" 改
-	const size_t secCount = ink ? 8u : std::min<size_t>(hero->secSkills.size(), 8u);
+	// 英雄技能体系 P5：布局有 "techniques" 且英雄按修为成长时，功法格改由 buildInk() 按解锁表画（主动 4 + 被动 2），这里不建原来的 8 格
+	inkTechniques = ink && layout["techniques"].isStruct() && CultivationUI::heroCultivates(hero);
+	const size_t secCount = inkTechniques ? 0u : (ink ? 8u : std::min<size_t>(hero->secSkills.size(), 8u));
 	const EFonts secNameFont = WidgetLayout::font(secLayout["name"]["font"], FONT_SMALL);
 	const EFonts secValueFont = WidgetLayout::font(secLayout["value"]["font"], FONT_SMALL);
 	const ETextAlignment secNameAlign = WidgetLayout::alignment(secLayout["name"]["alignment"], ETextAlignment::TOPLEFT);
@@ -506,13 +518,22 @@ void CHeroWindow::updateArtifacts()
 	{
 		// 水墨版：“当前 / 下一级所需”与“当前 / 上限”，斜杠后半段用布局 "ink"."dimColor" 压暗
 		const std::string dim = heroLayout()["ink"]["dimColor"].String();
-		const auto nextExp = LIBRARY->heroh->reqExp(curHero->level + 1);
-		expValue->setText(std::to_string(curHero->exp) + "{" + dim + "|/" + std::to_string(nextExp) + "}");
 		manaValue->setText(std::to_string(curHero->mana) + "{" + dim + "|/" + std::to_string(curHero->manaLimit()) + "}");
-		MetaString realm = MetaString::createFromTextID("vcmi.inkHero.realm");
-		realm.replaceRawString(InkHud::heroRealmText(curHero));
-		realm.replaceRawString(WidgetLayout::chineseNumber(curHero->level));
-		title->setText(realm.toString(&GAME->translator()));
+		if(CultivationUI::heroCultivates(curHero))
+		{
+			// 英雄技能体系 P5：修为 0–100；名字下一行写“地品 · 剑修”，境界写在签上（buildInk）
+			expValue->setText(std::to_string(curHero->cultivation.progress) + "{" + dim + "|/100}");
+			title->setText(CultivationUI::gradeSchoolLine(curHero));
+		}
+		else
+		{
+			const auto nextExp = LIBRARY->heroh->reqExp(curHero->level + 1);
+			expValue->setText(std::to_string(curHero->exp) + "{" + dim + "|/" + std::to_string(nextExp) + "}");
+			MetaString realm = MetaString::createFromTextID("vcmi.inkHero.realm");
+			realm.replaceRawString(InkHud::heroRealmText(curHero));
+			realm.replaceRawString(WidgetLayout::chineseNumber(curHero->level));
+			title->setText(realm.toString(&GAME->translator()));
+		}
 	}
 	else
 	{
@@ -525,7 +546,7 @@ void CHeroWindow::updateArtifacts()
 		manaValue->setText(manastr.str());
 	}
 
-	expArea->text = curHero->getExperienceDescription().toString(&GAME->translator());
+	expArea->text = CultivationUI::heroCultivates(curHero) ? CultivationUI::progressHover(curHero) : curHero->getExperienceDescription().toString(&GAME->translator());
 
 	MetaString spellPointsText;
 	spellPointsText.appendTextID("core.genrltxt.205");
@@ -567,11 +588,14 @@ void CHeroWindow::updateArtifacts()
 	formations->setSelected(curHero->formation == EArmyFormation::TIGHT ? 1 : 0);
 	formations->addCallback([this](int value){ GAME->interface()->cb->setFormation(curHero, static_cast<EArmyFormation>(value));});
 
-	morale->set(curHero);
-	luck->set(curHero);
+	if(morale)
+		morale->set(curHero);
+	if(luck)
+		luck->set(curHero);
 
+	// “查看功法”：有能施放的功法就能开（功法法术不需要法术书，英雄技能体系 P5）
 	if(inkSpellbook)
-		inkSpellbook->block(!curHero->hasSpellbook());
+		inkSpellbook->block(!curHero->hasSpellbook() && !CultivationUI::hasTechniqueSpells(curHero));
 	buildInk();
 
 	redraw();
@@ -630,15 +654,23 @@ void CHeroWindow::buildInk()
 		inkParts.push_back(ring);
 	if(auto badge = InkHud::Sprite::read(portrait["badge"]).create())
 		inkParts.push_back(badge);
-	inkParts.push_back(WidgetLayout::label(portrait["level"], Point(), FONT_TINY, ETextAlignment::CENTER, Colors::WHITE, std::to_string(curHero->level)));
+	inkParts.push_back(WidgetLayout::label(portrait["level"], Point(), FONT_TINY, ETextAlignment::CENTER, Colors::WHITE, CultivationUI::realmShort(curHero)));
 
-	// 流派签
+	// 流派签；修仙英雄改写境界（英雄技能体系 P5）："school" 的 "realmImages"[境界 1–5 各一张]、"realmColors"[5] 按境界换签与字色
 	const JsonNode & school = config["school"];
-	if(auto tag = InkHud::Sprite::read(school).create())
+	const bool cultivates = CultivationUI::heroCultivates(curHero);
+	const int realmIndex = std::clamp(static_cast<int>(curHero->level), 1, 5) - 1;
+	const JsonNode & realmImages = school["realmImages"];
+	if(cultivates && realmImages.isVector() && realmIndex < static_cast<int>(realmImages.Vector().size()))
+		inkParts.push_back(std::make_shared<CPicture>(ImagePath::fromJson(realmImages.Vector()[realmIndex]), WidgetLayout::point(school, Point())));
+	else if(auto tag = InkHud::Sprite::read(school).create())
 		inkParts.push_back(tag);
 	const Point schoolAt = WidgetLayout::point(school, Point());
+	const JsonNode & realmColors = school["realmColors"];
+	const JsonNode & tagColor = cultivates && realmColors.isVector() && realmIndex < static_cast<int>(realmColors.Vector().size()) ? realmColors.Vector()[realmIndex] : school["color"];
 	inkParts.push_back(std::make_shared<CLabel>(schoolAt.x + static_cast<int>(school["w"].Integer()) / 2, schoolAt.y + static_cast<int>(school["h"].Integer()) / 2,
-		WidgetLayout::font(school["font"], FONT_SMALL), ETextAlignment::CENTER, WidgetLayout::color(school["color"], Colors::WHITE), InkHud::heroSchoolText(curHero)));
+		WidgetLayout::font(school["font"], FONT_SMALL), ETextAlignment::CENTER, WidgetLayout::color(tagColor, Colors::WHITE),
+		cultivates ? CultivationUI::heroLevelText(curHero) : InkHud::heroSchoolText(curHero)));
 
 	// 主属性名与法器 / 临时加成（总值减基值）
 	const JsonNode & primary = config["primary"];
@@ -677,6 +709,8 @@ void CHeroWindow::buildInk()
 	for(bool isMorale : {true, false})
 	{
 		const JsonNode & node = config[isMorale ? "morale" : "luck"];
+		if(!morale || node.isNull()) // 道心、气运停用（P5）
+			continue;
 		const std::string key = isMorale ? "morale" : "luck";
 		addLabel(node["name"], FONT_TINY, Colors::WHITE, inkHeroText(key));
 		TConstBonusListPtr modifiers = std::make_shared<const BonusList>();
@@ -701,8 +735,22 @@ void CHeroWindow::buildInk()
 		const Point at = WidgetLayout::point(node, Point());
 		inkParts.push_back(std::make_shared<CPicture>(fill, Rect(0, 0, width, fillSize.y), at.x, at.y));
 	};
-	const auto nextExp = LIBRARY->heroh->reqExp(curHero->level + 1);
-	bar(config["experience"], nextExp > 0 ? static_cast<double>(curHero->exp) / nextExp : 1.0);
+	if(cultivates)
+	{
+		// 修为 0–100；圆满（或闭关中）用 "fullFill"
+		const JsonNode & expNode = config["experience"];
+		const bool full = curHero->cultivation.progress >= 100 || curHero->cultivation.inSeclusion();
+		JsonNode fillNode = expNode;
+		if(full && expNode["fullFill"].isString())
+			fillNode["fill"] = expNode["fullFill"];
+		bar(fillNode, curHero->cultivation.progress / 100.0);
+		buildInkCultivation();
+	}
+	else
+	{
+		const auto nextExp = LIBRARY->heroh->reqExp(curHero->level + 1);
+		bar(config["experience"], nextExp > 0 ? static_cast<double>(curHero->exp) / nextExp : 1.0);
+	}
 	bar(config["mana"], curHero->manaLimit() > 0 ? static_cast<double>(curHero->mana) / curHero->manaLimit() : 0.0);
 
 	// 身上法器名（按品级分色）
@@ -719,8 +767,11 @@ void CHeroWindow::buildInk()
 	// 计数：功法 已悟 / 上限，储物袋 件数 / 容量，麾下修士 人数 / 上限
 	const auto & engineSettings = *LIBRARY->engineSettings();
 	auto count = [](int have, int cap){ return cap > 0 ? std::to_string(have) + " / " + std::to_string(cap) : std::to_string(have); };
-	addLabel(config["skillsCount"], FONT_SMALL, Colors::WHITE,
-		count(static_cast<int>(curHero->secSkills.size()), engineSettings.getInteger(EGameSettings::HEROES_SKILL_PER_HERO)));
+	if(inkTechniques)
+		buildInkTechniques();
+	else
+		addLabel(config["skillsCount"], FONT_SMALL, Colors::WHITE,
+			count(static_cast<int>(curHero->secSkills.size()), engineSettings.getInteger(EGameSettings::HEROES_SKILL_PER_HERO)));
 	addLabel(config["backpackCount"], FONT_SMALL, Colors::WHITE,
 		count(static_cast<int>(curHero->artifactsInBackpack.size()), engineSettings.getInteger(EGameSettings::HEROES_BACKPACK_CAP)));
 	// 麾下修士数："afterList" 时跟在头像列表最后一枚后面（x 为离它的距离）
@@ -734,6 +785,174 @@ void CHeroWindow::buildInk()
 			at.x += heroList.back()->pos.x + heroList.back()->pos.w - pos.x;
 		inkParts.push_back(std::make_shared<CLabel>(at.x, at.y, WidgetLayout::font(heroCount["font"], FONT_SMALL), ETextAlignment::TOPLEFT,
 			WidgetLayout::color(heroCount["color"], Colors::WHITE), heroes.toString(&GAME->translator())));
+	}
+}
+
+/// 英雄技能体系 P5（2026-12-15）：修为块下半截，布局 "ink"."experience"：
+/// "line"{x,y,font,color,maxWidth}（平时、圆满的一句）、"seal"{image,x,y}（闭关小印）、"sealLine"{x,y,...}（闭关中的一句）、
+/// "start"{x,y,image}（闭关突破）、"end"{x,y,image}（提前出关）。只有本方英雄显示键
+void CHeroWindow::buildInkCultivation()
+{
+	const JsonNode & node = heroLayout()["ink"]["experience"];
+	const auto rules = CultivationRules::get(GAME->interface()->cb->getSettings());
+	const auto & state = curHero->cultivation;
+	const int realm = CultivationLogic::heroRealm(*rules, curHero);
+	const std::string next = CultivationUI::realmName(realm + 1);
+	const bool own = curHero->getOwner() == GAME->interface()->playerID;
+	auto line = [this](const JsonNode & lineNode, const std::string & text)
+	{
+		if(lineNode.isNull())
+			return;
+		const Point at = WidgetLayout::point(lineNode, Point());
+		const int width = lineNode["maxWidth"].isNumber() ? static_cast<int>(lineNode["maxWidth"].Integer()) : 220;
+		inkParts.push_back(std::make_shared<CMultiLineLabel>(Rect(at, Point(width, 34)), WidgetLayout::font(lineNode["font"], FONT_TINY),
+			ETextAlignment::TOPLEFT, WidgetLayout::color(lineNode["color"], Colors::WHITE), text));
+	};
+	auto button = [this](const JsonNode & buttonNode, const std::string & hover, std::function<void()> onClick)
+	{
+		if(buttonNode.isNull())
+			return;
+		inkParts.push_back(std::make_shared<CButton>(WidgetLayout::point(buttonNode, Point()), AnimationPath::fromJson(buttonNode["image"]),
+			CButton::tooltip(hover), onClick));
+	};
+
+	MetaString text;
+	if(state.inSeclusion())
+	{
+		if(auto seal = InkHud::Sprite::read(node["seal"]).create())
+			inkParts.push_back(seal);
+		text.appendTextID("vcmi.inkHero.seclusion");
+		text.replaceNumber(state.seclusionTurnsLeft);
+		text.replaceRawString(next);
+		line(node["sealLine"], text.toString(&GAME->translator()));
+		if(own)
+		{
+			const CGHeroInstance * hero = curHero;
+			button(node["end"], inkHeroText("seclusion.endHover"), [hero](){ CultivationUI::askEndSeclusion(hero); });
+		}
+		return;
+	}
+	const auto check = CultivationLogic::canStartSeclusion(curHero, CultivationLogic::heroSectTown(curHero), GAME->interface()->cb->getResourceAmount());
+	if(check == CultivationLogic::ESeclusionCheck::MAX_REALM)
+	{
+		text.appendTextID("vcmi.inkHero.progress.top");
+		text.replaceRawString(CultivationUI::realmName(realm));
+	}
+	else if(state.progress < rules->heroMaxProgress)
+	{
+		text.appendTextID("vcmi.inkHero.progress.note");
+		text.replaceRawString(next);
+	}
+	else if(check == CultivationLogic::ESeclusionCheck::OK || check == CultivationLogic::ESeclusionCheck::NO_RESOURCES)
+	{
+		text.appendTextID("vcmi.inkHero.progress.full");
+		text.replaceNumber(CultivationLogic::breakthroughTurns(*rules, curHero));
+		text.replaceRawString(next);
+		if(own)
+		{
+			const CGHeroInstance * hero = curHero;
+			button(node["start"], inkHeroText("seclusion.startHover"), [hero](){ CultivationUI::askStartSeclusion(hero); });
+		}
+	}
+	else
+	{
+		text.appendTextID("vcmi.inkHero.progress.fullAway");
+		text.replaceRawString(next);
+	}
+	line(node["line"], text.toString(&GAME->translator()));
+}
+
+/// 英雄技能体系 P5（2026-12-15）：功法格，布局 "techniques"：
+/// "active"[4]{x,y}、"passive"[2]{x,y}（格左上角）；"tile"（格边长）；"frames"[6]（0 未解锁，1–5 按解锁境界）；"icon"{dx,dy}；
+/// "name"{dy,font,color,width}；"sub"{dy,font,color,manaColor,kindColor}；"lockRealm"{dy,font,colors[5]}；"lockText"{dy,font,color}；
+/// "trigger"{image,dx,dy}（流派招牌功法的“精”字小印）。计数在 "ink"."skillsCount"
+void CHeroWindow::buildInkTechniques()
+{
+	const JsonNode & config = heroLayout()["techniques"];
+	const auto slots = CultivationUI::techniqueSlots(curHero);
+	const int tile = config["tile"].isNumber() ? static_cast<int>(config["tile"].Integer()) : 53;
+	const JsonNode & nameNode = config["name"];
+	const JsonNode & subNode = config["sub"];
+	const JsonNode & lockNode = config["lockRealm"];
+	const JsonNode & lockText = config["lockText"];
+	auto num = [](const JsonNode & n){ return n.isNumber() ? static_cast<int>(n.Integer()) : 0; };
+	auto centered = [&](const Point & at, const JsonNode & textNode, EFonts fallback, const JsonNode & color, const std::string & value)
+	{
+		inkParts.push_back(std::make_shared<CLabel>(at.x + tile / 2, at.y + num(textNode["dy"]), WidgetLayout::font(textNode["font"], fallback),
+			ETextAlignment::TOPCENTER, WidgetLayout::color(color, Colors::WHITE), value));
+	};
+	auto frame = [&](int index, const Point & at)
+	{
+		const auto & frames = config["frames"].Vector();
+		if(index < static_cast<int>(frames.size()))
+			inkParts.push_back(std::make_shared<CPicture>(ImagePath::fromJson(frames[index]), at));
+	};
+	auto place = [&](const CultivationUI::TechniqueSlot & slot, const JsonNode & posNode)
+	{
+		const Point at = WidgetLayout::point(posNode, Point());
+		if(slot.skill == SecondarySkill::NONE)
+		{
+			frame(0, at);
+			centered(at, lockText, FONT_TINY, lockText["color"], inkHeroText("technique.none"));
+			return;
+		}
+		const int realmIndex = std::clamp(slot.realm, 1, 5);
+		const std::string realmText = CultivationUI::realmName(slot.realm);
+		const SecondarySkill skill = slot.skill;
+		if(!slot.learned)
+		{
+			// 未解锁：暗格里写解锁境界，格下“元婴领悟”；右键看功法说明
+			frame(0, at);
+			const auto & colors = lockNode["colors"].Vector();
+			centered(at, lockNode, FONT_MEDIUM, realmIndex - 1 < static_cast<int>(colors.size()) ? colors[realmIndex - 1] : lockNode["color"], realmText);
+			MetaString locked = MetaString::createFromTextID("vcmi.inkHero.technique.locked");
+			locked.replaceRawString(realmText);
+			centered(at, lockText, FONT_TINY, lockText["color"], locked.toString(&GAME->translator()));
+			MetaString popup;
+			popup.appendRawString(skill.toSkill()->getDescriptionTranslated(MasteryLevel::BASIC));
+			popup.appendRawString("\n\n");
+			popup.appendTextID("vcmi.inkHero.technique.lockedHint");
+			popup.replaceRawString(realmText);
+			const std::string popupText = popup.toString(&GAME->translator());
+			inkParts.push_back(std::make_shared<CInkHotspot>(Rect(at, Point(tile, tile)), nullptr, [skill, popupText]()
+			{
+				CRClickPopup::createAndPush(popupText, std::make_shared<CComponent>(ComponentType::SEC_SKILL, skill, MasteryLevel::BASIC));
+			}, skill.toSkill()->getNameTranslated()));
+			return;
+		}
+		frame(realmIndex, at);
+		const JsonNode & icon = config["icon"];
+		inkParts.push_back(std::make_shared<CSecSkillPlace>(at + Point(num(icon["dx"]), num(icon["dy"])), CSecSkillPlace::ImageSize::MEDIUM, skill, MasteryLevel::BASIC));
+		if(slot.trigger)
+			if(auto mark = InkHud::Sprite::read(config["trigger"]).create(at))
+				inkParts.push_back(mark);
+		centered(at, nameNode, FONT_SMALL, nameNode["color"], skill.toSkill()->getNameTranslated());
+		std::string sub = inkHeroText("technique.entry") + "　";
+		const std::string dim = slot.mana > 0 ? subNode["manaColor"].String() : subNode["kindColor"].String();
+		if(slot.mana > 0)
+		{
+			MetaString mana = MetaString::createFromTextID("vcmi.inkHero.technique.mana");
+			mana.replaceNumber(slot.mana);
+			sub += "{" + dim + "|" + mana.toString(&GAME->translator()) + "}";
+		}
+		else
+			sub += "{" + dim + "|" + inkHeroText(slot.aura ? "technique.aura" : "technique.passive") + "}";
+		centered(at, subNode, FONT_TINY, subNode["color"], sub);
+	};
+	const auto & active = config["active"].Vector();
+	const auto & passive = config["passive"].Vector();
+	for(size_t i = 0; i < slots.active.size() && i < active.size(); ++i)
+		place(slots.active[i], active[i]);
+	for(size_t i = 0; i < slots.passive.size() && i < passive.size(); ++i)
+		place(slots.passive[i], passive[i]);
+
+	const JsonNode & countNode = heroLayout()["ink"]["skillsCount"];
+	if(!countNode.isNull())
+	{
+		MetaString counts = MetaString::createFromTextID("vcmi.inkHero.techniques");
+		counts.replaceNumber(slots.activeLearned);
+		counts.replaceNumber(slots.passiveLearned);
+		inkParts.push_back(WidgetLayout::label(countNode, Point(), FONT_SMALL, ETextAlignment::TOPLEFT, Colors::WHITE, counts.toString(&GAME->translator())));
 	}
 }
 
@@ -780,7 +999,8 @@ void CHeroWindow::commanderWindow()
 void CHeroWindow::updateGarrisons()
 {
 	garr->recreateSlots();
-	morale->set(curHero);
+	if(morale)
+		morale->set(curHero);
 }
 
 bool CHeroWindow::holdsGarrison(const CArmedInstance * army)

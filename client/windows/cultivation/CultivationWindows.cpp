@@ -11,6 +11,15 @@
 #include "CultivationWindows.h"
 
 #include "../GUIClasses.h"
+#include "../CHeroWindow.h"
+#include "../InfoWindows.h"
+#include "../InkTownWidgets.h"
+#include "../../adventureMap/InkHud.h"
+#include "../../adventureMap/AdventureMapInterface.h"
+#include "render/IFont.h"
+#include "render/IImage.h"
+#include "render/IRenderHandler.h"
+#include "../../widgets/CComponent.h"
 #include "../../CPlayerInterface.h"
 #include "../../GameEngine.h"
 #include "../../GameInstance.h"
@@ -26,14 +35,24 @@
 
 #include "../../../lib/CCreatureHandler.h"
 #include "../../../lib/CPlayerState.h"
+#include "../../../lib/ConditionalWait.h"
 #include "../../../lib/GameLibrary.h"
 #include "../../../lib/callback/CCallback.h"
 #include "../../../lib/cultivation/CultivationLogic.h"
+#include "../../../lib/cultivation/CultivationRules.h"
 #include "../../../lib/entities/ResourceTypeHandler.h"
 #include "../../../lib/mapObjects/CGHeroInstance.h"
 #include "../../../lib/mapObjects/CGTownInstance.h"
 #include "../../../lib/json/JsonNode.h"
 #include "../../../lib/networkPacks/PacksForServer.h"
+#include "../../../lib/CSkillHandler.h"
+#include "../../../lib/IGameSettings.h"
+#include "../../../lib/bonuses/Bonus.h"
+#include "../../../lib/entities/hero/CHero.h"
+#include "../../../lib/entities/hero/CHeroClass.h"
+#include "../../../lib/spells/CSpellHandler.h"
+#include "../../../lib/texts/CGeneralTextHandler.h"
+#include "../../../lib/texts/MetaString.h"
 
 namespace
 {
@@ -1165,4 +1184,416 @@ void CultivationMercenaryWindow::rebuildGreybox()
 	}
 	content.push_back(std::make_shared<CultivationButton>(Rect(pos.w - 140, pos.h - 34, 120, 18), "关闭", [this]() { close(); }));
 	redraw();
+}
+
+
+// ============================================================ 英雄技能体系 P5（2026-12-15，Claude）
+
+namespace
+{
+std::shared_ptr<const CultivationRules> p5Rules()
+{
+	return CultivationRules::get(GAME->interface()->cb->getSettings());
+}
+
+std::string p5Text(const std::string & key)
+{
+	return LIBRARY->generaltexth->translate(key);
+}
+
+/// 突破窗布局：先取 "breakthrough"."ink" 的键，没有时用修为精进 "levelUp"."ink" 的
+const JsonNode & breakLayout(const std::string & key)
+{
+	const JsonNode & windows = WidgetLayout::cached("config/widgets/gameWindows.json");
+	const JsonNode & own = windows["breakthrough"]["ink"][key];
+	return own.isNull() ? windows["levelUp"]["ink"][key] : own;
+}
+
+int num(const JsonNode & node, int fallback = 0)
+{
+	return node.isNumber() ? static_cast<int>(node.Integer()) : fallback;
+}
+}
+
+namespace CultivationUI
+{
+bool heroCultivates(const CGHeroInstance * hero)
+{
+	return hero && GAME->interface() && CultivationLogic::heroCultivates(*p5Rules(), hero);
+}
+
+bool moraleLuckHidden()
+{
+	const IGameSettings & settings = GAME->interface() ? GAME->interface()->cb->getSettings() : *LIBRARY->engineSettings();
+	return settings.getVector(EGameSettings::COMBAT_GOOD_MORALE_CHANCE).empty() && settings.getVector(EGameSettings::COMBAT_BAD_MORALE_CHANCE).empty()
+		&& settings.getVector(EGameSettings::COMBAT_GOOD_LUCK_CHANCE).empty() && settings.getVector(EGameSettings::COMBAT_BAD_LUCK_CHANCE).empty();
+}
+
+std::string realmShort(const CGHeroInstance * hero)
+{
+	if(!heroCultivates(hero))
+		return std::to_string(hero ? hero->level : 0);
+	const std::string name = realmName(CultivationLogic::heroRealm(*p5Rules(), hero));
+	// 汉字在 UTF-8 里占 3 字节
+	return name.size() >= 3 ? name.substr(0, 3) : name;
+}
+
+std::string heroLevelText(const CGHeroInstance * hero)
+{
+	if(!heroCultivates(hero))
+	{
+		MetaString text = MetaString::createFromTextID("vcmi.inkHud.level");
+		text.replaceNumber(hero ? hero->level : 0);
+		return text.toString(&GAME->translator());
+	}
+	return realmName(CultivationLogic::heroRealm(*p5Rules(), hero));
+}
+
+std::string gradeSchoolLine(const CGHeroInstance * hero)
+{
+	const std::string school = InkHud::heroSchoolText(hero);
+	const std::string grade = heroCultivates(hero) ? p5Rules()->heroGrade(hero->getHeroTypeID()) : std::string();
+	if(grade.empty())
+		return school;
+	MetaString line = MetaString::createFromTextID("vcmi.inkHero.gradeSchool");
+	line.replaceRawString(grade);
+	line.replaceRawString(school);
+	return line.toString(&GAME->translator());
+}
+
+std::string progressHover(const CGHeroInstance * hero)
+{
+	const auto rules = p5Rules();
+	const auto & state = hero->cultivation;
+	const int realm = CultivationLogic::heroRealm(*rules, hero);
+	const bool top = realm + 1 >= std::min<int>(rules->realmCount(), rules->heroBreakthrough.size());
+	MetaString text;
+	if(state.inSeclusion())
+	{
+		text.appendTextID("vcmi.inkHero.hover.seclusion");
+		text.replaceNumber(state.seclusionTurnsLeft);
+	}
+	else if(top)
+	{
+		text.appendTextID("vcmi.inkHero.hover.top");
+		text.replaceNumber(state.progress);
+	}
+	else if(state.progress >= rules->heroMaxProgress)
+	{
+		text.appendTextID("vcmi.inkHero.hover.full");
+		text.replaceRawString(realmName(realm + 1));
+	}
+	else
+	{
+		text.appendTextID("vcmi.inkHero.hover.progress");
+		text.replaceNumber(state.progress);
+		text.replaceRawString(realmName(realm + 1));
+	}
+	return text.toString(&GAME->translator());
+}
+
+bool techniqueActive(SecondarySkill skill, SpellID * spell)
+{
+	const CSkill * type = skill.toSkill();
+	if(!type)
+		return false;
+	for(const auto & bonus : type->at(MasteryLevel::BASIC).effects)
+	{
+		if(bonus->type == BonusType::SPELL)
+		{
+			if(spell)
+				*spell = bonus->subtype.as<SpellID>();
+			return true;
+		}
+	}
+	return false;
+}
+
+TechniqueSlots techniqueSlots(const CGHeroInstance * hero)
+{
+	TechniqueSlots result;
+	if(!heroCultivates(hero))
+		return result;
+	const auto rules = p5Rules();
+	auto table = rules->heroTechniques.find(CultivationLogic::heroSchool(*rules, hero));
+	if(table == rules->heroTechniques.end())
+		return result;
+	size_t nextActive = 0;
+	size_t nextPassive = 0;
+	bool first = true;
+	for(const auto & [realm, skills] : table->second)
+	{
+		for(const auto & skill : skills)
+		{
+			TechniqueSlot slot;
+			slot.skill = skill;
+			slot.realm = realm;
+			slot.learned = hero->getSecSkillLevel(skill) > 0;
+			slot.trigger = first;
+			first = false;
+			SpellID spell;
+			if(techniqueActive(skill, &spell))
+			{
+				if(spell.hasValue())
+					slot.mana = spell.toSpell()->getCost(0);
+				if(nextActive < result.active.size())
+					result.active[nextActive++] = slot;
+				result.activeLearned += slot.learned ? 1 : 0;
+			}
+			else
+			{
+				slot.aura = skill.toSkill()->getDescriptionTranslated(MasteryLevel::BASIC).find("（光环）") != std::string::npos;
+				if(nextPassive < result.passive.size())
+					result.passive[nextPassive++] = slot;
+				result.passiveLearned += slot.learned ? 1 : 0;
+			}
+		}
+	}
+	return result;
+}
+
+bool hasTechniqueSpells(const CGHeroInstance * hero)
+{
+	if(!hero)
+		return false;
+	for(const auto & [skill, level] : hero->secSkills)
+	{
+		SpellID spell;
+		if(level > 0 && techniqueActive(skill, &spell) && spell.hasValue() && hero->canCastThisSpell(spell.toSpell()))
+			return true;
+	}
+	return false;
+}
+
+int techniqueReach(const CSpell * spell)
+{
+	if(!spell)
+		return -1;
+	const JsonNode & effect = spell->getLevelInfo(0).battleEffects["technique"];
+	return effect["reach"].isNumber() ? static_cast<int>(effect["reach"].Integer()) : -1;
+}
+
+CultivationGain cultivationGain(const CGHeroInstance * hero, int64_t experience)
+{
+	CultivationGain gain;
+	if(!heroCultivates(hero))
+		return gain;
+	const auto rules = p5Rules();
+	const auto & state = hero->cultivation;
+	gain.realm = CultivationLogic::heroRealm(*rules, hero);
+	gain.before = gain.after = state.progress;
+	if(!state.inSeclusion() && state.progress < rules->heroMaxProgress && experience > 0)
+	{
+		const int64_t points = (state.expRemainder + experience) / CultivationLogic::heroExpPerPoint(*rules, gain.realm);
+		gain.after = static_cast<int>(std::min<int64_t>(rules->heroMaxProgress, state.progress + points));
+	}
+	gain.full = gain.after >= rules->heroMaxProgress;
+	return gain;
+}
+
+void askStartSeclusion(const CGHeroInstance * hero)
+{
+	const CGTownInstance * town = CultivationLogic::heroSectTown(hero);
+	if(!hero || !town)
+		return;
+	const auto check = CultivationLogic::canStartSeclusion(hero, town, GAME->interface()->cb->getResourceAmount());
+	const std::string next = realmName(CultivationLogic::heroRealm(*p5Rules(), hero) + 1);
+	if(check == CultivationLogic::ESeclusionCheck::NO_RESOURCES)
+	{
+		MetaString text = MetaString::createFromTextID("vcmi.inkHero.seclusion.noResources");
+		text.replaceRawString(next);
+		GAME->interface()->showInfoDialog(text.toString(&GAME->translator()));
+		return;
+	}
+	if(check != CultivationLogic::ESeclusionCheck::OK)
+		return;
+	const ObjectInstanceID heroID = hero->id;
+	const ObjectInstanceID townID = town->id;
+	GAME->interface()->showYesNoDialog(CultivationLogic::seclusionOfferText(hero, town).toString(&GAME->translator()), [heroID, townID]()
+	{
+		CultivationAction action;
+		action.type = CultivationAction::EType::START_SECLUSION;
+		action.town = townID;
+		action.army = heroID;
+		send(action);
+	}, nullptr);
+}
+
+void askEndSeclusion(const CGHeroInstance * hero)
+{
+	if(!hero || !hero->cultivation.inSeclusion())
+		return;
+	const ObjectInstanceID heroID = hero->id;
+	const ObjectInstanceID townID = hero->cultivation.seclusionTown;
+	GAME->interface()->showYesNoDialog(p5Text("vcmi.inkHero.seclusion.endConfirm"), [heroID, townID]()
+	{
+		CultivationAction action;
+		action.type = CultivationAction::EType::END_SECLUSION;
+		action.town = townID;
+		action.army = heroID;
+		send(action);
+	}, nullptr);
+}
+
+void heroCultivationChanged(const CGHeroInstance * hero, bool brokeThrough)
+{
+	if(!hero || !GAME->interface())
+		return;
+	for(const auto & win : ENGINE->windows().findWindows<CHeroWindow>())
+		win->updateArtifacts();
+	if(adventureInt && hero->getOwner() == GAME->interface()->playerID)
+		adventureInt->onHeroChanged(hero);
+	if(brokeThrough && hero->getOwner() == GAME->interface()->playerID && breakLayout("background").isString())
+	{
+		// 新一天结算时收到：直接 push 会被 yourTurn 的 closeAllDialogs 关掉，按提示框排队
+		const ObjectInstanceID id = hero->id;
+		auto * owner = GAME->interface();
+		owner->showCustomDialog([owner, id]()
+		{
+			if(const auto * h = owner->cb->getHero(id))
+				ENGINE->windows().createAndPushWindow<CultivationBreakthroughWindow>(h);
+			else
+				owner->showingDialog->setFree();
+		});
+	}
+}
+}
+
+CultivationBreakthroughWindow::CultivationBreakthroughWindow(const CGHeroInstance * hero)
+	: CWindowObject(WidgetLayout::windowOptions(WidgetLayout::cached("config/widgets/gameWindows.json")["levelUp"]["window"], PLAYER_COLORED),
+		ImagePath::fromJson(breakLayout("background")))
+	, hero(hero)
+{
+	OBJECT_CONSTRUCTION;
+	const auto rules = p5Rules();
+	const int realm = CultivationLogic::heroRealm(*rules, hero);
+	const auto place = [this](const JsonNode & node, const std::string & value, EFonts fallback = FONT_SMALL)
+	{
+		const Point at = WidgetLayout::point(node, Point());
+		parts.push_back(std::make_shared<CLabel>(at.x, at.y, WidgetLayout::font(node["font"], fallback), WidgetLayout::alignment(node["alignment"], ETextAlignment::TOPLEFT),
+			WidgetLayout::color(node["color"], Colors::WHITE), value));
+	};
+
+	// 立绘（按职业）
+	const JsonNode & figure = breakLayout("figure");
+	const std::string classKey = hero->getHeroClass()->getJsonKey();
+	const std::string shortKey = classKey.substr(classKey.find(':') + 1);
+	const JsonNode & classes = figure["classes"];
+	const JsonNode & chosen = !classes[classKey].isNull() ? classes[classKey] : (!classes[shortKey].isNull() ? classes[shortKey] : figure["default"]);
+	if(chosen.isString())
+		parts.push_back(std::make_shared<CPicture>(ImagePath::fromJson(chosen), WidgetLayout::point(figure, Point())));
+
+	// 名字　旧境界 → 新境界
+	MetaString line = MetaString::createFromTextID("vcmi.inkBreak.line");
+	line.replaceRawString(GAME->translator().translate(hero->getNameTextID()));
+	line.replaceRawString(CultivationUI::realmName(std::max(0, realm - 1)));
+	line.replaceRawString(CultivationUI::realmName(realm));
+	place(breakLayout("line"), line.toString(&GAME->translator()), FONT_BIG);
+
+	// 四维：值已含这次突破加的点，加了的项亮图标、值后标 +n
+	const JsonNode & primary = breakLayout("primary");
+	const auto & columns = primary["x"].Vector();
+	const auto & points = hero->cultivation.lastPoints;
+	for(int i = 0; i < 4 && i < static_cast<int>(columns.size()); ++i)
+	{
+		const int cx = static_cast<int>(columns[i].Integer());
+		const int y = num(primary["y"]);
+		const int added = points[i];
+		if(added > 0 && i < static_cast<int>(primary["glows"].Vector().size()))
+			if(auto glow = InkHud::Sprite::read(primary["glows"].Vector()[i]).create())
+				parts.push_back(glow);
+		const std::string value = std::to_string(hero->getPrimSkillLevel(PrimarySkill(i)));
+		const std::string plusText = "+" + std::to_string(added);
+		const EFonts font = WidgetLayout::font(primary["font"], FONT_MEDIUM);
+		const auto & fontPtr = ENGINE->renderHandler().loadFont(font);
+		const JsonNode & plus = primary["raised"];
+		const int plusWidth = added > 0 ? static_cast<int>(ENGINE->renderHandler().loadFont(WidgetLayout::font(plus["font"], FONT_TINY))->getStringWidth(plusText)) + num(plus["dx"]) : 0;
+		const int x = cx - (static_cast<int>(fontPtr->getStringWidth(value)) + plusWidth) / 2;
+		parts.push_back(std::make_shared<CLabel>(x, y, font, ETextAlignment::TOPLEFT, WidgetLayout::color(added > 0 ? plus["valueColor"] : primary["color"], Colors::WHITE), value));
+		if(added > 0)
+			parts.push_back(std::make_shared<CLabel>(x + static_cast<int>(fontPtr->getStringWidth(value)) + num(plus["dx"]), y + num(plus["dy"]),
+				WidgetLayout::font(plus["font"], FONT_TINY), ETextAlignment::TOPLEFT, WidgetLayout::color(plus["color"], Colors::WHITE), plusText));
+	}
+
+	// 新境界的功法（解锁表；服务器在这个包之后才发 SetSecSkill）
+	const auto learned = CultivationLogic::heroTechniques(*rules, CultivationLogic::heroSchool(*rules, hero), realm, realm);
+	MetaString hint = MetaString::createFromTextID(learned.empty() ? "vcmi.inkBreak.hint.none" : "vcmi.inkBreak.hint");
+	hint.replaceRawString(CultivationUI::realmName(realm));
+	place(breakLayout("hint"), hint.toString(&GAME->translator()));
+	MetaString note = MetaString::createFromTextID("vcmi.inkBreak.note");
+	note.replaceRawString(CultivationUI::realmName(realm));
+	place(breakLayout("note"), note.toString(&GAME->translator()));
+
+	const JsonNode & cards = breakLayout("cards");
+	const int count = std::min<int>(3, learned.size());
+	const int gap = num(cards["gap"], 20);
+	const int cardW = count > 0 ? (num(cards["w"], 620) - gap * (count - 1)) / count : 0;
+	const int cardH = num(cards["h"], 90);
+	for(int i = 0; i < count; ++i)
+	{
+		const SecondarySkill skill = learned[i];
+		const CSkill * type = skill.toSkill();
+		const Point at(num(cards["x"]) + (cardW + gap) * i, num(cards["y"]));
+		const auto & images = cards["images"].Vector();
+		if(count - 1 < static_cast<int>(images.size()) && !images[count - 1].Vector().empty())
+			parts.push_back(std::make_shared<CPicture>(ImagePath::fromJson(images[count - 1].Vector()[0]), at));
+		const JsonNode & icon = cards["icon"];
+		parts.push_back(std::make_shared<CCoverImage>(ENGINE->renderHandler().loadImage(AnimationPath::builtin("SECSK82"), type->getIconIndex(0), 0, EImageBlitMode::COLORKEY),
+			Rect(at + Point(num(icon["dx"]), num(icon["dy"])), Point(num(icon["w"], 54), num(icon["h"], 61)))));
+		const JsonNode & name = cards["name"];
+		parts.push_back(std::make_shared<CLabel>(at.x + num(name["dx"]), at.y + num(name["dy"]), WidgetLayout::font(name["font"], FONT_BIG), ETextAlignment::TOPLEFT,
+			WidgetLayout::color(name["color"], Colors::WHITE), type->getNameTranslated()));
+		const bool active = CultivationUI::techniqueActive(skill);
+		const std::string description = type->getDescriptionTranslated(MasteryLevel::BASIC);
+		const std::string kind = active ? "active" : (description.find("（光环）") != std::string::npos ? "aura" : "passive");
+		const JsonNode & level = cards["level"];
+		parts.push_back(std::make_shared<CLabel>(at.x + num(level["dx"]), at.y + num(level["dy"]), WidgetLayout::font(level["font"], FONT_TINY), ETextAlignment::TOPLEFT,
+			WidgetLayout::color(level["newColor"], Colors::WHITE), p5Text("vcmi.inkBreak.kind." + kind)));
+
+		// 说明：去掉“名字（主动）：”，按句号拆成几条
+		std::string body = description;
+		const size_t colon = body.find("：");
+		if(colon != std::string::npos)
+			body.erase(0, colon + std::string("：").size());
+		boost::replace_all(body, "。", "\n");
+		std::vector<std::string> items;
+		boost::split(items, body, boost::is_any_of("\n"));
+		const JsonNode & bullets = cards["bullets"];
+		const EFonts bulletFont = WidgetLayout::font(bullets["font"], FONT_TINY);
+		const int lineH = static_cast<int>(ENGINE->renderHandler().loadFont(bulletFont)->getLineHeight());
+		int y = at.y + num(bullets["dy"]);
+		int shown = 0;
+		for(auto item : items)
+		{
+			boost::trim(item);
+			if(item.empty() || shown >= num(bullets["max"], 4) || y + lineH > at.y + cardH - 4)
+				continue;
+			if(auto mark = InkHud::Sprite::read(bullets["dot"]).create(Point(at.x + num(bullets["dx"]), y)))
+				parts.push_back(mark);
+			auto label = std::make_shared<CMultiLineLabel>(Rect(at.x + num(bullets["dx"]) + num(bullets["textDx"], 12), y,
+				cardW - num(bullets["dx"]) - num(bullets["textDx"], 12) - num(bullets["right"], 14), at.y + cardH - 4 - y),
+				bulletFont, ETextAlignment::TOPLEFT, WidgetLayout::color(bullets["color"], Colors::WHITE), item);
+			y += std::max(lineH, label->textSize.y) + num(bullets["gap"], 4);
+			parts.push_back(label);
+			shown++;
+		}
+		parts.push_back(std::make_shared<CInkHotspot>(Rect(at, Point(cardW, cardH)), nullptr, [skill]()
+		{
+			CRClickPopup::createAndPush(skill.toSkill()->getDescriptionTranslated(MasteryLevel::BASIC),
+				std::make_shared<CComponent>(ComponentType::SEC_SKILL, skill, MasteryLevel::BASIC));
+		}, type->getNameTranslated()));
+	}
+
+	const JsonNode & okNode = breakLayout("ok");
+	parts.push_back(std::make_shared<CButton>(WidgetLayout::point(okNode, Point()), AnimationPath::fromJson(okNode["image"]), CButton::tooltip(p5Text("vcmi.inkBreak.ok")),
+		[this](){ close(); }, EShortcut::GLOBAL_ACCEPT));
+	setRedrawParent(true);
+	redraw();
+}
+
+void CultivationBreakthroughWindow::close()
+{
+	CWindowObject::close();
+	if(GAME->interface())
+		GAME->interface()->showingDialog->setFree();
 }

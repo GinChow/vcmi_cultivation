@@ -107,6 +107,12 @@ class CHeroWindow : public CStatusbarWindow, public IGarrisonHolder, public CWin
 	std::shared_ptr<CButton> inkSpellbook;
 	std::shared_ptr<CButton> inkBackpack;
 	void buildInk();
+	/// 英雄技能体系 P5（2026-12-15）：修为块下半截（状态一句、闭关 / 提前出关键、闭关小印），布局 "ink"."experience"
+	void buildInkCultivation();
+	/// 功法格（主动 4 + 被动 2，按解锁表排位），布局 "techniques"，计数在 "ink"."skillsCount"
+	void buildInkTechniques();
+	/// 本窗按功法格画（布局有 "techniques" 且英雄按修为成长），不建原来的 8 格副技能
+	bool inkTechniques = false;
 
 public:
 	const CGHeroInstance * curHero;

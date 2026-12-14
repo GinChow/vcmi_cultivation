@@ -9,6 +9,7 @@
  */
 #include "StdInc.h"
 #include "InkHud.h"
+#include "../windows/cultivation/CultivationWindows.h"
 
 #include "AdventureMapInterface.h"
 #include "../CPlayerInterface.h"
@@ -145,6 +146,19 @@ std::string InkHud::heroRealmText(const CGHeroInstance * hero)
 		return text.toString(&GAME->translator());
 	}
 	const int realm = CultivationLogic::heroRealm(*rules, hero);
+	// 英雄技能体系 P5：按修为成长的修士只写境界（一境一级，不再分层），修为满了写“· 圆满”，闭关中写“· 闭关”
+	if(CultivationLogic::heroCultivates(*rules, hero))
+	{
+		const std::string name = translated("vcmi.inkHud.realm." + std::to_string(realm));
+		const bool top = realm + 1 >= std::min<int>(rules->realmCount(), rules->heroBreakthrough.size());
+		const char * state = hero->cultivation.inSeclusion() ? "vcmi.inkHud.realmSeclusion"
+			: (!top && hero->cultivation.progress >= rules->heroMaxProgress ? "vcmi.inkHud.realmFull" : nullptr);
+		if(!state)
+			return name;
+		MetaString text = MetaString::createFromTextID(state);
+		text.replaceRawString(name);
+		return text.toString(&GAME->translator());
+	}
 	const int layer = (static_cast<int>(hero->level) - 1) % rules->heroLevelsPerRealm + 1;
 	return translated("vcmi.inkHud.realm." + std::to_string(realm)) + WidgetLayout::chineseNumber(layer) + translated("vcmi.inkHud.layer");
 }
@@ -320,7 +334,7 @@ void CInkHeroCard::buildHero()
 		JsonNode textNode = levelNode;
 		textNode["x"].Integer() = disk->pos.x - pos.x + disk->pos.w / 2;
 		textNode["y"].Integer() = disk->pos.y - pos.y + disk->pos.h / 2;
-		parts.push_back(makeLabel(textNode, std::to_string(hero->level), Point(), FONT_SMALL, Colors::WHITE, ETextAlignment::CENTER));
+		parts.push_back(makeLabel(textNode, CultivationUI::realmShort(hero), Point(), FONT_SMALL, Colors::WHITE, ETextAlignment::CENTER)); // 修士写境界首字（P5）
 	}
 
 	auto name = makeLabel(config["name"], GAME->translator().translate(hero->getNameTextID()), Point(), FONT_BIG, Colors::WHITE);

@@ -28,6 +28,7 @@
 #include "../windows/CCastleInterface.h"
 #include "../windows/wiki/WikiWindow.h"
 #include "../windows/InfoWindows.h"
+#include "../windows/cultivation/CultivationWindows.h"
 #include "render/Canvas.h"
 
 #include "../../lib/CConfigHandler.h"
@@ -549,6 +550,8 @@ void buildHeroDetails(const InfoAboutHero & hero, const HeroTooltipLayout & layo
 
 	labels.push_back(layout.mana.create(std::to_string(hero.details->mana)));
 
+	if(CultivationUI::moraleLuckHidden()) // 士气、运气停用（英雄技能体系 P5）
+		return;
 	morale = std::make_shared<CAnimImage>(AnimationPath::builtin("IMRL22"), std::clamp(hero.details->morale + 3, 0, 6), 0, layout.morale.x, layout.morale.y);
 	luck = std::make_shared<CAnimImage>(AnimationPath::builtin("ILCK22"), std::clamp(hero.details->luck + 3, 0, 6), 0, layout.luck.x, layout.luck.y);
 }
@@ -812,6 +815,17 @@ void MoraleLuckBox::set(const AFactionMember * node)
 	TConstBonusListPtr modifierList = std::make_shared<const BonusList>();
 
 	component.value = 0;
+
+	// 英雄技能体系 P5：士气、运气停用（骰子表为空）时整块不显示，各窗口的道心 / 气运格都走这里
+	if(CultivationUI::moraleLuckHidden())
+	{
+		image.reset();
+		label.reset();
+		hoverText.clear();
+		text.clear();
+		disable();
+		return;
+	}
 
 	if(node)
 		component.value = morale ? node->moraleValAndBonusList(modifierList) : node->luckValAndBonusList(modifierList);

@@ -9,6 +9,7 @@
  */
 #include "StdInc.h"
 #include "BattleFieldController.h"
+#include "../windows/cultivation/CultivationWindows.h"
 
 #include "BattleActionsController.h"
 #include "BattleEffectsController.h"
@@ -177,6 +178,8 @@ BattleFieldController::BattleFieldController(BattleInterface & owner):
 	cellAttackShade = themedCell("hexAttack", cellRangeShade);
 	cellAttackBorder = themedCell("hexAttackBorder", cellActiveBorder);
 	cellSpellShade = themedCell("hexSpell", cellRangeShade);
+	cellReachShade = themedCell("hexReach", cellAttackShade); // 功法射程（P5）
+	cellReachBorder = themedCell("hexReachBorder", cellAttackBorder);
 	cellSpellBorder = themedCell("hexSpellBorder", cellActiveBorder);
 	cellUnitMovementHighlight = ENGINE->renderHandler().loadImage(ImagePath::builtin("UnitMovementHighlight.PNG"), EImageBlitMode::COLORKEY);
 	cellUnitMaxMovementHighlight = ENGINE->renderHandler().loadImage(ImagePath::builtin("UnitMaxMovementHighlight.PNG"), EImageBlitMode::COLORKEY);
@@ -438,6 +441,7 @@ void BattleFieldController::rebuildBackgroundWithHexes()
 	BattleHexArray highlightedHexes;
 	BattleHexArray attackRangeHexes;
 	BattleHexArray spellHexes;
+	BattleHexArray reachHexes;
 	BattleHexArray enemyHexes;
 	// 修仙两步回合：点了行动菜单的“攻击”，出手范围用攻击格（赭金）画站在原地够得着的范围（近战按攻击形状、远程按射程），
 	// 红格只标原地就能打的敌人
@@ -482,6 +486,33 @@ void BattleFieldController::rebuildBackgroundWithHexes()
 	else if(owner.actionsController->spellTargetingActive())
 	{
 		spellHexes = owner.actionsController->spellTargetHexes();
+		// 英雄技能体系 P5：功法（法术带 battleEffects.technique.reach）先把肉身射程内的格子铺一层射程底色（主题 hexReach，
+		// 没有时用攻击格底色），按肉身占的格到该格的最近格距算，与 heroTechnique.lua 口径一致；能选的目标格再盖施法格底色
+		if(activeStack)
+		{
+			const CSpell * spell = owner.actionsController->getCurrentSpell(BattleHex());
+			for(const auto & action : owner.actionsController->getPossibleActions())
+				if(!spell && action.spellcast())
+					spell = action.spell().toSpell();
+			const int reach = CultivationUI::techniqueReach(spell);
+			if(reach > 0)
+			{
+				for(si16 hex = 0; hex < GameConstants::BFIELD_SIZE; hex++)
+				{
+					const BattleHex target(hex);
+					if(!target.isAvailable() || spellHexes.contains(target) || activeStack->coversPos(target))
+						continue;
+					int distance = BattleHex::getDistance(activeStack->getPosition(), target);
+					for(const auto & own : activeStack->getHexes())
+						distance = std::min<int>(distance, BattleHex::getDistance(own, target));
+					if(distance <= reach)
+					{
+						showHighlightedHex(*backgroundWithHexes, cellReachShade, target, false);
+						reachHexes.insert(target);
+					}
+				}
+			}
+		}
 		for(const auto & hex : spellHexes)
 			showHighlightedHex(*backgroundWithHexes, cellSpellShade, hex, false);
 	}
@@ -543,6 +574,9 @@ void BattleFieldController::rebuildBackgroundWithHexes()
 	if(cellAttackBorder)
 		for(const auto & hex : attackRangeHexes)
 			backgroundWithHexes->draw(cellAttackBorder, hexPositionLocal(hex).topLeft() - Point(2, 2));
+	if(cellReachBorder)
+		for(const auto & hex : reachHexes)
+			backgroundWithHexes->draw(cellReachBorder, hexPositionLocal(hex).topLeft() - Point(2, 2));
 	if(cellSpellBorder)
 		for(const auto & hex : spellHexes)
 			backgroundWithHexes->draw(cellSpellBorder, hexPositionLocal(hex).topLeft() - Point(2, 2));
