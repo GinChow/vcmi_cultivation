@@ -54,6 +54,8 @@
 				"growthSpawnPoints" : { "type" : "number", "minimum" : 0, "description" : "修仙宗门争霸：成长妖兽群刷新点个数" },
 				"guardScale" : { "type" : "number", "minimum" : 0, "description" : "修仙宗门争霸：守军强度换算系数" },
 				"mineGuardValue" : { "type" : "number", "minimum" : 0, "description" : "修仙宗门争霸：矿的守军强度" },
+				"treasureSingleObject" : { "type" : "boolean", "description" : "修仙宗门争霸：宝物堆只放一件价值落在价值档内的物件" },
+				"mineExtraResources" : { "type" : "number", "minimum" : -1, "description" : "修仙宗门争霸：每座矿旁另放的资源堆上限（-1 用全局设置）" },
 				
 				"terrainTypes": {"$ref" : "#/definitions/stringArray"},
 				"bannedTerrains": {"$ref" : "#/definitions/stringArray"},

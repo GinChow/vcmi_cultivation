@@ -272,6 +272,11 @@ public:
 	float getGuardScale() const;
 	/// 矿的守军强度（> 0 时代替矿的 rmg.value，换算同上）。默认 0 = 原版按矿的价值
 	int getMineGuardValue() const;
+	/// 宝物堆只放一件物件、且这件物件的价值落在该价值档的 [min, max] 内（默认 false = 原版：几件凑够价值档）。
+	/// 配合区的 commonObjects（每种物件的价值、每区上限）把各档件数定死
+	bool getTreasureSingleObject() const;
+	/// 每座矿旁边另放的同种资源堆最多几堆（-1 = 用 randomMap.json 的 mines.extraResourcesLimit；0 = 不放）
+	int getMineExtraResources() const;
 
 protected:
 	TRmgTemplateZoneId id;
@@ -313,6 +318,8 @@ protected:
 	int growthSpawnPoints = 0;
 	float guardScale = 1.0f;
 	int mineGuardValue = 0;
+	bool treasureSingleObject = false;
+	int mineExtraResources = -1;
 };
 
 }

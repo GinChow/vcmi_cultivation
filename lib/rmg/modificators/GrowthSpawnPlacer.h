@@ -26,6 +26,9 @@ public:
 
 	const std::vector<int3> & getPoints() const;
 
+	/// 宝物堆（含守军）离刷新点至少这么多格（TreasurePlacer 放宝物时避开），《野外》11.1
+	static constexpr int TREASURE_DISTANCE = 5;
+
 private:
 	std::vector<int3> points;
 };

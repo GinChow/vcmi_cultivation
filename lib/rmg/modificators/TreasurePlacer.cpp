@@ -10,6 +10,7 @@
 
 #include "StdInc.h"
 #include "TreasurePlacer.h"
+#include "GrowthSpawnPlacer.h"
 #include "../CRmgTemplate.h"
 #include "../CMapGenerator.h"
 #include "../Functions.h"
@@ -712,6 +713,28 @@ std::vector<ObjectInfo*> TreasurePlacer::prepareTreasurePile(const CTreasureInfo
 	int maxValue = treasureInfo.max;
 	int minValue = treasureInfo.min;
 	
+	// 修仙宗门争霸（2026-12-14）：区设了 treasureSingleObject 时一堆只放一件价值落在 [min, max] 内的物件，
+	// 各档件数由 commonObjects 的每区上限定死，不和别档的物件拼堆
+	if(zone.getTreasureSingleObject())
+	{
+		std::vector<std::pair<ui32, ObjectInfo*>> thresholds;
+		ui32 total = 0;
+		for(ObjectInfo & oi : objects.getPossibleObjects())
+		{
+			if(oi.value < static_cast<ui32>(minValue) || oi.value > static_cast<ui32>(maxValue) || oi.maxPerZone <= 0 || oi.probability <= 0)
+				continue;
+			total += oi.probability;
+			thresholds.emplace_back(total, &oi);
+		}
+		if(thresholds.empty())
+			return objectInfos;
+		const ui32 r = zone.getRand().nextInt(1, total);
+		auto it = std::ranges::find_if(thresholds, [r](const auto & entry){ return entry.first >= r; });
+		it->second->maxPerZone--;
+		objectInfos.push_back(it->second);
+		return objectInfos;
+	}
+
 	const ui32 desiredValue = zone.getRand().nextInt(minValue, maxValue);
 	
 	int currentValue = 0;
@@ -960,6 +983,23 @@ void TreasurePlacer::createTreasures(ObjectManager& manager)
 	}
 	rmg::Area nextToRoad(roads.getBorderOutside());
 
+	// 修仙宗门争霸（2026-12-14）：成长妖兽群刷新点 5 格内不放宝物堆（含守军），对应《野外》11.1“离物件入口至少 5 格”
+	rmg::Area nearGrowthSpawn;
+	if(auto * growth = zone.getModificator<GrowthSpawnPlacer>())
+	{
+		const auto & spawnPoints = growth->getPoints();
+		if(!spawnPoints.empty())
+		{
+			for(const auto & tile : zone.area()->getTilesVector())
+				for(const auto & point : spawnPoints)
+					if(tile.dist2dSQ(point) < GrowthSpawnPlacer::TREASURE_DISTANCE * GrowthSpawnPlacer::TREASURE_DISTANCE)
+					{
+						nearGrowthSpawn.add(tile);
+						break;
+					}
+		}
+	}
+
 	//place biggest treasures first at large distance, place smaller ones inbetween
 	auto treasureInfo = zone.getTreasureInfo();
 	std::ranges::sort(treasureInfo, valueComparator);
@@ -1042,6 +1082,8 @@ void TreasurePlacer::createTreasures(ObjectManager& manager)
 					auto ti = map.getTileInfo(tile);
 					return (ti.getNearestObjectDistance() < minDistance);
 				});
+				if(!nearGrowthSpawn.empty())
+					searchArea.subtract(nearGrowthSpawn);
 
 				if (guarded)
 				{

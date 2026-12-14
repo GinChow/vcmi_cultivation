@@ -103,7 +103,9 @@ bool MinePlacer::placeMines(ObjectManager & manager)
 	}
 
 	//create extra resources
-	if(int extraRes = generator.getConfig().mineExtraResources)
+	// 修仙宗门争霸（2026-12-14）：区可以单独设上限，正式模板设 0（设定里矿旁没有资源堆）
+	const int zoneExtraRes = zone.getMineExtraResources();
+	if(int extraRes = zoneExtraRes >= 0 ? zoneExtraRes : generator.getConfig().mineExtraResources)
 	{
 		for(auto mine : createdMines)
 		{

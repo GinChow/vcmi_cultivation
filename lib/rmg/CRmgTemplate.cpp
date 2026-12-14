@@ -373,6 +373,16 @@ int ZoneOptions::getMineGuardValue() const
 	return mineGuardValue;
 }
 
+bool ZoneOptions::getTreasureSingleObject() const
+{
+	return treasureSingleObject;
+}
+
+int ZoneOptions::getMineExtraResources() const
+{
+	return mineExtraResources;
+}
+
 void ZoneOptions::setForcedLevel(EZoneLevel value)
 {
 	forcedLevel = value;
@@ -584,6 +594,8 @@ void ZoneOptions::serializeJson(JsonSerializeFormat & handler)
 	handler.serializeInt("growthSpawnPoints", growthSpawnPoints, 0);
 	handler.serializeFloat("guardScale", guardScale, 1.0f);
 	handler.serializeInt("mineGuardValue", mineGuardValue, 0);
+	handler.serializeBool("treasureSingleObject", treasureSingleObject, false);
+	handler.serializeInt("mineExtraResources", mineExtraResources, -1);
 	if(!handler.saving && guardScale <= 0.0f)
 		guardScale = 1.0f;
 }
