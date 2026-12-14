@@ -546,7 +546,7 @@ int CultivationLogic::marketCap(const CultivationRules & rules, int marketCount,
 
 // ---- 英雄修为、闭关、肉身 ----
 
-CultivationLogic::HeroBodyStats CultivationLogic::heroBodyStats(const CultivationRules & rules, int realm, const std::array<int, 4> & stats)
+CultivationLogic::HeroBodyStats CultivationLogic::heroBodyStats(const CultivationRules & rules, int realm, const std::array<int, 4> & stats, int school)
 {
 	HeroBodyStats result;
 	if(rules.realmStandard.empty())
@@ -555,7 +555,7 @@ CultivationLogic::HeroBodyStats CultivationLogic::heroBodyStats(const Cultivatio
 	const auto & standard = rules.realmStandard[realm];
 	const auto & f = rules.heroBody;
 	const auto roundHalfUp = [](double x){ return static_cast<int>(std::floor(x + 0.5 + 1e-9)); };
-	const double compensation = f.compensationFor(realm); // 低境界补偿只乘攻击、生命、法力三个基准，防御、灵力不乘
+	const double compensation = f.compensationFor(school, realm); // 低境界补偿（按流派 × 境界）只乘攻击、生命、法力三个基准，防御、灵力不乘
 	result.attack = roundHalfUp(standard.attack * f.attackScale * compensation * (1.0 + f.attackPercent / 100.0 * stats[0]));
 	result.hp = roundHalfUp(standard.hp * f.hpScale * compensation * (1.0 + f.hpPercent / 100.0 * stats[1]));
 	result.defense = std::max(0, roundHalfUp(standard.defense) + stats[1] + f.defenseOffset);
@@ -571,7 +571,7 @@ CultivationLogic::HeroBodyStats CultivationLogic::heroBodyStats(const Cultivatio
 	std::array<int, 4> stats = {};
 	for(int i = 0; i < 4; ++i)
 		stats[i] = hero->getPrimSkillLevel(PrimarySkill(i));
-	return heroBodyStats(rules, heroRealm(rules, hero), stats);
+	return heroBodyStats(rules, heroRealm(rules, hero), stats, heroSchool(rules, hero));
 }
 
 std::vector<SecondarySkill> CultivationLogic::heroTechniques(const CultivationRules & rules, int school, int fromRealm, int toRealm)

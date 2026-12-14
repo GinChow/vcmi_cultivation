@@ -145,7 +145,7 @@ public:
 		int mana = 0;
 	};
 	/// 按境界与四维（武力 / 体魄 / 神识 / 灵蕴）算肉身数值；单元测试直接用这个
-	static HeroBodyStats heroBodyStats(const CultivationRules & rules, int realm, const std::array<int, 4> & stats);
+	static HeroBodyStats heroBodyStats(const CultivationRules & rules, int realm, const std::array<int, 4> & stats, int school = 0);
 	/// 英雄当前的肉身数值（四维含法器加成）
 	static HeroBodyStats heroBodyStats(const CultivationRules & rules, const CGHeroInstance * hero);
 	/// 这名英雄是否按修为规则成长（规则启用了英雄修为，且职业属于某个流派）

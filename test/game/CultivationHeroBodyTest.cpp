@@ -28,7 +28,8 @@ CultivationRules heroRules()
 				{ "attack" : 640, "hp" : 3200, "defense" : 100 }
 			],
 			"body" : { "attackScale" : 5, "attackPercent" : 4, "hpScale" : 8, "hpPercent" : 5,
-					   "powerScale" : 6, "powerPercent" : 4, "defenseOffset" : -10 }
+					   "powerScale" : 6, "powerPercent" : 4, "defenseOffset" : -10,
+					   "compensation" : { "2" : [ 1.0, 1.0, 1.1, 1.1, 1.0, 1.0 ] } }
 		}
 	})";
 	return CultivationRules(JsonNode(reinterpret_cast<const std::byte *>(text.data()), text.size(), "heroRules"));
@@ -82,6 +83,22 @@ TEST(CultivationHeroBody, DefenseNeverNegativeAndRealmScales)
 	EXPECT_EQ(zhuji.attack, 480);
 	EXPECT_EQ(zhuji.hp, 3840);
 	EXPECT_EQ(zhuji.defense, 34);
+}
+
+TEST(CultivationHeroBody, CompensationBySchoolAndRealm)
+{
+	const CultivationRules rules = heroRules();
+	// 体修（流派 2）筑基补偿 1.1：攻击、生命、法力乘 1.1，防御不乘
+	const auto body = CultivationLogic::heroBodyStats(rules, 2, {5, 4, 3, 1}, 2);
+	EXPECT_EQ(body.attack, 528);
+	EXPECT_EQ(body.hp, 4224);
+	EXPECT_EQ(body.defense, 34);
+	EXPECT_NEAR(body.power, 80 * 6 * 1.1 * 1.12, 1e-6);
+	// 体修炼气 1.0；剑修（没单独配）筑基 1.0
+	EXPECT_EQ(CultivationLogic::heroBodyStats(rules, 1, {5, 4, 3, 1}, 2).attack, 240);
+	EXPECT_EQ(CultivationLogic::heroBodyStats(rules, 2, {5, 4, 3, 1}, 1).attack, 480);
+	EXPECT_DOUBLE_EQ(rules.heroBody.compensationFor(2, 3), 1.1);
+	EXPECT_DOUBLE_EQ(rules.heroBody.compensationFor(1, 3), 1.0);
 }
 
 TEST(CultivationHeroBody, ExperiencePerProgressPoint)

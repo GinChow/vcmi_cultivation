@@ -119,13 +119,17 @@ public:
 		double powerScale = 6;
 		double powerPercent = 4;
 		int defenseOffset = -10;
-		/// 低境界补偿（《英雄技能体系》5.1）：下标 = 境界，乘在攻击、生命、法力 P 三个基准上；缺省 1.0
-		std::vector<double> compensation;
-		double compensationFor(int realm) const
+		/// 低境界补偿（《英雄技能体系》5.1）：流派编号 → 下标 = 境界，乘在攻击、生命、法力 P 三个基准上；
+		/// 键 0 = 没单独配的流派共用；没配的流派、境界一律 1.0
+		std::map<int, std::vector<double>> compensation;
+		double compensationFor(int school, int realm) const
 		{
-			if(realm < 0 || realm >= static_cast<int>(compensation.size()))
+			auto it = compensation.find(school);
+			if(it == compensation.end())
+				it = compensation.find(0);
+			if(it == compensation.end() || realm < 0 || realm >= static_cast<int>(it->second.size()))
 				return 1.0;
-			return compensation[realm];
+			return it->second[realm];
 		}
 	};
 	std::vector<int> heroExpPerPoint; ///< 每点修为所需经验，下标 = 境界

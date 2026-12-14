@@ -236,8 +236,20 @@ CultivationRules::CultivationRules(const JsonNode & config)
 			heroBody.powerScale = body["powerScale"].Float();
 			heroBody.powerPercent = body["powerPercent"].Float();
 			heroBody.defenseOffset = static_cast<int>(body["defenseOffset"].Integer());
-			for(const auto & factor : body["compensation"].Vector())
-				heroBody.compensation.push_back(factor.isNull() ? 1.0 : factor.Float());
+			// "compensation": {"1": [凡人…化神], "2": [...]}（流派编号；"0" 或写成数组 = 各流派共用）
+			const auto readFactors = [](const JsonNode & list)
+			{
+				std::vector<double> factors;
+				for(const auto & factor : list.Vector())
+					factors.push_back(factor.isNull() ? 1.0 : factor.Float());
+				return factors;
+			};
+			const JsonNode & compensation = body["compensation"];
+			if(compensation.isVector())
+				heroBody.compensation[0] = readFactors(compensation);
+			else
+				for(const auto & [schoolKey, list] : compensation.Struct())
+					heroBody.compensation[std::atoi(schoolKey.c_str())] = readFactors(list);
 		}
 		for(const auto & [schoolKey, realms] : heroes["techniques"].Struct())
 		{
