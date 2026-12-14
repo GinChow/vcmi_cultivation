@@ -321,7 +321,9 @@ void CInkBlackMarketWindow::buildStock()
 	{
 		const int day = GAME->interface()->cb->getCalendar().getCurrentDay();
 		const int left = period - (day - 1) % period;
-		parts.push_back(label(layout["subtitle"], format("subtitle", {}, {period, left})));
+		// 一月 4 周 28 日：周期正好一个月就写“每月初一换货”，别的周期照写几日
+		const bool monthly = period == 28;
+		parts.push_back(label(layout["subtitle"], monthly ? format("subtitleMonthly", {}, {left}) : format("subtitle", {}, {period, left})));
 		parts.push_back(label(layout["shelfNote"], inkText("shelfNote")));
 		parts.push_back(paragraph(layout["footnote"], inkText("footnote")));
 	}
