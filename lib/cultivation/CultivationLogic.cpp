@@ -625,10 +625,13 @@ int CultivationLogic::heroExpPerPoint(const CultivationRules & rules, int realm)
 
 bool CultivationLogic::wildUnitGivesExp(const CultivationRules & rules, int heroRealm, const CCreature * creature)
 {
-	if(rules.wildExpRealmGap <= 0)
+	if(!creature)
+		return true;
+	const int gap = rules.wildExpRealmGapFor(creature->getId());
+	if(gap <= 0)
 		return true;
 	const int realm = rules.wildRealmOf(creature);
-	return realm < 0 || heroRealm - realm < rules.wildExpRealmGap;
+	return realm < 0 || heroRealm - realm < gap;
 }
 
 int CultivationLogic::wildCultivationGain(const CultivationRules & rules, const CGHeroInstance * hero, const CArmedInstance * monster)
@@ -648,6 +651,11 @@ int CultivationLogic::wildCultivationGain(const CultivationRules & rules, const 
 	}
 	const int64_t points = (exp + state.expRemainder) / heroExpPerPoint(rules, realm);
 	return static_cast<int>(std::min<int64_t>(points, rules.heroMaxProgress - state.progress));
+}
+
+bool CultivationLogic::learningStoneBlocked(const CultivationRules & rules, const CGHeroInstance * hero)
+{
+	return rules.heroLearningStoneMaxRealm >= 0 && heroCultivates(rules, hero) && heroRealm(rules, hero) > rules.heroLearningStoneMaxRealm;
 }
 
 int CultivationLogic::growthGroupRealm(const CArmedInstance * monster)

@@ -137,6 +137,8 @@ public:
 	int heroQuietGain = 0; ///< 静修：整回合留在本宗城镇，每回合给的修为点（quietExp 为 0 时用）
 	int heroQuietExp = 0; ///< 静修按经验给：每回合这么多经验，按当前境界的每点经验折成修为（2026-12-14 境界节奏方案 Q1）；0 = 用 heroQuietGain
 	int heroLevelRewardProgress = 25; ///< 原版“升一级”类奖励（知识之树等）每级折成多少修为
+	/// 悟道碑（learningStone）只对这个境界及以下的英雄给修为；更高境界访问无效果、不记次数；-1 = 不限（2026-12-14 境界节奏方案第七节 P4：只给炼气、筑基）
+	int heroLearningStoneMaxRealm = -1;
 	std::vector<HeroBreakthrough> heroBreakthrough; ///< 突破到该境界的费用与闭关回合，下标 = 目标境界
 	int heroRecruitRealm = 1;
 	ResourceSet heroRecruitCost; ///< 招贤费用（不含主资源）
@@ -231,6 +233,8 @@ public:
 		int yuntieCap = 0; ///< 每家整局从成长妖兽群最多拿这么多陨铁；0 = 不限
 		GameResID yuntieResource = GameResID::NONE;
 		std::vector<std::vector<CreatureID>> species; ///< 每种的境界版本，下标 0 = 炼气
+		/// 修为防刷的例外：打成长妖兽群时，比英雄低这么多个境界及以上的单位才不给经验（第七节 P3：2）；没配时同 wildExpRealmGap
+		int expRealmGap = -1;
 
 		bool enabled() const { return groupsPerSpawn > 0 && firstDay > 0 && !species.empty() && !realmTable.empty(); }
 		/// 某天刷新用的境界档（fromDay 不超过该天的最后一档）；没有返回 nullptr
@@ -248,8 +252,16 @@ public:
 			return false;
 		}
 	};
-	/// S3：打败比英雄低这么多个境界及以上的野外妖兽，该单位不给这名英雄经验；0 = 不限
+	/// 修为防刷（S3，2026-12-14 第七节 P3 收紧为 1）：打败比英雄低这么多个境界及以上的野外妖兽，该单位不给这名英雄经验；0 = 不限。
+	/// 成长妖兽群用 wildGrowth.expRealmGap
 	int wildExpRealmGap = 0;
+	/// 某个野外妖兽单位用哪一个境界差：成长妖兽群的兵种用 wildGrowth.expRealmGap，其余（守军、游荡野怪等）用 wildExpRealmGap
+	int wildExpRealmGapFor(const CreatureID & creature) const
+	{
+		if(wildGrowth.expRealmGap >= 0 && wildGrowth.isGrowthCreature(creature))
+			return wildGrowth.expRealmGap;
+		return wildExpRealmGap;
+	}
 	/// 不带境界标记的野外妖兽（占位妖兽）的境界（名录常见境界）
 	std::map<CreatureID, int> wildCreatureRealm;
 	WildGrowth wildGrowth;

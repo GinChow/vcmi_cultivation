@@ -1285,6 +1285,18 @@ void CultivationProcessor::onWildVictory(const CGHeroInstance * hero, const CArm
 		gameHandler->gameInfo().getCalendar().getCurrentDay(), realm, amount, drop, state.growthYuntie, r->wildGrowth.yuntieCap);
 }
 
+void CultivationProcessor::onHeroDismissed(const CGHeroInstance * hero)
+{
+	if(!hero || !hero->cultivation.inSeclusion())
+		return;
+	HeroCultivationState state = hero->cultivation;
+	logGlobal->info("Cultivation hero: %s seclusion forfeited (dismissed), progress %d", hero->getNameTextID(), state.progress);
+	state.seclusionTurnsLeft = 0;
+	state.seclusionTurns = 0;
+	state.seclusionTown = ObjectInstanceID();
+	sendHero(hero, state);
+}
+
 void CultivationProcessor::onHeroMoved(const CGHeroInstance * hero)
 {
 	if(!hero || !hero->cultivation.quietTown.hasValue())

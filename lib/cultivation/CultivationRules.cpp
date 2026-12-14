@@ -184,6 +184,8 @@ CultivationRules::CultivationRules(const JsonNode & config)
 		heroQuietExp = static_cast<int>(heroes["quietExp"].Integer());
 		if(!heroes["levelRewardProgress"].isNull())
 			heroLevelRewardProgress = static_cast<int>(heroes["levelRewardProgress"].Integer());
+		if(!heroes["learningStoneMaxRealm"].isNull())
+			heroLearningStoneMaxRealm = static_cast<int>(heroes["learningStoneMaxRealm"].Integer());
 		for(const auto & stage : heroes["breakthrough"].Vector())
 		{
 			HeroBreakthrough b;
@@ -398,6 +400,7 @@ CultivationRules::CultivationRules(const JsonNode & config)
 		wildGrowth.maxUnits = std::max(wildGrowth.minUnits, intOr("maxUnits", 10));
 		wildGrowth.hpMultiplier = intOr("hpMultiplier", 9);
 		wildGrowth.objectDistance = intOr("objectDistance", 5);
+		wildGrowth.expRealmGap = intOr("expRealmGap", -1);
 		wildGrowth.fallbackObjectDistance = intOr("fallbackObjectDistance", 2);
 		wildGrowth.spacing = intOr("spacing", 6);
 		for(const auto & b : growth["realmTable"].Vector())

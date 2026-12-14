@@ -159,6 +159,8 @@ public:
 	static int heroExpPerPoint(const CultivationRules & rules, int realm);
 	/// S3：野外妖兽的这个单位还给不给该境界英雄经验（英雄境界 − 妖兽境界 ≥ wild.expRealmGap 时不给；不知道境界的照给）
 	static bool wildUnitGivesExp(const CultivationRules & rules, int heroRealm, const CCreature * creature);
+	/// 悟道碑对这名英雄无效（境界高于 heroes.learningStoneMaxRealm）：不给修为、不记次数
+	static bool learningStoneBlocked(const CultivationRules & rules, const CGHeroInstance * hero);
 	/// 打败这支野外妖兽能给这名英雄多少点修为（S3 作废的单位不算、不超过本境界剩下的修为；闭关中、修为已满为 0；不含学识加成）
 	static int wildCultivationGain(const CultivationRules & rules, const CGHeroInstance * hero, const CArmedInstance * monster);
 	/// 是不是成长妖兽群（兵种在规则表 wild.growth.species 里，S1）

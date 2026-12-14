@@ -38,7 +38,13 @@ std::vector<ui32> Rewardable::Interface::getAvailableRewards(const CGHeroInstanc
 		const Rewardable::VisitInfo & visit = configuration.info[i];
 
 		if(event == visit.visitType && (!hero || visit.limiter.heroAllowed(hero)))
+		{
+			// 悟道碑只给低境界英雄修为（规则表 heroes.learningStoneMaxRealm）：高境界英雄没有可得的奖励，走 onEmpty 提示，不记访问
+			if(hero && event == Rewardable::EEventType::EVENT_FIRST_VISIT && visit.reward.heroLevel > 0 && getObject()->getObjGroupIndex() == Obj::LEARNING_STONE
+				&& CultivationLogic::learningStoneBlocked(*CultivationRules::get(getObject()->cb->getSettings()), hero))
+				continue;
 			ret.push_back(static_cast<ui32>(i));
+		}
 	}
 	return ret;
 }
@@ -442,6 +448,12 @@ void Rewardable::Interface::doHeroVisit(IGameEventCallback & gameEvents, const C
 		{
 			case 0: // no available rewards, e.g. visiting School of War without gold
 			{
+				if(getObject()->getObjGroupIndex() == Obj::LEARNING_STONE)
+				{
+					const auto cultivationRules = CultivationRules::get(getObject()->cb->getSettings());
+					if(CultivationLogic::learningStoneBlocked(*cultivationRules, h))
+						logGlobal->info("Cultivation hero: %s learning stone no effect, realm %d", h->getNameTextID(), CultivationLogic::heroRealm(*cultivationRules, h));
+				}
 				auto emptyRewards = getAvailableRewards(h, Rewardable::EEventType::EVENT_NOT_AVAILABLE);
 				if (!emptyRewards.empty())
 					grantRewardWithMessage(gameEvents, h, emptyRewards[0], false);

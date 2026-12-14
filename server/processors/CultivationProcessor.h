@@ -58,6 +58,8 @@ public:
 	void onWildVictory(const CGHeroInstance * hero, const CArmedInstance * monster);
 	/// 英雄在大地图上移动过：本回合不再算静修
 	void onHeroMoved(const CGHeroInstance * hero);
+	/// 解雇英雄：闭关作废（投入不退），免得进酒馆后被别家招走时带着闭关状态直接突破
+	void onHeroDismissed(const CGHeroInstance * hero);
 	/// 开始闭关：检查、扣费、本回合移动力清零；返回 false 表示不满足条件（不报错）
 	bool startSeclusion(const CGHeroInstance * hero, const CGTownInstance * town);
 

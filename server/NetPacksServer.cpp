@@ -56,6 +56,7 @@ void ApplyGhNetPackVisitor::visitDismissHero(DismissHero & pack)
 {
 	gh.throwIfWrongOwner(connection, &pack, pack.hid);
 	gh.throwIfPlayerNotActive(connection, &pack);
+	gh.cultivation->onHeroDismissed(gh.gameInfo().getHero(pack.hid));
 	result = gh.removeObject(gh.gameInfo().getObj(pack.hid), pack.player);
 }
 
