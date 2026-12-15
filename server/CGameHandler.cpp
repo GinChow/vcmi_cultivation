@@ -787,11 +787,6 @@ bool CGameHandler::moveHero(ObjectInstanceID hid, int3 dst, EMovementMode moveme
 		return false;
 	}
 
-	// 修仙英雄闭关期间不能出城（《英雄技能体系 v0.1》5.2）；提前出关走 CultivationAction::END_SECLUSION。
-	// 原地“再访”城镇（电脑常这样做）不算出城，放行
-	if (h->cultivation.inSeclusion() && asker != PlayerColor::NEUTRAL && hmpos != h->visitablePos())
-		return complain("Hero is in seclusion and cannot move!");
-
 	const TerrainTile t = *gameInfo().getTile(hmpos);
 	const int3 guardPos = gameState().guardingCreaturePosition(hmpos);
 	const CGObjectInstance * objectToVisit = nullptr;
@@ -845,6 +840,13 @@ bool CGameHandler::moveHero(ObjectInstanceID hid, int3 dst, EMovementMode moveme
 		sendAndApply(tmh);
 		return false;
 	};
+
+	// 修仙英雄闭关期间不能出城（《英雄技能体系 v0.1》5.2）；提前出关走 CultivationAction::END_SECLUSION。
+	// 原地“再访”城镇（电脑常这样做）不算出城，放行。
+	// 必须走 complainRet：它会回一个“移动失败”包，客户端收到才停；只用 complain（恒返回 true）会被当成走成了，
+	// 客户端接着发下一步，一直循环（2026-12-15）
+	if (h->cultivation.inSeclusion() && asker != PlayerColor::NEUTRAL && hmpos != h->visitablePos())
+		return complainRet("Hero is in seclusion and cannot move!");
 
 	const bool requiresLayer = movementMode == EMovementMode::STANDARD && dst != h->pos;
 	const bool hasValidLayer = layer >= EPathfindingLayer::LAND && layer < EPathfindingLayer::NUM_LAYERS;

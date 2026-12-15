@@ -1314,6 +1314,16 @@ void CPlayerInterface::moveHero( const CGHeroInstance *h, const CGPath& path )
 	if (showingDialog->isBusy() || !dialogs.empty())
 		return;
 
+	// 闭关中的修士不能出城：当场说明，不向服务器发移动请求
+	if(h->cultivation.inSeclusion())
+	{
+		MetaString text = MetaString::createFromTextID("vcmi.inkHud.seclusionNoMove");
+		text.replaceTextID(h->getNameTextID());
+		text.replaceNumber(h->cultivation.seclusionTurnsLeft);
+		showInfoDialog(text.toString(&GAME->translator()));
+		return;
+	}
+
 	if (localState->isHeroSleeping(h))
 		localState->setHeroAwaken(h);
 
@@ -1343,7 +1353,13 @@ void CPlayerInterface::showGarrisonDialog(const CArmedInstance * up, const CGHer
 void CPlayerInterface::requestRealized( PackageApplied *pa )
 {
 	if(pa->packType == CTypeList::getInstance().getTypeID<MoveHero>(nullptr))
-		movementController->onMoveHeroApplied();
+	{
+		// 服务器拒绝了这次移动：停下，不能沿原路线再发同样的请求，否则会无限重发
+		if(pa->result)
+			movementController->onMoveHeroApplied();
+		else
+			movementController->requestMovementAbort();
+	}
 
 	if(pa->packType == CTypeList::getInstance().getTypeID<QuestionAnswer>(nullptr))
 	{

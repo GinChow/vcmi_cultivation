@@ -127,6 +127,10 @@ void HeroMovementController::updatePath(const CGHeroInstance * hero, const TryMo
 	if(!GAME->interface()->localState->hasPath(hero))
 		return; // may happen when hero teleports
 
+	// 服务器拒绝移动，英雄还在原地：路线不动。删掉第一步的话，剩下的路线就不从英雄脚下开始了
+	if(details.result == TryMoveHero::FAILED)
+		return;
+
 	assert(GAME->interface()->makingTurn || (GAME->server().client && GAME->server().client->observerMode.load()));
 
 	bool directlyAttackingCreature = details.attackedFrom.isValid() && GAME->interface()->localState->getPath(hero).lastNode().coord == details.attackedFrom;

@@ -24,6 +24,22 @@ protected:
 	Services * gameServices() override { return LIBRARY; }
 };
 
+/// 记下服务器发出的每个移动结果：客户端靠它判断该停还是接着走
+class MoveResultServer : public GameHandlerTestServer
+{
+public:
+	using GameHandlerTestServer::GameHandlerTestServer;
+
+	void applyPack(CPackForClient & pack) override
+	{
+		if(const auto * move = dynamic_cast<const TryMoveHero *>(&pack))
+			results.push_back(move->result);
+		GameHandlerTestServer::applyPack(pack);
+	}
+
+	std::vector<TryMoveHero::EResult> results;
+};
+
 /// Two towns that share an entrance tile, as found on some SoD maps. The pathfinder only considers the top town.
 TEST_F(HeroMovementTest, sharedEntranceInteractsOnlyWithTopTown)
 {
@@ -97,4 +113,53 @@ TEST_F(HeroMovementTest, heroStartingOnSharedEntranceVisitsOnlyTopTown)
 	EXPECT_EQ(hero->getVisitedTown(), topTown);
 	for(const auto * town : findAll<CGTownInstance>())
 		EXPECT_EQ(town->getVisitingHero(), town == topTown ? hero : nullptr);
+}
+
+/// 闭关中的英雄出城要被明确拒绝：返回 false，并且发出“移动失败”包。
+/// 曾经只报错、却返回成功又不发包，客户端以为走成了，沿路线无限重发同一步（2026-12-15）
+TEST_F(HeroMovementTest, secludedHeroMoveIsRejectedWithFailedPack)
+{
+	const PlayerColor player(0);
+	const int3 townPos(10, 10, 0);
+	const int3 entrance(8, 10, 0);
+
+	TinyH3M::TinyH3MBuilder builder(EMapFormat::SOD);
+	builder
+		.size(36, false)
+		.playerActive(player)
+		.town(townPos, FactionID::CASTLE, player)
+		.hero(int3(9, 10, 0), HeroTypeID(0), player);
+	startWithMap(std::move(builder));
+
+	auto * town = findAll<CGTownInstance>().front();
+	auto * hero = findHeroByOwner(player);
+	ASSERT_NE(hero, nullptr);
+	ASSERT_EQ(hero->visitablePos(), entrance);
+
+	hero->cultivation.seclusionTurns = 3;
+	hero->cultivation.seclusionTurnsLeft = 2;
+	hero->cultivation.seclusionTown = town->id;
+	ASSERT_TRUE(hero->cultivation.inSeclusion());
+
+	MoveResultServer server(gameState(), player);
+	CGameHandler gameHandler(server, gameState());
+
+	const int3 outside = hero->convertFromVisitablePos(entrance + int3(0, 1, 0));
+	const int movementBefore = hero->movementPointsRemaining();
+
+	EXPECT_FALSE(gameHandler.moveHero(hero->id, outside, EMovementMode::STANDARD, false, player, EPathfindingLayer::LAND));
+	EXPECT_EQ(server.results, std::vector<TryMoveHero::EResult>{TryMoveHero::FAILED});
+	EXPECT_EQ(hero->visitablePos(), entrance);
+	EXPECT_EQ(hero->movementPointsRemaining(), movementBefore);
+	EXPECT_TRUE(hero->cultivation.inSeclusion());
+
+	// 出关以后同一步照常走
+	hero->cultivation.seclusionTurns = 0;
+	hero->cultivation.seclusionTurnsLeft = 0;
+	hero->cultivation.seclusionTown = ObjectInstanceID();
+	server.results.clear();
+
+	EXPECT_TRUE(gameHandler.moveHero(hero->id, outside, EMovementMode::STANDARD, false, player, EPathfindingLayer::LAND));
+	EXPECT_EQ(server.results, std::vector<TryMoveHero::EResult>{TryMoveHero::SUCCESS});
+	EXPECT_EQ(hero->visitablePos(), entrance + int3(0, 1, 0));
 }
