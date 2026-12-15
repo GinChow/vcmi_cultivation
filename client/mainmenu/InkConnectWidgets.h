@@ -42,17 +42,21 @@ public:
 	void tick(uint32_t msPassed) override;
 };
 
-/// 输入框：底图由布局给，得到焦点时盖一层描金边
+/// 输入框：底图由布局给，得到焦点时盖一层描金边；布局给了 "placeholder" 时，没填字又没有焦点就显示那句提示
 class InkConnectInput : public CTextInput
 {
 	ImagePath focusImage;
 	int padding;
+	const JsonNode & config;
 	std::shared_ptr<CPicture> focusFrame;
+	std::shared_ptr<CLabel> placeholder;
 
-	void updateFocusFrame();
 	void onFocusGot() override;
 	void onFocusLost() override;
 
 public:
 	explicit InkConnectInput(const JsonNode & config);
+
+	/// 按焦点和有没有字重摆描金边、提示；用 setText 改过字之后要自己调一次
+	void refreshDecoration();
 };

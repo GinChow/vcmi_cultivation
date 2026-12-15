@@ -72,6 +72,7 @@ set(vcmiclientcommon_SRCS
 	mainmenu/CPrologEpilogVideo.cpp
 	mainmenu/CreditsScreen.cpp
 	mainmenu/InkConnectWidgets.cpp
+	mainmenu/InkMultiplayerWidgets.cpp
 	mainmenu/CHighScoreScreen.cpp
 	mainmenu/CStatisticScreen.cpp
 
@@ -303,6 +304,7 @@ set(vcmiclientcommon_HEADERS
 	mainmenu/CPrologEpilogVideo.h
 	mainmenu/CreditsScreen.h
 	mainmenu/InkConnectWidgets.h
+	mainmenu/InkMultiplayerWidgets.h
 	mainmenu/CHighScoreScreen.h
 	mainmenu/CStatisticScreen.h
 

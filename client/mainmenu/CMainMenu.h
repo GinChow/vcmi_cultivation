@@ -25,6 +25,7 @@ class CButton;
 class CFilledTexture;
 class CLabel;
 class InkConnectStatus;
+class InkSeat;
 class VideoWidget;
 
 // TODO: Find new location for these enums
@@ -122,6 +123,10 @@ public:
 	std::shared_ptr<CGStatusBar> statusBar;
 
 	CMultiMode(ESelectionScreen ScreenType);
+
+	void onScreenResize() override;
+	void show(Canvas & to) override;
+	void showAll(Canvas & to) override;
 	void openLobby();
 	void hostTCP(EShortcut shortcut);
 	void joinTCP(EShortcut shortcut);
@@ -130,6 +135,18 @@ public:
 	static std::vector<std::string> getPlayersNames();
 
 	void onNameChange(std::string newText);
+
+private:
+	/// 水墨整页（概念图 47a，布局 "multiplayerInk"."mode"）：题字、道号底、本机地址卡等贴图
+	std::vector<std::shared_ptr<CPicture>> inkImages;
+	std::shared_ptr<CLabel> inkAddress;
+	/// 被后面的弹窗盖住时的压暗图，不作为子控件（平时不画）
+	std::shared_ptr<CPicture> inkCovered;
+
+	void buildOriginal();
+	void buildInk(const JsonNode & layout);
+	/// 去填名字。水墨整页留在下面，取消时回到这一页；原版小窗先关掉
+	void openPlayers(EShortcut shortcut, bool host);
 };
 
 /// Multiplayer join
@@ -147,11 +164,21 @@ public:
 	std::vector<std::shared_ptr<CLabel>> labelsJoin;
 	std::vector<std::shared_ptr<CButton>> buttonsJoin;
 	std::shared_ptr<IServerDiscovery> serverDiscovery;
+	/// 水墨弹窗（布局 "multiplayerInk"."servers"）下面的状态栏；为空表示用的是原版蓝底
+	std::shared_ptr<InkConnectStatus> inkStatus;
 
 	JoinScreen(ESelectionScreen ScreenType, const std::vector<std::string> & playerNames);
 	~JoinScreen();
 
 	void onServerDiscovered(const DiscoveredServer & server) override;
+
+private:
+	void buildOriginal();
+	void buildInk(const JsonNode & layout);
+	void addOriginalServer(const DiscoveredServer & server);
+	void addInkServer(const JsonNode & layout, const DiscoveredServer & server);
+	/// 关掉本窗去连；address 为空时先让玩家自己填地址
+	void joinServer(const std::string & address = "", ui16 port = 0);
 };
 
 /// Hot seat player window
@@ -168,7 +195,13 @@ class CMultiPlayers : public WindowBase
 	std::shared_ptr<CButton> buttonOk;
 	std::shared_ptr<CButton> buttonCancel;
 	std::shared_ptr<CGStatusBar> statusBar;
+	/// 水墨弹窗（概念图 47b，布局 "multiplayerInk"."players"）的座次与左下提示；为空表示用的是原版蓝底
+	std::vector<std::shared_ptr<InkSeat>> inkSeats;
+	std::shared_ptr<CLabel> inkHint;
 
+	void buildOriginal(EShortcut shortcut);
+	void buildInk(const JsonNode & layout);
+	void refreshInk();
 	size_t countEnteredNames() const;
 	void onChange(std::string newText);
 	void enterSelectionScreen();

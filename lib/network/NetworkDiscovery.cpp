@@ -121,23 +121,29 @@ std::vector<std::string> ServerDiscovery::ipAddresses()
 {
     std::vector<std::string> addresses;
 
-    try
+	// UDP 的 connect 不发包，只让系统选一张网卡。先按局域网组播地址（mDNS）选：开着代理或 VPN 时，去外网走的是它们的虚拟网卡，
+	// 那个地址别人连不进来；组播选不出来再按外网地址选
+	static const std::array<std::pair<const char *, uint16_t>, 2> probes = {{{"224.0.0.251", 5353}, {"8.8.8.8", 53}}};
+	for(const auto & [address, port] : probes)
 	{
-        boost::asio::io_context io;
-        boost::asio::ip::udp::socket socket(io);
+		try
+		{
+			boost::asio::io_context io;
+			boost::asio::ip::udp::socket socket(io);
+			socket.connect({boost::asio::ip::make_address(address), port});
 
-        socket.connect({
-            boost::asio::ip::make_address("8.8.8.8"), 53
-        });
-
-        auto addr = socket.local_endpoint().address();
-        if (addr.is_v4())
-            addresses.push_back(addr.to_string());
-    }
-    catch (const std::exception& e)
-	{
-        logGlobal->error("IP address retrieval error: %s", e.what());
-    }
+			const auto local = socket.local_endpoint().address();
+			if(local.is_v4() && !local.is_loopback() && !local.is_unspecified())
+			{
+				addresses.push_back(local.to_string());
+				break;
+			}
+		}
+		catch(const std::exception & e)
+		{
+			logGlobal->warn("Cannot pick local IP address via %s: %s", address, e.what());
+		}
+	}
 
     return addresses;
 }

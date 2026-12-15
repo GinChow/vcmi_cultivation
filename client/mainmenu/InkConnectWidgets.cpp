@@ -72,16 +72,24 @@ InkConnectInput::InkConnectInput(const JsonNode & config)
 		ImagePath::fromJson(config["image"]))
 	, focusImage(ImagePath::fromJson(config["focus"]))
 	, padding(config["padding"].Integer())
+	, config(config)
 {
 	setFont(WidgetLayout::font(config["font"], FONT_SMALL));
 	setColor(WidgetLayout::color(config["color"], Colors::WHITE));
 	// 基类构造时已经拿到焦点，那时还轮不到本类的 onFocusGot
-	updateFocusFrame();
+	refreshDecoration();
 }
 
-void InkConnectInput::updateFocusFrame()
+void InkConnectInput::refreshDecoration()
 {
 	OBJECT_CONSTRUCTION;
+	const JsonNode & hint = config["placeholder"];
+	if(hint.isStruct() && !hasFocus() && getText().empty())
+		placeholder = std::make_shared<CLabel>(0, pos.h / 2, WidgetLayout::font(hint["font"], FONT_SMALL), ETextAlignment::CENTERLEFT,
+			WidgetLayout::color(hint["color"], Colors::WHITE), hint["text"].String());
+	else
+		placeholder.reset();
+
 	if(hasFocus())
 		focusFrame = std::make_shared<CPicture>(focusImage, Point(-padding, 0), EImageBlitMode::COLORKEY);
 	else
@@ -92,11 +100,11 @@ void InkConnectInput::updateFocusFrame()
 void InkConnectInput::onFocusGot()
 {
 	CTextInput::onFocusGot();
-	updateFocusFrame();
+	refreshDecoration();
 }
 
 void InkConnectInput::onFocusLost()
 {
 	CTextInput::onFocusLost();
-	updateFocusFrame();
+	refreshDecoration();
 }

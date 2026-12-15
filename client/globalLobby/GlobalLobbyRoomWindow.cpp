@@ -20,11 +20,15 @@
 #include "../GameInstance.h"
 #include "../gui/Shortcut.h"
 #include "../mainmenu/CMainMenu.h"
+#include "../mainmenu/InkConnectWidgets.h"
+#include "../mainmenu/InkMultiplayerWidgets.h"
 #include "../widgets/Buttons.h"
 #include "../widgets/Images.h"
 #include "../widgets/TextControls.h"
 #include "../widgets/GraphicalPrimitiveCanvas.h"
 #include "../widgets/ObjectLists.h"
+#include "../widgets/Slider.h"
+#include "../widgets/WidgetLayout.h"
 
 #include "../../lib/modding/CModHandler.h"
 #include "../../lib/modding/ModDescription.h"
@@ -118,15 +122,10 @@ static std::string getJoinRoomErrorMessage(const GlobalLobbyRoom & roomDescripti
 }
 
 GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescription, std::function<void()> onJoin, std::function<void()> onCancel)
-	: CWindowObject(BORDERED)
+	: CWindowObject(InkMultiplayer::layout("room").isStruct() ? SHADOW_DISABLED : BORDERED, ImagePath::fromJson(InkMultiplayer::layout("room")["background"]))
 	, onJoinCallback(onJoin)
 	, onCancelCallback(onCancel)
 {
-	OBJECT_CONSTRUCTION;
-
-	pos.w = 400;
-	pos.h = 400;
-
 	for(const auto & modEntry : ModVerificationInfo::verifyListAgainstLocalMods(roomDescription.modList))
 	{
 		GlobalLobbyRoomModInfo modInfo;
@@ -151,6 +150,23 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 		return a.status < b.status; 
 	});
 
+	const std::string errorMessage = getJoinRoomErrorMessage(roomDescription, modVerificationList);
+	const JsonNode & inkLayout = InkMultiplayer::layout("room");
+	if(inkLayout.isStruct())
+		buildInk(inkLayout, roomDescription, errorMessage);
+	else
+		buildOriginal(roomDescription, errorMessage);
+
+	buttonJoin->block(!errorMessage.empty());
+}
+
+void GlobalLobbyRoomWindow::buildOriginal(const GlobalLobbyRoom & roomDescription, const std::string & errorMessage)
+{
+	OBJECT_CONSTRUCTION;
+
+	pos.w = 400;
+	pos.h = 400;
+
 	filledBackground = std::make_shared<FilledTexturePlayerColored>(Rect(0, 0, pos.w, pos.h));
 	labelTitle = std::make_shared<CLabel>( pos.w / 2, 20, FONT_BIG, ETextAlignment::CENTER, Colors::YELLOW, MetaString::createFromTextID("vcmi.lobby.preview.title").toString(&GAME->translator()));
 
@@ -171,7 +187,6 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 	buttonClose = std::make_shared<CButton>(Point(100, 360), AnimationPath::builtin("MuBcanc"), CButton::tooltip(), [this](){ this->onClose(); }, EShortcut::GLOBAL_CANCEL);
 
 	MetaString joinStatusText;
-	std::string errorMessage = getJoinRoomErrorMessage(roomDescription, modVerificationList);
 	if (!errorMessage.empty())
 	{
 		joinStatusText.appendTextID("vcmi.lobby.preview.error.header");
@@ -207,9 +222,106 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 	modList->setRedrawParent(true);
 	modListTitle = std::make_shared<CLabel>( 182, 59, FONT_SMALL, ETextAlignment::CENTERLEFT, Colors::YELLOW, MetaString::createFromTextID("vcmi.lobby.preview.mods").toString(&GAME->translator()));
 
-	buttonJoin->block(!errorMessage.empty());
 	filledBackground->setPlayerColor(PlayerColor(1));
 	center();
+}
+
+void GlobalLobbyRoomWindow::buildInk(const JsonNode & layout, const GlobalLobbyRoom & roomDescription, const std::string & errorMessage)
+{
+	OBJECT_CONSTRUCTION;
+
+	auto label = [&layout](const std::string & key, const std::string & text, const std::string & colorKey = "color")
+	{
+		const JsonNode & node = layout[key];
+		return std::make_shared<CLabel>(node["x"].Integer(), node["y"].Integer(), WidgetLayout::font(node["font"], FONT_SMALL),
+			WidgetLayout::alignment(node["alignment"], ETextAlignment::TOPLEFT), WidgetLayout::color(node[colorKey], Colors::WHITE), text, node["maxWidth"].Integer());
+	};
+
+	const std::string & hostName = roomDescription.hostAccountDisplayName;
+	if(!roomDescription.description.empty())
+		labelSubtitle = label("subtitle", InkMultiplayer::text(layout, "hostRoom", {roomDescription.description, hostName}));
+	else if(!hostName.empty()) // 单开的服务器上还没人时没有东道主
+		labelSubtitle = label("subtitle", InkMultiplayer::text(layout, "host", {hostName}));
+
+	if(errorMessage == "vcmi.lobby.preview.error.version")
+		labelVersionValue = label("version", InkMultiplayer::text(layout, "versionDiffers", {roomDescription.gameVersion, VCMI_VERSION_STRING}), "differsColor");
+	else
+		labelVersionValue = label("version", InkMultiplayer::text(layout, "version", {roomDescription.gameVersion}));
+
+	const auto & participants = roomDescription.participants;
+	inkPeopleCount = label("peopleCount", InkMultiplayer::text(layout, "people", {std::to_string(participants.size()), std::to_string(roomDescription.playerLimit)}));
+
+	// 两个列表共用一套摆法：超过可见行数才有滑条（布局给了 "slider" 时）
+	auto list = [](const JsonNode & node, size_t total, const CObjectList::CreateFunc & create)
+	{
+		const size_t rows = node["rows"].Integer();
+		const JsonNode & slider = node["slider"];
+		const bool scrolls = total > rows && slider.isStruct();
+		const Rect sliderPlace(slider["x"].Integer(), slider["y"].Integer(), slider["length"].Integer(), slider["length"].Integer());
+		auto result = std::make_shared<CListBox>(create, WidgetLayout::point(node, Point()), Point(0, node["step"].Integer()), rows, total, 0, scrolls ? 1 : 0, sliderPlace);
+		if(scrolls)
+		{
+			WidgetLayout::applySliderSkin(result->getSlider(), slider["skin"]);
+			result->getSlider()->setScrollBounds(Rect(-slider["x"].Integer(), 0, slider["x"].Integer(), slider["length"].Integer()));
+		}
+		result->setRedrawParent(true);
+		return result;
+	};
+
+	accountList = list(layout["people"], participants.size(), [&layout, participants](size_t index) -> std::shared_ptr<CIntObject>
+	{
+		if(index >= participants.size())
+			return std::make_shared<CIntObject>();
+		auto row = std::make_shared<InkTextRow>(layout["people"]["row"]);
+		row->addText("name", participants[index].displayName);
+		row->addText("status", participants[index].status);
+		return row;
+	});
+
+	modList = list(layout["mods"], modVerificationList.size(), [this, &layout](size_t index) -> std::shared_ptr<CIntObject>
+	{
+		static const std::map<ModVerificationStatus, std::pair<std::string, std::string>> statusLook = { // 状态 → (文字, 颜色项)
+			{ModVerificationStatus::NOT_INSTALLED, {"mod.missing", "badColor"}},
+			{ModVerificationStatus::DISABLED, {"mod.disabled", "badColor"}},
+			{ModVerificationStatus::EXCESSIVE, {"mod.excessive", "badColor"}},
+			{ModVerificationStatus::VERSION_MISMATCH, {"mod.version", "warnColor"}},
+			{ModVerificationStatus::FULL_MATCH, {"mod.compatible", "goodColor"}},
+		};
+		if(index >= modVerificationList.size())
+			return std::make_shared<CIntObject>();
+		const auto & mod = modVerificationList[index];
+		const auto & [textKey, colorKey] = statusLook.at(mod.status);
+		auto row = std::make_shared<InkTextRow>(layout["mods"]["row"]);
+		row->addText("name", mod.modName);
+		row->addText("version", mod.version);
+		row->addText("status", InkMultiplayer::text(layout, textKey), colorKey);
+		return row;
+	});
+
+	inkStatus = std::make_shared<InkConnectStatus>(layout["status"]);
+	if(errorMessage.empty())
+	{
+		const bool versionsDiffer = std::any_of(modVerificationList.begin(), modVerificationList.end(), [](const GlobalLobbyRoomModInfo & mod)
+		{
+			return mod.status == ModVerificationStatus::VERSION_MISMATCH;
+		});
+		inkStatus->setState(InkConnectStatus::State::IDLE, InkMultiplayer::text(layout, "allowed"), InkMultiplayer::text(layout, versionsDiffer ? "allowedVersionNote" : "allowedNote"));
+	}
+	else
+	{
+		// 布局里按原因的末段取字："vcmi.lobby.preview.error.mods" → "mods.title"、"mods.note"
+		const std::string reason = errorMessage.substr(errorMessage.rfind('.') + 1);
+		inkStatus->setState(InkConnectStatus::State::FAILED, InkMultiplayer::text(layout, reason + ".title"), InkMultiplayer::text(layout, reason + ".note"));
+	}
+
+	auto button = [&layout](const std::string & key, const std::function<void()> & callback, EShortcut shortcut)
+	{
+		auto result = std::make_shared<CButton>(WidgetLayout::point(layout[key], Point()), AnimationPath::fromJson(layout[key]["image"]), CButton::tooltip(), callback, shortcut);
+		result->setHoverable(true);
+		return result;
+	};
+	buttonJoin = button("confirm", [this](){ this->onJoin(); }, EShortcut::GLOBAL_ACCEPT);
+	buttonClose = button("cancel", [this](){ this->onClose(); }, EShortcut::GLOBAL_CANCEL);
 }
 
 GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(GlobalLobbyWindow * window, const std::string & roomUUID)

@@ -15,6 +15,7 @@
 #include "CHighScoreScreen.h"
 #include "CreditsScreen.h"
 #include "InkConnectWidgets.h"
+#include "InkMultiplayerWidgets.h"
 
 #include "../lobby/CBonusSelection.h"
 #include "../lobby/CSelectionBase.h"
@@ -836,6 +837,15 @@ std::shared_ptr<CPicture> CMainMenu::createPicture(const JsonNode & config)
 CMultiMode::CMultiMode(ESelectionScreen ScreenType)
 	: screenType(ScreenType)
 {
+	const JsonNode & inkLayout = InkMultiplayer::layout("mode");
+	if(inkLayout.isStruct())
+		buildInk(inkLayout);
+	else
+		buildOriginal();
+}
+
+void CMultiMode::buildOriginal()
+{
 	OBJECT_CONSTRUCTION;
 
 	background = std::make_shared<CPicture>(ImagePath::builtin("MuPopUpCustom"));
@@ -863,6 +873,118 @@ CMultiMode::CMultiMode(ESelectionScreen ScreenType)
 	buttonCancel = std::make_shared<CButton>(Point(373, 380), AnimationPath::builtin("MUBCANC.DEF"), LIBRARY->generaltexth->zelp[288], [this](){ close();}, EShortcut::GLOBAL_CANCEL);
 }
 
+void CMultiMode::buildInk(const JsonNode & layout)
+{
+	OBJECT_CONSTRUCTION;
+
+	// 同主菜单：底图铺满整屏，其余按左上角摆，负坐标从右、下边算
+	background = std::make_shared<CPicture>(ImagePath::fromJson(layout["background"]));
+	background->scaleTo(ENGINE->screenDimensions());
+	pos = background->center();
+
+	auto place = [this](const JsonNode & node)
+	{
+		return adjustNegativeCoordinate(node["x"].Integer(), node["y"].Integer());
+	};
+	for(const JsonNode & node : layout["images"].Vector())
+		inkImages.push_back(std::make_shared<CPicture>(ImagePath::fromJson(node["image"]), place(node)));
+	const JsonNode & subtitle = layout["subtitle"];
+	inkImages.push_back(std::make_shared<CPicture>(ImagePath::fromJson(subtitle[screenType == ESelectionScreen::loadGame ? "loadGame" : "newGame"]), place(subtitle)));
+
+	const JsonNode & addressConfig = layout["address"];
+	const JsonNode & addressText = addressConfig["text"];
+	const auto addresses = ServerDiscovery::ipAddresses();
+	std::string address = addressConfig["unknown"].String();
+	if(!addresses.empty())
+	{
+		address = addressConfig["format"].String();
+		boost::replace_first(address, "%s", addresses.front());
+		boost::replace_first(address, "%s", std::to_string(GAME->server().getLocalPort()));
+	}
+	inkImages.push_back(std::make_shared<CPicture>(ImagePath::fromJson(addressConfig["image"]), place(addressConfig)));
+	inkAddress = WidgetLayout::TextStyle::read(addressText, {}).create(address, place(addressConfig));
+
+	auto button = [&layout, &place](const std::string & key, const std::function<void()> & callback, EShortcut shortcut)
+	{
+		const JsonNode & node = layout[key];
+		auto result = std::make_shared<CButton>(place(node), AnimationPath::fromJson(node["image"]), CButton::tooltip("", node["help"].String()), callback, shortcut);
+		result->setHoverable(true);
+		return result;
+	};
+	buttonHotseat = button("hotseat", std::bind(&CMultiMode::hostTCP, this, EShortcut::MAIN_MENU_HOTSEAT), EShortcut::MAIN_MENU_HOTSEAT);
+	buttonHost = button("host", std::bind(&CMultiMode::hostTCP, this, EShortcut::MAIN_MENU_HOST_GAME), EShortcut::MAIN_MENU_HOST_GAME);
+	buttonJoin = button("join", std::bind(&CMultiMode::joinTCP, this, EShortcut::MAIN_MENU_JOIN_GAME), EShortcut::MAIN_MENU_JOIN_GAME);
+	buttonLobby = button("lobby", std::bind(&CMultiMode::openLobby, this), EShortcut::MAIN_MENU_LOBBY);
+	buttonCancel = button("back", [this](){ close(); }, EShortcut::GLOBAL_CANCEL);
+
+	// 道号：改一下存一下。输入框一建好就会抢焦点，先放掉，免得一进页就在打字、快捷键失灵
+	playerName = std::make_shared<InkConnectInput>(layout["name"]);
+	playerName->setText(getPlayersNames().front());
+	playerName->removeFocus();
+	playerName->setCallback(std::bind(&CMultiMode::onNameChange, this, _1));
+
+	// 压暗图不挂在本页下面，理由同 CMenuScreen::buildMenu
+	inkCovered = std::make_shared<CPicture>(ImagePath::fromJson(layout["covered"]), Point(0, 0));
+	if(inkCovered->parent)
+		inkCovered->parent->removeChild(inkCovered.get());
+	inkCovered->scaleTo(pos.dimensions());
+	inkCovered->moveTo(pos.topLeft());
+}
+
+void CMultiMode::onScreenResize()
+{
+	if(!inkCovered)
+	{
+		WindowBase::onScreenResize();
+		return;
+	}
+
+	// 整页跟着屏幕大小重排；先停用再重建，理由同 CMenuScreen::onScreenResize
+	const bool wasActive = isActive();
+	if(wasActive)
+		deactivate();
+
+	playerName.reset();
+	buttonHotseat.reset();
+	buttonLobby.reset();
+	buttonHost.reset();
+	buttonJoin.reset();
+	buttonCancel.reset();
+	inkAddress.reset();
+	inkImages.clear();
+	inkCovered.reset();
+	background.reset();
+	buildInk(InkMultiplayer::layout("mode"));
+
+	if(wasActive)
+		activate();
+}
+
+void CMultiMode::show(Canvas & to)
+{
+	// 水墨整页的按钮、输入框是半透明的，只重画自己会越叠越深，所以每帧整页重画（同主菜单）
+	if(inkCovered)
+		showAll(to);
+	else
+		WindowBase::show(to);
+}
+
+void CMultiMode::showAll(Canvas & to)
+{
+	if(!inkCovered || !ENGINE->windows().isCoveredByWindow(this))
+	{
+		WindowBase::showAll(to);
+		return;
+	}
+
+	// 填名字等小弹窗盖着时整页压暗；开局页只有 800 宽，两侧会露出半截题字和纸条，那时只留背景（同 CMenuScreen::showAll）
+	if(ENGINE->windows().findWindows<CLobbyScreen>().empty())
+		WindowBase::showAll(to);
+	else
+		background->showAll(to);
+	inkCovered->showAll(to);
+}
+
 void CMultiMode::openLobby()
 {
 	close();
@@ -871,16 +993,20 @@ void CMultiMode::openLobby()
 
 void CMultiMode::hostTCP(EShortcut shortcut)
 {
-	auto savedScreenType = screenType;
-	close();
-	ENGINE->windows().createAndPushWindow<CMultiPlayers>(getPlayersNames(), savedScreenType, true, ELoadMode::MULTI, shortcut);
+	openPlayers(shortcut, true);
 }
 
 void CMultiMode::joinTCP(EShortcut shortcut)
 {
-	auto savedScreenType = screenType;
-	close();
-	ENGINE->windows().createAndPushWindow<CMultiPlayers>(getPlayersNames(), savedScreenType, false, ELoadMode::MULTI, shortcut);
+	openPlayers(shortcut, false);
+}
+
+void CMultiMode::openPlayers(EShortcut shortcut, bool host)
+{
+	const auto savedScreenType = screenType;
+	if(!inkCovered)
+		close();
+	ENGINE->windows().createAndPushWindow<CMultiPlayers>(getPlayersNames(), savedScreenType, host, ELoadMode::MULTI, shortcut);
 }
 
 std::vector<std::string> CMultiMode::getPlayersNames()
@@ -906,12 +1032,25 @@ std::vector<std::string> CMultiMode::getPlayersNames()
 
 void CMultiMode::onNameChange(std::string newText)
 {
+	// 删空时存回默认名 "Player"（显示时译成“玩家”），不然进局是个没名字的玩家
 	Settings name = settings.write["general"]["playerName"];
-	name->String() = newText;
+	name->String() = newText.empty() ? "Player" : newText;
 }
 
 JoinScreen::JoinScreen(ESelectionScreen ScreenType, const std::vector<std::string> & PlayerNames) :
 	screenType(ScreenType), playerNames(PlayerNames)
+{
+	const JsonNode & inkLayout = InkMultiplayer::layout("servers");
+	if(inkLayout.isStruct())
+		buildInk(inkLayout);
+	else
+		buildOriginal();
+
+	serverDiscovery = GAME->server().getNetworkHandler().createServerDiscovery(*this);
+	serverDiscovery->start();
+}
+
+void JoinScreen::buildOriginal()
 {
 	OBJECT_CONSTRUCTION;
 
@@ -923,17 +1062,34 @@ JoinScreen::JoinScreen(ESelectionScreen ScreenType, const std::vector<std::strin
 
 	statusBar = CGStatusBar::create(std::make_shared<CPicture>(background->getSurface(), Rect(7, 423, 440, 18), 7, 423));
 
-	buttonSearch = std::make_shared<CButton>(Point(373, 78 + 57 * 0), AnimationPath::builtin("MUBSRCH.DEF"), LIBRARY->generaltexth->zelp[273], [this](){
-		auto savedScreenType = screenType;
-		auto savedPlayerNames = playerNames;
-		close();
-		CMainMenu::openLobby(savedScreenType, false, savedPlayerNames, ELoadMode::MULTI, false);
-	}, EShortcut::MAIN_MENU_JOIN_GAME);
-
-	serverDiscovery = GAME->server().getNetworkHandler().createServerDiscovery(*this);
-	serverDiscovery->start();
-
+	buttonSearch = std::make_shared<CButton>(Point(373, 78 + 57 * 0), AnimationPath::builtin("MUBSRCH.DEF"), LIBRARY->generaltexth->zelp[273], [this](){ joinServer(); }, EShortcut::MAIN_MENU_JOIN_GAME);
 	buttonCancel = std::make_shared<CButton>(Point(373, 380), AnimationPath::builtin("MUBCANC.DEF"), LIBRARY->generaltexth->zelp[288], [this](){ close();}, EShortcut::GLOBAL_CANCEL);
+}
+
+void JoinScreen::buildInk(const JsonNode & layout)
+{
+	OBJECT_CONSTRUCTION;
+
+	background = std::make_shared<CPicture>(ImagePath::fromJson(layout["background"]));
+	pos = background->center();
+
+	inkStatus = std::make_shared<InkConnectStatus>(layout["status"]);
+	inkStatus->setState(InkConnectStatus::State::CONNECTING, InkMultiplayer::text(layout, "searching"), InkMultiplayer::text(layout, "searchingNote"));
+	buttonSearch = std::make_shared<CButton>(WidgetLayout::point(layout["confirm"], Point()), AnimationPath::fromJson(layout["confirm"]["image"]),
+		LIBRARY->generaltexth->zelp[273], [this](){ joinServer(); }, EShortcut::MAIN_MENU_JOIN_GAME);
+	buttonCancel = std::make_shared<CButton>(WidgetLayout::point(layout["cancel"], Point()), AnimationPath::fromJson(layout["cancel"]["image"]),
+		LIBRARY->generaltexth->zelp[288], [this](){ close(); }, EShortcut::GLOBAL_CANCEL);
+	buttonSearch->setHoverable(true);
+	buttonCancel->setHoverable(true);
+}
+
+void JoinScreen::joinServer(const std::string & address, ui16 port)
+{
+	const auto savedScreenType = screenType;
+	const auto savedPlayerNames = playerNames;
+	const std::string savedAddress = address; // 关窗会销毁本窗和按钮里存的参数
+	close();
+	CMainMenu::openLobby(savedScreenType, false, savedPlayerNames, ELoadMode::MULTI, false, false, savedAddress, port);
 }
 
 JoinScreen::~JoinScreen()
@@ -946,26 +1102,72 @@ void JoinScreen::onServerDiscovered(const DiscoveredServer & server)
 {
 	ENGINE->dispatchMainThread([this, server]()
 	{
-		OBJECT_CONSTRUCTION;
-
-		if(buttonsJoin.size() >= 12)
-			return; //max 12 servers displayed
-
-		auto button = std::make_shared<CButton>(Point(174, 114 + buttonsJoin.size() * 25), AnimationPath::builtin("GSPBUT2.DEF"), CButton::tooltip(), [this, server]{ 
-			auto savedScreenType = screenType;
-			auto savedPlayerNames = playerNames;
-			close();
-			CMainMenu::openLobby(savedScreenType, false, savedPlayerNames, ELoadMode::MULTI, false, false, server.address, server.port);
-		});
-		button->setTextOverlay(LIBRARY->generaltexth->translate("vcmi.mainMenu.join"), FONT_SMALL, Colors::WHITE);
-		buttonsJoin.push_back(button);
-		labelsJoin.push_back(std::make_shared<CLabel>(107, 124 + labelsJoin.size() * 25, FONT_SMALL, ETextAlignment::CENTER, Colors::WHITE, server.address + ":" + std::to_string(server.port)));
-		redraw();
+		const JsonNode & inkLayout = InkMultiplayer::layout("servers");
+		if(inkStatus)
+			addInkServer(inkLayout, server);
+		else
+			addOriginalServer(server);
 	});
+}
+
+void JoinScreen::addOriginalServer(const DiscoveredServer & server)
+{
+	OBJECT_CONSTRUCTION;
+
+	if(buttonsJoin.size() >= 12)
+		return; //max 12 servers displayed
+
+	auto button = std::make_shared<CButton>(Point(174, 114 + buttonsJoin.size() * 25), AnimationPath::builtin("GSPBUT2.DEF"), CButton::tooltip(), [this, server]{ joinServer(server.address, server.port); });
+	button->setTextOverlay(LIBRARY->generaltexth->translate("vcmi.mainMenu.join"), FONT_SMALL, Colors::WHITE);
+	buttonsJoin.push_back(button);
+	labelsJoin.push_back(std::make_shared<CLabel>(107, 124 + labelsJoin.size() * 25, FONT_SMALL, ETextAlignment::CENTER, Colors::WHITE, server.address + ":" + std::to_string(server.port)));
+	redraw();
+}
+
+void JoinScreen::addInkServer(const JsonNode & layout, const DiscoveredServer & server)
+{
+	OBJECT_CONSTRUCTION;
+
+	const auto & slots = layout["slots"].Vector();
+	if(buttonsJoin.size() >= slots.size())
+		return;
+
+	const JsonNode & row = layout["row"];
+	auto button = std::make_shared<CButton>(WidgetLayout::point(slots[buttonsJoin.size()], Point()), AnimationPath::fromJson(row["image"]), CButton::tooltip(),
+		[this, server]{ joinServer(server.address, server.port); });
+	// 地址写在按钮的叠层里：换状态时按钮连字一起重画
+	auto text = std::make_shared<InkTextRow>(row["label"]);
+	text->addText("text", server.address + " : " + std::to_string(server.port));
+	button->setOverlay(text);
+	button->setHoverable(true);
+	buttonsJoin.push_back(button);
+
+	inkStatus->setState(InkConnectStatus::State::CONNECTING, InkMultiplayer::text(layout, "found", {std::to_string(buttonsJoin.size())}), InkMultiplayer::text(layout, "foundNote"));
+	redraw();
 }
 
 CMultiPlayers::CMultiPlayers(const std::vector<std::string>& playerNames, ESelectionScreen ScreenType, bool Host, ELoadMode LoadMode, EShortcut shortcut)
 	: host(Host), hotseat(shortcut == EShortcut::MAIN_MENU_HOTSEAT), loadMode(LoadMode), screenType(ScreenType)
+{
+	const JsonNode & inkLayout = InkMultiplayer::layout("players");
+	if(inkLayout.isStruct())
+		buildInk(inkLayout);
+	else
+		buildOriginal(shortcut);
+
+	for(int i = 0; i < playerNames.size(); i++)
+	{
+		inputNames[i]->setText(playerNames[i]);
+	}
+
+	buttonOk->block(hotseat && countEnteredNames() < 2);
+#ifndef VCMI_MOBILE
+	inputNames[0]->giveFocus();
+#endif
+	refreshInk();
+}
+
+void CMultiPlayers::buildOriginal(EShortcut shortcut)
 {
 	OBJECT_CONSTRUCTION;
 	background = std::make_shared<CPicture>(ImagePath::builtin("MUHOTSEA.bmp"));
@@ -1006,16 +1208,47 @@ CMultiPlayers::CMultiPlayers(const std::vector<std::string>& playerNames, ESelec
 	buttonOk = std::make_shared<CButton>(Point(95, 338), AnimationPath::builtin("MUBCHCK.DEF"), LIBRARY->generaltexth->zelp[560], std::bind(&CMultiPlayers::enterSelectionScreen, this), EShortcut::GLOBAL_ACCEPT);
 	buttonCancel = std::make_shared<CButton>(Point(205, 338), AnimationPath::builtin("MUBCANC.DEF"), LIBRARY->generaltexth->zelp[561], [this](){ close();}, EShortcut::GLOBAL_CANCEL);
 	statusBar = CGStatusBar::create(std::make_shared<CPicture>(background->getSurface(), Rect(7, 381, 348, 18), 7, 381));
+}
 
-	for(int i = 0; i < playerNames.size(); i++)
+void CMultiPlayers::buildInk(const JsonNode & layout)
+{
+	OBJECT_CONSTRUCTION;
+	background = std::make_shared<CPicture>(ImagePath::fromJson(layout["backgrounds"][hotseat ? "hotseat" : (host ? "host" : "join")]));
+	pos = background->center();
+
+	for(size_t i = 0; i < inputNames.size(); i++)
 	{
-		inputNames[i]->setText(playerNames[i]);
+		inkSeats.push_back(std::make_shared<InkSeat>(layout["seats"][i]));
+		inputNames[i] = inkSeats.back()->input;
+		inputNames[i]->setCallback(std::bind(&CMultiPlayers::onChange, this, _1));
 	}
 
-	buttonOk->block(hotseat && countEnteredNames() < 2);
-#ifndef VCMI_MOBILE
-	inputNames[0]->giveFocus();
-#endif
+	buttonOk = std::make_shared<CButton>(WidgetLayout::point(layout["confirm"], Point()), AnimationPath::fromJson(layout["confirm"]["image"]),
+		LIBRARY->generaltexth->zelp[560], std::bind(&CMultiPlayers::enterSelectionScreen, this), EShortcut::GLOBAL_ACCEPT);
+	buttonCancel = std::make_shared<CButton>(WidgetLayout::point(layout["cancel"], Point()), AnimationPath::fromJson(layout["cancel"]["image"]),
+		LIBRARY->generaltexth->zelp[561], [this](){ close(); }, EShortcut::GLOBAL_CANCEL);
+	buttonOk->setHoverable(true);
+	buttonCancel->setHoverable(true);
+	inkHint = WidgetLayout::label(layout["hint"], Point(), FONT_SMALL, ETextAlignment::TOPLEFT, Colors::WHITE);
+}
+
+void CMultiPlayers::refreshInk()
+{
+	if(!inkHint)
+		return;
+
+	for(const auto & seat : inkSeats)
+		seat->refresh();
+
+	const JsonNode & layout = InkMultiplayer::layout("players");
+	const size_t count = countEnteredNames();
+	const std::string next = host ? (screenType == ESelectionScreen::loadGame ? "loadGame" : "newGame") : "join";
+	if(hotseat && count < 2)
+		inkHint->setText(InkMultiplayer::text(layout, "few"));
+	else if(count == 0)
+		inkHint->setText(InkMultiplayer::text(layout, "none"));
+	else
+		inkHint->setText(InkMultiplayer::text(layout, "seated", {std::to_string(count), InkMultiplayer::text(layout, next)}));
 }
 
 size_t CMultiPlayers::countEnteredNames() const
@@ -1029,6 +1262,7 @@ size_t CMultiPlayers::countEnteredNames() const
 void CMultiPlayers::onChange(std::string newText)
 {
 	buttonOk->block(hotseat && countEnteredNames() < 2);
+	refreshInk();
 }
 
 void CMultiPlayers::enterSelectionScreen()
@@ -1054,10 +1288,9 @@ void CMultiPlayers::enterSelectionScreen()
 	else
 	{
 		// Without the check the saving crashes directly.
-		// When empty reset the player's name. This would translate to it being
-		// the default for the next run. But enables deleting players, by just
-		// deleting the names, otherwise some UI element should have been added.
-		playerName->clear();
+		// When empty reset the player's name to the default one. This enables deleting players,
+		// by just deleting the names, otherwise some UI element should have been added.
+		playerName->String() = "Player";
 	}
 
 	if(hotseat && playerNames.size() < 2)
@@ -1150,6 +1383,7 @@ void CSimpleJoinScreen::buildInk(const JsonNode & layout, bool host)
 	inkStatus = std::make_shared<InkConnectStatus>(layout["status"]);
 	buttonCancel = std::make_shared<CButton>(WidgetLayout::point(layout["cancel"], Point()), AnimationPath::fromJson(layout["cancel"]["image"]),
 		LIBRARY->generaltexth->zelp[561], std::bind(&CSimpleJoinScreen::leaveScreen, this), EShortcut::GLOBAL_CANCEL);
+	buttonCancel->setHoverable(true);
 
 	if(startsLocalServer)
 	{
@@ -1164,6 +1398,7 @@ void CSimpleJoinScreen::buildInk(const JsonNode & layout, bool host)
 
 	buttonOk = std::make_shared<CButton>(WidgetLayout::point(layout["confirm"], Point()), AnimationPath::fromJson(layout["confirm"]["image"]),
 		LIBRARY->generaltexth->zelp[560], std::bind(&CSimpleJoinScreen::connectToServer, this), EShortcut::GLOBAL_ACCEPT);
+	buttonOk->setHoverable(true);
 	buttonOk->block(inputAddress->getText().empty() || inputPort->getText().empty());
 	setInkStatus("idle", "idleNote", false);
 }

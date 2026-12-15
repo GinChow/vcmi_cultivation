@@ -61,7 +61,8 @@ void ApplyOnServerNetPackVisitor::visitLobbyQueryState(LobbyQueryState & pack)
 	for(const auto & [playerId, player] : srv.playerNames)
 	{
 		lms.participantNames.push_back(player.name);
-		if(player.connection == srv.hostClientId)
+		// 东道主那台机器可以填几个名字，报第一个（按座次排，第一个是东道主自己）
+		if(player.connection == srv.hostClientId && lms.hostAccountDisplayName.empty())
 			lms.hostAccountDisplayName = player.name;
 	}
 

@@ -20,6 +20,7 @@ class CToggleGroup;
 class GlobalLobbyWindow;
 class TransparentFilledRectangle;
 class CListBox;
+class InkConnectStatus;
 
 struct GlobalLobbyAccount;
 struct GlobalLobbyRoom;
@@ -78,6 +79,14 @@ class GlobalLobbyRoomWindow : public CWindowObject
 
 	std::shared_ptr<CButton> buttonJoin;
 	std::shared_ptr<CButton> buttonClose;
+
+	/// 水墨弹窗（布局 mainmenu.json "multiplayerInk"."room"）：人数、能不能进的状态栏
+	std::shared_ptr<CLabel> inkPeopleCount;
+	std::shared_ptr<InkConnectStatus> inkStatus;
+
+	/// errorMessage 是不能进房的原因（翻译条目名），能进时为空
+	void buildOriginal(const GlobalLobbyRoom & roomDescription, const std::string & errorMessage);
+	void buildInk(const JsonNode & layout, const GlobalLobbyRoom & roomDescription, const std::string & errorMessage);
 
 	void onJoin();
 	void onClose();
