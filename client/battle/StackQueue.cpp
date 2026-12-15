@@ -29,6 +29,7 @@
 #include "../adventureMap/InkHud.h"
 #include "../widgets/TextControls.h"
 #include "../windows/CCreatureWindow.h"
+#include "../windows/InfoWindows.h"
 
 #include "../../lib/CConfigHandler.h"
 #include "../../lib/CStack.h"
@@ -738,4 +739,6 @@ void StackQueue::StackBox::showPopupWindow(const Point & cursorPosition)
 
 	if(hex.isValid())
 		owner->owner.actionsController->onHexRightClicked(hex);
+	else if(hex.isTower() && owner->owner.siegeController) // 箭楼站在格子外面，弹出和右键城上箭楼一样的说明
+		CRClickPopup::createAndPush(owner->owner.siegeController->getTowersInfoText());
 }

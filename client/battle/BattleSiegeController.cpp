@@ -407,9 +407,13 @@ std::string BattleSiegeController::getTowersInfoText() const
 		else
 		{
 			const CStack * turret = getTurretStack(creaturePiece);
-			MetaString text = MetaString::createFromTextID("core.genrltxt.155"); // The %s has an attack skill of %d and does %d-%d damage.
+			// 箭楼的攻击力不参与结算、恒为 0：界面模组给了只写伤害的句子就用它
+			const std::string damageOnly = "vcmi.inkBattle.tower";
+			const bool hideAttack = LIBRARY->generaltexth->identifierExists(damageOnly);
+			MetaString text = MetaString::createFromTextID(hideAttack ? damageOnly : "core.genrltxt.155"); // The %s has an attack skill of %d and does %d-%d damage.
 			text.replaceTextID(nameTextID);
-			text.replaceNumber(turret->getAttack(true)); // NOTE: H3 bug - tower attack always shows 10, but has no effect. VCMI shows 0
+			if(!hideAttack)
+				text.replaceNumber(turret->getAttack(true)); // NOTE: H3 bug - tower attack always shows 10, but has no effect. VCMI shows 0
 			text.replaceNumber(turret->getMinDamage(true));
 			text.replaceNumber(turret->getMaxDamage(true));
 			result += text.toString(&GAME->translator());

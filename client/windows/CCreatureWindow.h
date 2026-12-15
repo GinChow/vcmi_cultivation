@@ -62,6 +62,7 @@ class CStackWindow : public CWindowObject
 		std::string description;
 		ImagePath imagePath;
 		BonusSource bonusSource;
+		int turns = 0; ///< 限时加成的剩余回合（法术效果不算）；0 表示长期
 	};
 
 	class CWindowSection : public CIntObject
