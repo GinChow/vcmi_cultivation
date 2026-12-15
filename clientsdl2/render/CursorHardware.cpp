@@ -54,7 +54,8 @@ void CursorHardware::setImage(std::shared_ptr<IImage> image, const Point & pivot
 	int cursorScalingPercent = videoScalingSettings * cursorScalingSettings;
 	Point cursorDimensions = image->dimensions() * ENGINE->screenHandler().getScalingFactor();
 	Point cursorDimensionsScaled = image->dimensions() * cursorScalingPercent / 100;
-	Point pivotOffsetScaled = pivotOffset * cursorScalingPercent / 100 / ENGINE->screenHandler().getScalingFactor();
+	// 热点和指针图同样按窗口点换算，不再多除一次放大倍数（2026-12-15，同 clientsdl3）
+	Point pivotOffsetScaled = pivotOffset * cursorScalingPercent / 100;
 
 	auto cursorSurface = CSDL_Ext::newSurface(cursorDimensions);
 

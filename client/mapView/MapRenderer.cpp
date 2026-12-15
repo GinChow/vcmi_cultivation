@@ -1348,12 +1348,22 @@ uint8_t MapRendererOverlay::checksum(IMapRendererContext & context, const int3 &
 /// 交剑记号的编号接在 ADAG 的 50 帧后面
 static constexpr size_t battleMarkOffset = 50;
 
+/// 模组整套路线图标的编号再往后排：今天走得到、走不到各一套，每套 64 种进出方向加 1 张落脚处。
+/// 最大编号 64 + 65 × 2 - 1 = 193，checksum() 只留低 8 位，不能超过 254
+static constexpr size_t pathStrokeOffset = 64;
+static constexpr size_t pathStrokeGoal = 64;
+static constexpr size_t pathStrokeSetSize = 65;
+
 MapRendererPath::MapRendererPath()
 	: pathNodes(ENGINE->renderHandler().loadAnimation(AnimationPath::builtin("ADAG"), EImageBlitMode::SIMPLE))
 {
 	const AnimationPath marks = AnimationPath::builtin("SPRITES/cultmap/path-battle");
 	if(CResourceHandler::get()->existsResource(marks.toType<EResType::JSON>()))
 		battleMarks = ENGINE->renderHandler().loadAnimation(marks, EImageBlitMode::SIMPLE);
+
+	const AnimationPath strokes = AnimationPath::builtin("SPRITES/cultmap/path");
+	if(CResourceHandler::get()->existsResource(strokes.toType<EResType::JSON>()))
+		pathStrokes = ENGINE->renderHandler().loadAnimation(strokes, EImageBlitMode::SIMPLE);
 }
 
 size_t MapRendererPath::selectImageReachability(bool reachableToday, size_t imageIndex)
@@ -1368,6 +1378,9 @@ size_t MapRendererPath::selectImageReachability(bool reachableToday, size_t imag
 
 size_t MapRendererPath::selectImageCross(bool reachableToday, const int3 & curr)
 {
+	if(pathStrokes)
+		return pathStrokeOffset + (reachableToday ? 0 : pathStrokeSetSize) + pathStrokeGoal;
+
 	return selectImageReachability(reachableToday, 0);
 }
 
@@ -1398,6 +1411,18 @@ size_t MapRendererPath::selectImageArrow(bool reachableToday, const int3 & curr,
 
 	size_t enterDirection = (curr.x - next.x + 1) + 3 * (curr.y - next.y + 1);
 	size_t leaveDirection = (prev.x - curr.x + 1) + 3 * (prev.y - curr.y + 1);
+
+	// 上下地层之类原地不动的一步没有方向（编号 4），按落脚处画
+	if(pathStrokes && (enterDirection == 4 || leaveDirection == 4))
+		return selectImageCross(reachableToday, curr);
+
+	if(pathStrokes)
+	{
+		// 3×3 编号去掉中间那格，压成 0～7
+		const auto compact = [](size_t direction) { return direction > 4 ? direction - 1 : direction; };
+		return pathStrokeOffset + (reachableToday ? 0 : pathStrokeSetSize) + compact(enterDirection) * 8 + compact(leaveDirection);
+	}
+
 	size_t imageIndex = directionToArrowIndex[enterDirection][leaveDirection];
 
 	return selectImageReachability(reachableToday, imageIndex);
@@ -1410,7 +1435,15 @@ void MapRendererPath::renderTile(IMapRendererContext & context, Canvas & target,
 	if(!settings["adventure"]["showMovePath"].Bool())
 		return;
 
-	if(imageID < battleMarkOffset && imageID < pathNodes->size())
+	if(imageID == std::numeric_limits<size_t>::max())
+		return;
+
+	if(pathStrokes && imageID >= pathStrokeOffset)
+	{
+		if(imageID - pathStrokeOffset < pathStrokes->size())
+			target.draw(pathStrokes->getImage(imageID - pathStrokeOffset), Point(0,0));
+	}
+	else if(imageID < battleMarkOffset && imageID < pathNodes->size())
 		target.draw(pathNodes->getImage(imageID), Point(0,0));
 	else if(battleMarks && imageID >= battleMarkOffset && imageID - battleMarkOffset < battleMarks->size())
 		target.draw(battleMarks->getImage(imageID - battleMarkOffset), Point(0,0));

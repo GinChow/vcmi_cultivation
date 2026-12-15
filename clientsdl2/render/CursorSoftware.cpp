@@ -77,7 +77,8 @@ void CursorSoftware::setImage(std::shared_ptr<IImage> image, const Point & pivot
 {
 	assert(image != nullptr);
 	cursorImage = image;
-	pivot = pivotOffset;
+	// pos 按放大后的画面坐标给，热点也要乘上放大倍数（2026-12-15 修，原来指针图会往右下偏）
+	pivot = pivotOffset * ENGINE->screenHandler().getScalingFactor();
 	needUpdate = true;
 }
 

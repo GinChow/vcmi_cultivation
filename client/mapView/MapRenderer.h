@@ -377,6 +377,9 @@ class MapRendererPath
 	/// 走到终点会和野怪打起来时，终点画的交剑记号（2026-12-11）：第 0 帧今天走得到，第 1 帧走不到。
 	/// 模组没给 cultmap/path-battle 时为空，照旧画叉
 	std::shared_ptr<CAnimation> battleMarks;
+	/// 模组给的整套路线图标 cultmap/path（2026-12-15）：按“从哪个方向走进这一格、往哪个方向走出去”8×8 种分别出图，
+	/// 一格一段曲线，连起来是一条圆顺的线；原版 ADAG 只有 24 种箭头，拼不出来。没有时照旧用 ADAG
+	std::shared_ptr<CAnimation> pathStrokes;
 
 	/// Frame-scoped snapshot of the hero path, refreshed by prepareFrame(). Resolving it costs
 	/// three lookups plus a linear scan, otherwise repeated for every visible tile every frame.
