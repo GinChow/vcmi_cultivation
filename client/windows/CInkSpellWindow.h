@@ -37,6 +37,8 @@ public:
 	static bool open(const CGHeroInstance * hero, CPlayerInterface * owner, bool battleTab);
 	/// 打开功法玉册：有水墨布局开水墨页，否则开原版法术书（各处“打开法术书”都走这里）
 	static void show(const CGHeroInstance * hero, CPlayerInterface * owner, bool battleTab);
+	/// 这位修士在斗法（battle）或行旅页有没有功法；开窗前选页用
+	static bool hasSpells(const CGHeroInstance * hero, bool battle);
 	CInkSpellWindow(const CGHeroInstance * hero, CPlayerInterface * owner, bool battleTab);
 	~CInkSpellWindow();
 

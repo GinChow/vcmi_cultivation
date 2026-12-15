@@ -228,6 +228,12 @@ ImagePath windowBackground(const CGHeroInstance * hero)
 	return ImagePath::fromJson(node.isNull() ? inkLayout()["background"] : node);
 }
 
+/// 这位修士能施展、且属于斗法（battle）或行旅那一页的法术
+bool onPage(const CGHeroInstance * hero, const CSpell * spell, bool battle)
+{
+	return spell && !spell->isCreatureAbility() && spell->isCombat() == battle && hero->canCastThisSpell(spell);
+}
+
 /// 功法参数（gen.py 写的 levels.base.battleEffects.technique：kind、reach、radius、cooldown、squadOnly……）
 const JsonNode & techniqueEffect(const CSpell * spell)
 {
@@ -286,6 +292,11 @@ void CInkSpellWindow::show(const CGHeroInstance * hero, CPlayerInterface * owner
 {
 	if(!open(hero, owner, battleTab))
 		ENGINE->windows().createAndPushWindow<CSpellWindow>(hero, owner, battleTab);
+}
+
+bool CInkSpellWindow::hasSpells(const CGHeroInstance * hero, bool battle)
+{
+	return vstd::contains_if(LIBRARY->spellh->objects, [hero, battle](const auto & spell){ return onPage(hero, spell.get(), battle); });
 }
 
 CInkSpellWindow::CInkSpellWindow(const CGHeroInstance * hero, CPlayerInterface * owner, bool battleTab)
@@ -353,7 +364,7 @@ std::vector<const CSpell *> CInkSpellWindow::spellList(bool battle, SpellSchool 
 	std::vector<const CSpell *> result;
 	for(const auto & spell : LIBRARY->spellh->objects)
 	{
-		if(!spell || spell->isCreatureAbility() || spell->isCombat() != battle || !hero->canCastThisSpell(spell.get()))
+		if(!onPage(hero, spell.get(), battle))
 			continue;
 		if(filter != SpellSchool::ANY && !spell->hasSchool(filter))
 			continue;

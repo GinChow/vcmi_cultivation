@@ -375,12 +375,18 @@ CHeroWindow::CHeroWindow(const CGHeroInstance * hero)
 			inkSpellbook = std::make_shared<CButton>(WidgetLayout::point(book, Point()), AnimationPath::fromJson(book["image"]),
 				CButton::tooltip(LIBRARY->generaltexth->translate("vcmi.inkHero.spellbook")), [this]()
 				{
-					CInkSpellWindow::show(curHero, GAME->interface(), false);
+					// 行旅页空着、斗法页有功法时直接翻到斗法页，免得点开一片空白
+					const bool battleTab = !CInkSpellWindow::hasSpells(curHero, false) && CInkSpellWindow::hasSpells(curHero, true);
+					CInkSpellWindow::show(curHero, GAME->interface(), battleTab);
 				});
 		const JsonNode & bag = layout["ink"]["backpackOpen"];
 		if(bag.isStruct())
 			inkBackpack = std::make_shared<CButton>(WidgetLayout::point(bag, Point()), AnimationPath::fromJson(bag["image"]),
 				CButton::tooltipLocalized("vcmi.heroWindow.openBackpack"), [this](){ createBackpackWindow(); });
+		// 两枚墨笔键第 4 帧是悬停（圆章转暖金、飞白转朱砂）
+		for(const auto & button : {inkSpellbook, inkBackpack})
+			if(button)
+				button->setHoverable(true);
 	}
 
 	addUsedEvents(KEYBOARD);
@@ -812,8 +818,10 @@ void CHeroWindow::buildInkCultivation()
 	{
 		if(buttonNode.isNull())
 			return;
-		inkParts.push_back(std::make_shared<CButton>(WidgetLayout::point(buttonNode, Point()), AnimationPath::fromJson(buttonNode["image"]),
-			CButton::tooltip(hover), onClick));
+		auto result = std::make_shared<CButton>(WidgetLayout::point(buttonNode, Point()), AnimationPath::fromJson(buttonNode["image"]),
+			CButton::tooltip(hover), onClick);
+		result->setHoverable(true);
+		inkParts.push_back(result);
 	};
 
 	MetaString text;
