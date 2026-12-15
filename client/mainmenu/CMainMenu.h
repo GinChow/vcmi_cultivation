@@ -24,6 +24,7 @@ class CAnimImage;
 class CButton;
 class CFilledTexture;
 class CLabel;
+class InkConnectStatus;
 class VideoWidget;
 
 // TODO: Find new location for these enums
@@ -226,15 +227,26 @@ public:
 };
 
 /// Simple window to enter the server's address.
-class CSimpleJoinScreen : public WindowBase
+/// 开新局、读档、征途时在本机起服务器的等待框也是它。mainmenu.json 有 "serverConnect" 时用水墨深框（概念图 47c）：
+/// "starting" 只有转圈、状态和“取消”，"join" 有东道主地址、端口两个输入框；没有这节时保持原版蓝底小窗
+class CSimpleJoinScreen : public CWindowObject
 {
-	std::shared_ptr<CPicture> background;
+	/// 在本机起服务器并自动连上（不用玩家填地址）
+	const bool startsLocalServer;
+	/// 正在连别人的局：这时改输入框不放开“连接”键
+	bool connecting = false;
+
 	std::shared_ptr<CTextBox> textTitle;
 	std::shared_ptr<CButton> buttonOk;
 	std::shared_ptr<CButton> buttonCancel;
 	std::shared_ptr<CGStatusBar> statusBar;
 	std::shared_ptr<CTextInput> inputAddress;
 	std::shared_ptr<CTextInput> inputPort;
+	std::shared_ptr<InkConnectStatus> inkStatus;
+
+	void buildOriginal(bool host);
+	void buildInk(const JsonNode & layout, bool host);
+	void setInkStatus(const std::string & titleKey, const std::string & noteKey, bool spinning, bool failed = false);
 
 	void connectToServer();
 	void leaveScreen();
@@ -243,6 +255,9 @@ class CSimpleJoinScreen : public WindowBase
 
 public:
 	CSimpleJoinScreen(bool host = true, const std::string & server = {}, ui16 port = 0);
+
+	/// 没连上别人的局：放开“连接”键让玩家改地址重试。水墨版在状态栏里写明没连上，返回 true，不用再弹提示框
+	bool showConnectionFailed();
 };
 
 /// 开局、读档时的载入画面。mainmenu.json 的 "loading" 配置：

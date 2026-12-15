@@ -158,6 +158,9 @@ void CServerHandler::resetStateForLobby(EStartMode mode, ESelectionScreen screen
 	hostClientId = GameConnectionID::INVALID;
 	setState(EClientState::NONE);
 	serverMode = newServerMode;
+	// 上次加入别人的局没连上或中途取消时，“先看房间”的标记还留着，不清掉的话在本机开局也会弹出房间预览
+	lobbyPreviewMode = false;
+	onLobbyPreviewJoin = nullptr;
 	loadMode = ELoadMode::NONE;
 	mapToStart = nullptr;
 	// si is replaced below - texts of the previous lobby must not shadow those of the next one
@@ -265,7 +268,9 @@ void CServerHandler::onConnectionFailed(const std::string & errorMessage)
 	{
 		// remote server refused connection - show error message
 		setState(EClientState::NONE);
-		CInfoWindow::showInfoDialog(LIBRARY->generaltexth->translate("vcmi.mainMenu.serverConnectionFailed"), {});
+		auto joinScreen = ENGINE->windows().topWindow<CSimpleJoinScreen>();
+		if(!joinScreen || !joinScreen->showConnectionFailed())
+			CInfoWindow::showInfoDialog(LIBRARY->generaltexth->translate("vcmi.mainMenu.serverConnectionFailed"), {});
 	}
 }
 

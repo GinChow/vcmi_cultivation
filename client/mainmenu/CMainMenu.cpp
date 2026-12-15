@@ -14,6 +14,7 @@
 #include "CCampaignScreen.h"
 #include "CHighScoreScreen.h"
 #include "CreditsScreen.h"
+#include "InkConnectWidgets.h"
 
 #include "../lobby/CBonusSelection.h"
 #include "../lobby/CSelectionBase.h"
@@ -1073,49 +1074,49 @@ void CMultiPlayers::enterSelectionScreen()
 	CMainMenu::openLobby(screenType, host, playerNames, loadMode, false, hotseat);
 }
 
+namespace
+{
+bool hostsLocalServer(bool host)
+{
+	return host && !settings["session"]["donotstartserver"].Bool();
+}
+
+const JsonNode & inkConnectConfig()
+{
+	return CMainMenuConfig::get().getConfig()["serverConnect"];
+}
+
+/// 水墨连接弹窗的布局；模组没给时为空节点
+const JsonNode & inkConnectLayout(bool startsLocalServer)
+{
+	return inkConnectConfig()[startsLocalServer ? "starting" : "join"];
+}
+}
+
 CSimpleJoinScreen::CSimpleJoinScreen(bool host, const std::string & server, ui16 port)
+	: CWindowObject(SHADOW_DISABLED, ImagePath::fromJson(inkConnectLayout(hostsLocalServer(host))["background"]))
+	, startsLocalServer(hostsLocalServer(host))
 {
 	OBJECT_CONSTRUCTION;
-	if(!ENGINE->isRoeData())
-	{
-		background = std::make_shared<CPicture>(ImagePath::builtin("MUDIALOG.bmp")); // address background
-		pos = background->center(); //center, window has size of bg graphic (x,y = 396,278 w=232 h=212)
 
-		textTitle = std::make_shared<CTextBox>("", Rect(20, 10, 205, 50), 0, FONT_BIG, ETextAlignment::CENTER, Colors::WHITE);
-		inputAddress = std::make_shared<CTextInput>(Rect(25, 68, 175, 16), background->getSurface());
-		inputPort = std::make_shared<CTextInput>(Rect(25, 115, 175, 16), background->getSurface());
-		buttonOk = std::make_shared<CButton>(Point(26, 142), AnimationPath::builtin("MUBCHCK.DEF"), LIBRARY->generaltexth->zelp[560], std::bind(&CSimpleJoinScreen::connectToServer, this), EShortcut::GLOBAL_ACCEPT);
-	}
-	if(host && !settings["session"]["donotstartserver"].Bool())
+	const JsonNode & inkLayout = inkConnectLayout(startsLocalServer);
+	if(inkLayout.isStruct())
+		buildInk(inkLayout, host);
+	else if(!ENGINE->isRoeData())
+		buildOriginal(host);
+
+	if(startsLocalServer)
 	{
-		if(textTitle)
-			textTitle->setText(LIBRARY->generaltexth->translate("vcmi.mainMenu.serverConnecting"));
-		if(buttonOk)
-			buttonOk->block(true);
 		startConnection();
+		return;
 	}
-	else
-	{
-		if(textTitle)
-			textTitle->setText(LIBRARY->generaltexth->translate("vcmi.mainMenu.serverAddressEnter"));
-		if(inputAddress)
-			inputAddress->setCallback(std::bind(&CSimpleJoinScreen::onChange, this, _1));
-		if(inputPort)
-		{
-			inputPort->setCallback(std::bind(&CSimpleJoinScreen::onChange, this, _1));
-			inputPort->setFilterNumber(0, 65535);
-		}
-		if(inputAddress)
-			inputAddress->giveFocus();
-	}
-	if(!ENGINE->isRoeData())
-	{
-		inputAddress->setText(host ? GAME->server().getLocalHostname() : GAME->server().getRemoteHostname());
-		inputPort->setText(std::to_string(host ? GAME->server().getLocalPort() : GAME->server().getRemotePort()));
-		buttonOk->block(inputAddress->getText().empty() || inputPort->getText().empty());
 
-		buttonCancel = std::make_shared<CButton>(Point(142, 142), AnimationPath::builtin("MUBCANC.DEF"), LIBRARY->generaltexth->zelp[561], std::bind(&CSimpleJoinScreen::leaveScreen, this), EShortcut::GLOBAL_CANCEL);
-		statusBar = CGStatusBar::create(std::make_shared<CPicture>(background->getSurface(), Rect(7, 186, 218, 18), 7, 186));
+	if(inputAddress)
+	{
+		inputAddress->setCallback(std::bind(&CSimpleJoinScreen::onChange, this, _1));
+		inputPort->setCallback(std::bind(&CSimpleJoinScreen::onChange, this, _1));
+		inputPort->setFilterNumber(0, 65535);
+		inputAddress->giveFocus();
 	}
 
 	if(!server.empty())
@@ -1126,28 +1127,110 @@ CSimpleJoinScreen::CSimpleJoinScreen(bool host, const std::string & server, ui16
 	}
 }
 
+void CSimpleJoinScreen::buildOriginal(bool host)
+{
+	background = std::make_shared<CPicture>(ImagePath::builtin("MUDIALOG.bmp")); // address background
+	pos = background->center(); //center, window has size of bg graphic (x,y = 396,278 w=232 h=212)
+
+	textTitle = std::make_shared<CTextBox>("", Rect(20, 10, 205, 50), 0, FONT_BIG, ETextAlignment::CENTER, Colors::WHITE);
+	textTitle->setText(LIBRARY->generaltexth->translate(startsLocalServer ? "vcmi.mainMenu.serverConnecting" : "vcmi.mainMenu.serverAddressEnter"));
+	inputAddress = std::make_shared<CTextInput>(Rect(25, 68, 175, 16), background->getSurface());
+	inputPort = std::make_shared<CTextInput>(Rect(25, 115, 175, 16), background->getSurface());
+	inputAddress->setText(host ? GAME->server().getLocalHostname() : GAME->server().getRemoteHostname());
+	inputPort->setText(std::to_string(host ? GAME->server().getLocalPort() : GAME->server().getRemotePort()));
+
+	buttonOk = std::make_shared<CButton>(Point(26, 142), AnimationPath::builtin("MUBCHCK.DEF"), LIBRARY->generaltexth->zelp[560], std::bind(&CSimpleJoinScreen::connectToServer, this), EShortcut::GLOBAL_ACCEPT);
+	buttonOk->block(startsLocalServer || inputAddress->getText().empty() || inputPort->getText().empty());
+	buttonCancel = std::make_shared<CButton>(Point(142, 142), AnimationPath::builtin("MUBCANC.DEF"), LIBRARY->generaltexth->zelp[561], std::bind(&CSimpleJoinScreen::leaveScreen, this), EShortcut::GLOBAL_CANCEL);
+	statusBar = CGStatusBar::create(std::make_shared<CPicture>(background->getSurface(), Rect(7, 186, 218, 18), 7, 186));
+}
+
+void CSimpleJoinScreen::buildInk(const JsonNode & layout, bool host)
+{
+	inkStatus = std::make_shared<InkConnectStatus>(layout["status"]);
+	buttonCancel = std::make_shared<CButton>(WidgetLayout::point(layout["cancel"], Point()), AnimationPath::fromJson(layout["cancel"]["image"]),
+		LIBRARY->generaltexth->zelp[561], std::bind(&CSimpleJoinScreen::leaveScreen, this), EShortcut::GLOBAL_CANCEL);
+
+	if(startsLocalServer)
+	{
+		setInkStatus("starting", "local", true);
+		return;
+	}
+
+	inputAddress = std::make_shared<InkConnectInput>(layout["address"]);
+	inputPort = std::make_shared<InkConnectInput>(layout["port"]);
+	inputAddress->setText(host ? GAME->server().getLocalHostname() : GAME->server().getRemoteHostname());
+	inputPort->setText(std::to_string(host ? GAME->server().getLocalPort() : GAME->server().getRemotePort()));
+
+	buttonOk = std::make_shared<CButton>(WidgetLayout::point(layout["confirm"], Point()), AnimationPath::fromJson(layout["confirm"]["image"]),
+		LIBRARY->generaltexth->zelp[560], std::bind(&CSimpleJoinScreen::connectToServer, this), EShortcut::GLOBAL_ACCEPT);
+	buttonOk->block(inputAddress->getText().empty() || inputPort->getText().empty());
+	setInkStatus("idle", "idleNote", false);
+}
+
+void CSimpleJoinScreen::setInkStatus(const std::string & titleKey, const std::string & noteKey, bool spinning, bool failed)
+{
+	if(!inkStatus)
+		return;
+
+	// 文字里的 %s 依次是地址、端口（没有 %s 的照原样）
+	const std::string address = inputAddress ? inputAddress->getText() : GAME->server().getLocalHostname();
+	const std::string port = inputPort ? inputPort->getText() : std::to_string(GAME->server().getLocalPort());
+	auto text = [&address, &port](const std::string & key)
+	{
+		std::string result = inkConnectConfig()["texts"][key].String();
+		boost::replace_first(result, "%s", address);
+		boost::replace_first(result, "%s", port);
+		return result;
+	};
+	const auto state = spinning ? InkConnectStatus::State::CONNECTING : (failed ? InkConnectStatus::State::FAILED : InkConnectStatus::State::IDLE);
+	inkStatus->setState(state, text(titleKey), text(noteKey));
+}
+
 void CSimpleJoinScreen::connectToServer()
 {
+	connecting = true;
 	if(textTitle)
 		textTitle->setText(LIBRARY->generaltexth->translate("vcmi.mainMenu.serverConnecting"));
 	if(buttonOk)
 		buttonOk->block(true);
+	if(inputAddress)
+	{
+		inputAddress->removeFocus();
+		inputPort->removeFocus();
+	}
 	ENGINE->input().stopTextInput();
+	setInkStatus("connecting", "connectingNote", true);
 
 	startConnection(inputAddress ? inputAddress->getText() : "", inputPort ? static_cast<ui16>(std::stoul(inputPort->getText())) : 0);
 }
 
+bool CSimpleJoinScreen::showConnectionFailed()
+{
+	connecting = false;
+	if(textTitle)
+		textTitle->setText(LIBRARY->generaltexth->translate("vcmi.mainMenu.serverAddressEnter"));
+	if(buttonOk)
+		buttonOk->block(inputAddress->getText().empty() || inputPort->getText().empty());
+	setInkStatus("failed", "failedNote", false, true);
+	return inkStatus != nullptr;
+}
+
 void CSimpleJoinScreen::leaveScreen()
 {
-	textTitle->setText(LIBRARY->generaltexth->translate("vcmi.mainMenu.serverClosing"));
+	if(textTitle)
+		textTitle->setText(LIBRARY->generaltexth->translate("vcmi.mainMenu.serverClosing"));
 	GAME->server().setState(EClientState::CONNECTION_CANCELLED);
 	close();
 }
 
 void CSimpleJoinScreen::onChange(const std::string & newText)
 {
+	if(connecting)
+		return;
 	if(buttonOk)
 		buttonOk->block(inputAddress->getText().empty() || inputPort->getText().empty());
+	setInkStatus("idle", "idleNote", false);
 }
 
 void CSimpleJoinScreen::startConnection(const std::string & addr, ui16 port)
