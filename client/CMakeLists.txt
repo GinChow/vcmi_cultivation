@@ -152,6 +152,7 @@ set(vcmiclientcommon_SRCS
 	widgets/markets/TradePanels.cpp
 
 	windows/CCastleInterface.cpp
+	windows/InkInfoCards.cpp
 	windows/InkTownWidgets.cpp
 	windows/CInkAltarWindow.cpp
 	windows/CInkBlackMarketWindow.cpp
@@ -399,6 +400,7 @@ set(vcmiclientcommon_HEADERS
 	widgets/markets/TradePanels.h
 
 	windows/CCastleInterface.h
+	windows/InkInfoCards.h
 	windows/InkTownWidgets.h
 	windows/CInkAltarWindow.h
 	windows/CInkBlackMarketWindow.h

@@ -763,37 +763,6 @@ CreatureTooltip::CreatureTooltip(Point pos, const CGCreature * creature)
 	tooltipTextbox = std::make_shared<CTextBox>(textContent, Rect(15, 95, 230, 150), 0, FONT_SMALL, ETextAlignment::TOPCENTER, Colors::WHITE);
 }
 
-void CreatureTooltip::setTextColor(const ColorRGBA & color, const ColorRGBA & highlight)
-{
-	tooltipTextbox->label->setColor(color);
-	tooltipTextbox->label->highlightColor = highlight;
-}
-
-void CreatureTooltip::setPlate(const ColorRGBA & fill, const ColorRGBA & border, int pad)
-{
-	plateFill = fill;
-	plateBorder = border;
-	platePad = pad;
-}
-
-std::optional<int> CreatureTooltip::textBottom() const
-{
-	if(tooltipTextbox->slider)
-		return std::nullopt;
-	return tooltipTextbox->label->pos.y + tooltipTextbox->label->textSize.y;
-}
-
-void CreatureTooltip::showAll(Canvas & to)
-{
-	if(plateFill)
-	{
-		const Rect plate = Rect::createAround(creatureImage->pos, platePad);
-		to.drawColorBlended(plate, *plateFill);
-		to.drawBorder(plate, plateBorder);
-	}
-	CIntObject::showAll(to);
-}
-
 void CreatureTooltip::show(Canvas & to)
 {
 	// fixes scrolling of textbox (#5076)

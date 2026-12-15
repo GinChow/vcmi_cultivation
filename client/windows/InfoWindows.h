@@ -124,7 +124,12 @@ class AdventureMapPopup : public CWindowObject
 public:
 	template<typename... Args>
 		requires (sizeof...(Args) != 1 || (!std::is_base_of_v<AdventureMapPopup, std::remove_cvref_t<Args>> && ...))
-	AdventureMapPopup(Args&&... args);
+	AdventureMapPopup(Args&&... args)
+		: CWindowObject(std::forward<Args>(args)...)
+		, dragDistance(0, 0)
+	{
+		addUsedEvents(DRAG_POPUP);
+	}
 	void mouseDraggedPopup(const Point & cursorPosition, const Point & lastUpdateDistance) override;
 };
 
@@ -132,16 +137,12 @@ public:
 class CInfoBoxPopup : public AdventureMapPopup
 {
 	std::shared_ptr<CIntObject> tooltip;
-	/// 野怪右键框的卷轴底纹（模组提供信息弹窗外观 config/widgets/infoWindow.json 时才有；修士、宗门、驻军框不变）
-	std::shared_ptr<CFilledTexture> scrollTexture;
 
 public:
 	CInfoBoxPopup(Point position, const CGTownInstance * town);
 	CInfoBoxPopup(Point position, const CGHeroInstance * hero);
 	CInfoBoxPopup(Point position, const CGGarrison * garr);
 	CInfoBoxPopup(Point position, const CGCreature * creature);
-
-	void showAll(Canvas & to) override;
 };
 
 /// component selection window
@@ -174,7 +175,7 @@ public:
 
 class TeleporterPopup : public AdventureMapPopup
 {
-	std::shared_ptr<FilledTexturePlayerColored> filledBackground;
+	std::shared_ptr<CIntObject> filledBackground;
 	std::shared_ptr<MinimapWithIcons> minimap;
 	std::shared_ptr<CLabel> labelTitle;
 
@@ -184,7 +185,7 @@ public:
 
 class KeymasterPopup : public AdventureMapPopup
 {
-	std::shared_ptr<FilledTexturePlayerColored> filledBackground;
+	std::shared_ptr<CIntObject> filledBackground;
 	std::shared_ptr<MinimapWithIcons> minimap;
 	std::shared_ptr<CLabel> labelTitle;
 	std::shared_ptr<CLabel> labelDescription;
@@ -195,7 +196,7 @@ public:
 
 class ObeliskPopup : public AdventureMapPopup
 {
-	std::shared_ptr<FilledTexturePlayerColored> filledBackground;
+	std::shared_ptr<CIntObject> filledBackground;
 	std::shared_ptr<MinimapWithIcons> minimap;
 	std::shared_ptr<CLabel> labelTitle;
 	std::shared_ptr<CLabel> labelDescription;
@@ -206,7 +207,7 @@ public:
 
 class SearchPopup : public AdventureMapPopup
 {
-	std::shared_ptr<FilledTexturePlayerColored> filledBackground;
+	std::shared_ptr<CIntObject> filledBackground;
 	std::shared_ptr<MinimapWithIcons> minimap;
 	std::shared_ptr<CLabel> labelTitle;
 

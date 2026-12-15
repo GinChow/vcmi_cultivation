@@ -244,21 +244,10 @@ class CreatureTooltip : public CIntObject
 {
 	std::shared_ptr<CAnimImage> creatureImage;
 	std::shared_ptr<CTextBox> tooltipTextbox;
-	/// 头像垫板（见 setPlate），没设时为空
-	std::optional<ColorRGBA> plateFill;
-	ColorRGBA plateBorder;
-	int platePad = 0;
 
 	void show(Canvas & to) override;
-	void showAll(Canvas & to) override;
 public:
 	CreatureTooltip(Point pos, const CGCreature * creature);
-	/// 头像四边外扩 pad 像素垫一块 fill 色、描一道 border 色
-	void setPlate(const ColorRGBA & fill, const ColorRGBA & border, int pad);
-	/// 正文底边的屏幕坐标；正文长到要滚动条时没有（框不能再收矮）
-	std::optional<int> textBottom() const;
-	/// 野怪右键框换成卷轴样式时用：正文换成卷轴的字色（原版写死白字，宣纸底上看不清）
-	void setTextColor(const ColorRGBA & color, const ColorRGBA & highlight);
 };
 
 /// Resource bar like that at the bottom of the adventure map screen

@@ -225,7 +225,7 @@ int InkHud::creatureTier(const CCreature * creature)
 	return std::clamp(creature->getLevel() - 1, 1, 5);
 }
 
-CCoverImage::CCoverImage(std::shared_ptr<IImage> picture, const Rect & target, bool roundShape)
+CCoverImage::CCoverImage(std::shared_ptr<IImage> picture, const Rect & target, bool roundShape, double anchorY)
 	: image(std::move(picture))
 	, round(roundShape)
 {
@@ -235,12 +235,12 @@ CCoverImage::CCoverImage(std::shared_ptr<IImage> picture, const Rect & target, b
 	const Point size = image->dimensions();
 	if(size.x <= 0 || size.y <= 0)
 		return;
-	// 放大到盖住目标框（取较大的缩放比），水平居中裁、竖直从顶上裁（头像露脸）
+	// 放大到盖住目标框（取较大的缩放比），水平居中裁、竖直默认从顶上裁（头像露脸）
 	const double scale = std::max(static_cast<double>(target.w) / size.x, static_cast<double>(target.h) / size.y);
 	const Point scaled(std::max(target.w, static_cast<int>(std::lround(size.x * scale))), std::max(target.h, static_cast<int>(std::lround(size.y * scale))));
 	if(scaled != size)
 		image->scaleTo(scaled, EScalingAlgorithm::BILINEAR);
-	source = Rect((scaled.x - target.w) / 2, 0, target.w, target.h);
+	source = Rect((scaled.x - target.w) / 2, static_cast<int>(std::lround((scaled.y - target.h) * anchorY)), target.w, target.h);
 }
 
 void CCoverImage::showAll(Canvas & to)

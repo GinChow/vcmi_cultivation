@@ -261,7 +261,9 @@ bool canBreakBetweenSymbols(const std::string & printable, size_t offset)
 	{
 		return symbol.size() == 1 && std::isalnum(static_cast<unsigned char>(symbol[0]));
 	};
-	return !(isAsciiWordSymbol(before) && isAsciiWordSymbol(after));
+	// 正负号跟着后面的数字走（“+20%”不会断成“+”“20%”）
+	const bool signedNumber = (before == "+" || before == "-") && after.size() == 1 && std::isdigit(static_cast<unsigned char>(after[0]));
+	return !signedNumber && !(isAsciiWordSymbol(before) && isAsciiWordSymbol(after));
 }
 }
 

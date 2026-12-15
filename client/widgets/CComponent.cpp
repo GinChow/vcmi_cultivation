@@ -153,6 +153,11 @@ bool CComponent::hasPicture() const
 	return image->pos.w > 1 && image->pos.h > 1;
 }
 
+std::shared_ptr<IImage> CComponent::loadPicture() const
+{
+	return ENGINE->renderHandler().loadImage(getFileName()[large], static_cast<int>(getIndex()), 0, EImageBlitMode::COLORKEY);
+}
+
 void CComponent::showAll(Canvas & to)
 {
 	if(plateFill && hasPicture())

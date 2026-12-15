@@ -55,6 +55,12 @@ public:
 	MetaString getPopupText(PlayerColor player) const override;
 	MetaString getPopupText(const CGHeroInstance * hero) const override;
 	std::vector<Component> getPopupComponents(PlayerColor player) const override;
+	/// 数量的写法：这名英雄看得清时是确数，否则是数量档（“许多”或“20~49”，看设置）；hero 可为空
+	MetaString getQuantityText(const CGHeroInstance * hero) const;
+	/// 和这名英雄比的强弱，0（极弱）～11（打不过），即 vcmi.adventureMap.monsterThreat.levels 的下标
+	int getThreatLevel(const CGHeroInstance * hero) const;
+	/// 这名英雄看得清这群野怪时，走上去它们会怎么做（Action，正数为投靠的灵石价）；看不清时没有
+	std::optional<int> getKnownReaction(const CGHeroInstance * hero) const;
 	void initObj(IGameRandomizer & gameRandomizer) override;
 	void pickRandomObject(IGameRandomizer & gameRandomizer) override;
 	void newTurn(IGameEventCallback & gameEvents, IGameRandomizer & gameRandomizer) const override;

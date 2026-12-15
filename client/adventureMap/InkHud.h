@@ -81,7 +81,8 @@ class CCoverImage : public CIntObject
 	Rect source;
 	bool round = false;
 public:
-	CCoverImage(std::shared_ptr<IImage> image, const Rect & target, bool round = false);
+	/// anchorY：竖直方向多出来的部分从哪儿裁，0 留顶上、1 留底下
+	CCoverImage(std::shared_ptr<IImage> image, const Rect & target, bool round = false, double anchorY = 0.0);
 	void showAll(Canvas & to) override;
 };
 

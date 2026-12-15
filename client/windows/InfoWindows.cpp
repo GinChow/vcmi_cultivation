@@ -28,6 +28,7 @@
 #include "../widgets/TextControls.h"
 #include "../widgets/Slider.h"
 #include "CMessage.h"
+#include "InkInfoCards.h"
 
 #include "../../lib/CConfigHandler.h"
 #include "../../lib/callback/CCallback.h"
@@ -316,6 +317,12 @@ bool CRClickPopup::isPopupWindow() const
 
 void CRClickPopup::createAndPush(const std::string & txt, const CInfoWindow::TCompsInfo & comps)
 {
+	if(InkInfoCards::enabled())
+	{
+		ENGINE->windows().pushWindow(InkInfoCards::forText(ENGINE->getCursorPosition(), txt, comps));
+		return;
+	}
+
 	PlayerColor player = GAME->interface() ? GAME->interface()->playerID : PlayerColor(1); //if no player, then use blue
 	if(settings["session"]["spectate"].Bool()) //TODO: there must be better way to implement this
 		player = PlayerColor(1);
@@ -393,14 +400,6 @@ void CRClickPopupInt::mouseDraggedPopup(const Point & cursorPosition, const Poin
 		close();
 }
 
-template<typename... Args>
-	requires (sizeof...(Args) != 1 || (!std::is_base_of_v<AdventureMapPopup, std::remove_cvref_t<Args>> && ...))
-AdventureMapPopup::AdventureMapPopup(Args&&... args) :
-	CWindowObject(std::forward<Args>(args)...), dragDistance(Point(0, 0))
-{
-	addUsedEvents(DRAG_POPUP);
-}
-
 void AdventureMapPopup::mouseDraggedPopup(const Point & cursorPosition, const Point & lastUpdateDistance)
 {
 	if(!settings["adventure"]["rightButtonDrag"].Bool())
@@ -472,59 +471,15 @@ CInfoBoxPopup::CInfoBoxPopup(Point position, const CGGarrison * garr)
 	fitToScreen(10);
 }
 
-/// 野怪右键框和右键说明文字一样跟信息弹窗外观走：模组提供 infoWindow.json 时用宣纸卷轴，
-/// 不画原版玩家色金边（BORDERED）和矩形投影（卷轴边框画在窗口外沿）
-static bool creaturePopupScroll()
-{
-	return CMessage::popupStyle().custom;
-}
-
 CInfoBoxPopup::CInfoBoxPopup(Point position, const CGCreature * creature)
-	: AdventureMapPopup(creaturePopupScroll() ? (RCLICK_POPUP | SHADOW_DISABLED) : (RCLICK_POPUP | BORDERED),
-		ImagePath::builtin("DIBOXBCK"), position)
+	: AdventureMapPopup(RCLICK_POPUP | BORDERED, ImagePath::builtin("DIBOXBCK"), position)
 {
 	OBJECT_CONSTRUCTION;
-	const auto & style = CMessage::popupStyle();
-	if(creaturePopupScroll())
-	{
-		// 兵种头像、文字的位置按原版底图 DIBOXBCK 的大小排，只把底图藏起来、铺宣纸底纹；高度最后按正文收
-		background->disable();
-		scrollTexture = std::make_shared<CFilledTexture>(style.background, Rect(0, 0, pos.w, pos.h));
-		scrollTexture->setStretch(style.backgroundStretch);
-		scrollTexture->pos = Rect::createAround(pos, style.backgroundBleed);
-	}
-	auto creatureTooltip = std::make_shared<CreatureTooltip>(Point(9, 10), creature);
-	tooltip = creatureTooltip;
-	if(creaturePopupScroll())
-	{
-		creatureTooltip->setTextColor(style.textColor, style.highlightColor);
-		if(style.componentFill)
-			creatureTooltip->setPlate(*style.componentFill, style.componentBorder, style.componentPad);
-
-		// 原版底图的高度够放十来行字；只有三四行时把下面空着的一截收掉，仍以指到的格子为中心
-		constexpr int bottomMargin = 22;
-		if(const auto textBottom = creatureTooltip->textBottom())
-		{
-			const int spare = pos.y + pos.h - (*textBottom + bottomMargin);
-			if(spare > 0)
-			{
-				pos.h -= spare;
-				scrollTexture->pos.h -= spare;
-				moveBy(Point(0, spare / 2));
-			}
-		}
-	}
+	tooltip = std::make_shared<CreatureTooltip>(Point(9, 10), creature);
 
 	addUsedEvents(DRAG_POPUP);
 
-	fitToScreen(style.screenMargin(false));
-}
-
-void CInfoBoxPopup::showAll(Canvas & to)
-{
-	AdventureMapPopup::showAll(to);
-	if(scrollTexture)
-		CMessage::drawInfoWindowBorder(CMessage::popupStyle(), GAME->interface() ? GAME->interface()->playerID : PlayerColor(1), to, pos.x, pos.y, pos.w, pos.h);
+	fitToScreen(10);
 }
 
 MinimapWithIcons::MinimapWithIcons(const Point & position)
@@ -561,13 +516,15 @@ void MinimapWithIcons::recreate()
 		border1.x += 78;
 	}
 
-	background1 = std::make_shared<TransparentFilledRectangle>(border1, Colors::TRANSPARENCY, Colors::YELLOW);
-	map1 = std::make_shared<CMinimapInstance>(area1.topLeft(), area1.dimensions(), currentLevel);
+	const ColorRGBA frameColor = InkInfoCards::enabled() ? InkInfoCards::frameColor() : Colors::YELLOW;
+	const auto style = InkInfoCards::enabled() ? InkInfoCards::minimapStyle() : nullptr;
+	background1 = std::make_shared<TransparentFilledRectangle>(border1, Colors::TRANSPARENCY, frameColor);
+	map1 = std::make_shared<CMinimapInstance>(area1.topLeft(), area1.dimensions(), currentLevel, style);
 
 	if (!singleLevelMap)
 	{
-		background2 = std::make_shared<TransparentFilledRectangle>(border2, Colors::TRANSPARENCY, Colors::YELLOW);
-		map2 = std::make_shared<CMinimapInstance>(area2.topLeft(), area2.dimensions(), currentLevel + 1);
+		background2 = std::make_shared<TransparentFilledRectangle>(border2, Colors::TRANSPARENCY, frameColor);
+		map2 = std::make_shared<CMinimapInstance>(area2.topLeft(), area2.dimensions(), currentLevel + 1, style);
 	}
 
 	iconsOverlay.clear();
@@ -596,15 +553,45 @@ void MinimapWithIcons::addIcon(const int3 & coordinates, const ImagePath & image
 	icons.push_back({coordinates, image});
 }
 
+namespace
+{
+/// 带小地图的右键窗口的外观：有水墨右键卡时同一张深墨纸、题字靠左，否则原版玩家色底纹和金边
+int minimapPopupOptions()
+{
+	return CWindowObject::RCLICK_POPUP | (InkInfoCards::enabled() ? CWindowObject::SHADOW_DISABLED : CWindowObject::BORDERED);
+}
+
+std::shared_ptr<CIntObject> minimapPopupBackground(const Point & size)
+{
+	if(InkInfoCards::enabled())
+		return std::make_shared<CInkCardPaper>(size);
+	return std::make_shared<FilledTexturePlayerColored>(Rect(Point(), size));
+}
+
+std::shared_ptr<CLabel> minimapPopupTitle(const Point & size, const std::string & text)
+{
+	if(InkInfoCards::enabled())
+		return InkInfoCards::label("titleSmall", Point(11, 10), text, ETextAlignment::TOPLEFT, size.x - 22);
+	return std::make_shared<CLabel>(size.x / 2, 20, FONT_MEDIUM, ETextAlignment::CENTER, Colors::WHITE, text);
+}
+
+std::shared_ptr<CLabel> minimapPopupDescription(const Point & size, const std::string & text)
+{
+	if(InkInfoCards::enabled())
+		return InkInfoCards::label("sub", Point(12, 33), InkInfoCards::withoutBrackets(text), ETextAlignment::TOPLEFT, size.x - 24);
+	return std::make_shared<CLabel>(size.x / 2, 40, FONT_SMALL, ETextAlignment::CENTER, Colors::WHITE, text);
+}
+}
+
 TeleporterPopup::TeleporterPopup(const Point & position, const CGTeleport * teleporter)
-	: AdventureMapPopup(BORDERED | RCLICK_POPUP)
+	: AdventureMapPopup(minimapPopupOptions())
 {
 	OBJECT_CONSTRUCTION;
 	pos.w = 322;
 	pos.h = 200 + (GAME->interface()->cb->getMapSize().z > 2 ? 21 : 0);
 
-	filledBackground = std::make_shared<FilledTexturePlayerColored>(Rect(0, 0, pos.w, pos.h));
-	labelTitle = std::make_shared<CLabel>(pos.w / 2, 20, FONT_MEDIUM, ETextAlignment::CENTER, Colors::WHITE, teleporter->getPopupText(GAME->interface()->playerID).toString(&GAME->translator()));
+	filledBackground = minimapPopupBackground(pos.dimensions());
+	labelTitle = minimapPopupTitle(pos.dimensions(), teleporter->getPopupText(GAME->interface()->playerID).toString(&GAME->translator()));
 	minimap = std::make_shared<MinimapWithIcons>(Point(0,0));
 
 	const auto & entrances = teleporter->getAllEntrances();
@@ -639,15 +626,15 @@ TeleporterPopup::TeleporterPopup(const Point & position, const CGTeleport * tele
 }
 
 KeymasterPopup::KeymasterPopup(const Point & position, const CGObjectInstance * keyObject)
-	: AdventureMapPopup(BORDERED | RCLICK_POPUP)
+	: AdventureMapPopup(minimapPopupOptions())
 {
 	OBJECT_CONSTRUCTION;
 	pos.w = 322;
 	pos.h = 220 + (GAME->interface()->cb->getMapSize().z > 2 ? 21 : 0);
 
-	filledBackground = std::make_shared<FilledTexturePlayerColored>(Rect(0, 0, pos.w, pos.h));
-	labelTitle = std::make_shared<CLabel>(pos.w / 2, 20, FONT_MEDIUM, ETextAlignment::CENTER, Colors::WHITE, keyObject->getObjectName().toString(&GAME->translator()));
-	labelDescription = std::make_shared<CLabel>(pos.w / 2, 40, FONT_SMALL, ETextAlignment::CENTER, Colors::WHITE, QuestSource::keymasterVisitedText(keyObject, GAME->interface()->playerID).toString(&GAME->translator()));
+	filledBackground = minimapPopupBackground(pos.dimensions());
+	labelTitle = minimapPopupTitle(pos.dimensions(), keyObject->getObjectName().toString(&GAME->translator()));
+	labelDescription = minimapPopupDescription(pos.dimensions(), QuestSource::keymasterVisitedText(keyObject, GAME->interface()->playerID).toString(&GAME->translator()));
 	minimap = std::make_shared<MinimapWithIcons>(Point(0,20));
 
 	const auto allObjects = GAME->interface()->cb->getAllVisitableObjs();
@@ -679,15 +666,15 @@ KeymasterPopup::KeymasterPopup(const Point & position, const CGObjectInstance * 
 }
 
 ObeliskPopup::ObeliskPopup(const Point & position, const CGObelisk * obelisk)
-	: AdventureMapPopup(BORDERED | RCLICK_POPUP)
+	: AdventureMapPopup(minimapPopupOptions())
 {
 	OBJECT_CONSTRUCTION;
 	pos.w = 322;
 	pos.h = 220 + (GAME->interface()->cb->getMapSize().z > 2 ? 21 : 0);
 
-	filledBackground = std::make_shared<FilledTexturePlayerColored>(Rect(0, 0, pos.w, pos.h));
-	labelTitle = std::make_shared<CLabel>(pos.w / 2, 20, FONT_MEDIUM, ETextAlignment::CENTER, Colors::WHITE, obelisk->getObjectName().toString(&GAME->translator()));
-	labelDescription = std::make_shared<CLabel>(pos.w / 2, 40, FONT_SMALL, ETextAlignment::CENTER, Colors::WHITE, obelisk->getObjectDescription(GAME->interface()->playerID).toString(&GAME->translator()));
+	filledBackground = minimapPopupBackground(pos.dimensions());
+	labelTitle = minimapPopupTitle(pos.dimensions(), obelisk->getObjectName().toString(&GAME->translator()));
+	labelDescription = minimapPopupDescription(pos.dimensions(), obelisk->getObjectDescription(GAME->interface()->playerID).toString(&GAME->translator()));
 	minimap = std::make_shared<MinimapWithIcons>(Point(0,20));
 
 	const auto allObjects = GAME->interface()->cb->getAllVisitableObjs();
@@ -711,7 +698,7 @@ ObeliskPopup::ObeliskPopup(const Point & position, const CGObelisk * obelisk)
 }
 
 SearchPopup::SearchPopup(std::vector<const CGObjectInstance *> objs)
-	: AdventureMapPopup(BORDERED | RCLICK_POPUP)
+	: AdventureMapPopup(minimapPopupOptions())
 {
 	OBJECT_CONSTRUCTION;
 	pos.w = 322;
@@ -722,8 +709,8 @@ SearchPopup::SearchPopup(std::vector<const CGObjectInstance *> objs)
 
 	auto name = GAME->interface()->cb->getObjInstance(objs.at(0)->id)->getObjectName().toString(&GAME->translator());
 
-	filledBackground = std::make_shared<FilledTexturePlayerColored>(Rect(0, 0, pos.w, pos.h));
-	labelTitle = std::make_shared<CLabel>(pos.w / 2, 20, FONT_MEDIUM, ETextAlignment::CENTER, Colors::WHITE, name);
+	filledBackground = minimapPopupBackground(pos.dimensions());
+	labelTitle = minimapPopupTitle(pos.dimensions(), name);
 	minimap = std::make_shared<MinimapWithIcons>(Point(0,20));
 
 	for (const auto obj : objs)
@@ -745,6 +732,10 @@ CRClickPopup::createCustomInfoWindow(Point position, const CGObjectInstance * sp
 		logGlobal->error("createCustomInfoWindow: no object to describe");
 		return nullptr;
 	}
+
+	if(InkInfoCards::enabled())
+		if(auto card = InkInfoCards::forObject(position, specific))
+			return card;
 
 	switch(specific->ID)
 	{

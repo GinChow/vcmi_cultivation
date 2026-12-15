@@ -18,6 +18,7 @@ struct Component;
 
 class CAnimImage;
 class CLabel;
+class IImage;
 
 /// common popup window component
 class CComponent : public virtual CIntObject
@@ -71,6 +72,8 @@ public:
 	void dropSubtitle();
 	/// 图标有没有素材（缺图时大小是 0）
 	bool hasPicture() const;
+	/// 另读一份大号图标，给自己排版、自己缩放的地方用
+	std::shared_ptr<IImage> loadPicture() const;
 
 	void showAll(Canvas & to) override;
 
