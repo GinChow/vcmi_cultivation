@@ -41,7 +41,8 @@ public:
 	uint32_t stepAt(uint32_t clock, uint32_t seed) const;
 
 	/// 把活动部件画到图块上。area 是图块在建筑图上的区域，它的左上角落在 target 的原点
-	void draw(Canvas & target, const Rect & area, uint32_t step, uint32_t seed, uint8_t alpha);
+	/// layer 为 OCCLUDER、RELIEF 时画的是部件在遮挡遮罩、起伏层上的剪影，形状与本体上的是同一步
+	void draw(Canvas & target, const Rect & area, uint32_t step, uint32_t seed, uint8_t alpha, CanvasMeshBlend layer = CanvasMeshBlend::NORMAL);
 
 private:
 	enum class Kind : uint8_t
@@ -130,6 +131,7 @@ private:
 		std::vector<int> indices;
 
 		int cycles = 1;           ///< 一轮里自己重复几遍：树一轮 10 秒，同一座建筑的水、灯还是 5 秒一遍
+		float ground = 0;         ///< 部件脚下的地面线（建筑图逻辑像素的纵坐标）：起伏层上的离地高度从这里往上量
 		Rect area;                ///< 活动范围，建筑图逻辑像素
 	};
 
@@ -179,5 +181,5 @@ private:
 		float x, y, shade;
 	};
 	void addGrid(Mesh & mesh, const Part & part, const std::vector<float> & xs, const std::vector<float> & ys, const std::function<Placed(float, float)> & place) const;
-	static void finish(Mesh & mesh);
+	static void finish(Mesh & mesh, const Part & part);
 };

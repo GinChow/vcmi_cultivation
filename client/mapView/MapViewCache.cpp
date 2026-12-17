@@ -266,8 +266,9 @@ void MapViewCache::updateTile(const std::shared_ptr<IMapRendererContext> & conte
 			if(layered && mapRenderer->hasWaterSurface(*context, coordinates))
 				layers |= tileLayerBit(MapTileLayer::GROUND) | tileLayerBit(MapTileLayer::TERRAIN_SPLAT);
 		}
+		// 活动部件：遮挡遮罩、起伏层也按部件此刻的形状画，要一起换
 		if(changed(8))
-			layers |= tileLayerBit(MapTileLayer::OBJECTS);
+			layers |= tileLayerBit(MapTileLayer::OBJECTS) | tileLayerBit(MapTileLayer::WIND_MASK) | tileLayerBit(MapTileLayer::RELIEF);
 		if(changed(5) || changed(6) || changed(7))
 			layers |= tileLayerBit(MapTileLayer::OVERLAY);
 		if(layers == 0)

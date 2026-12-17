@@ -856,6 +856,77 @@ static inline float riverWaterAt(float2 world, constant Params & P, texture2d<fl
 	return max(riverWaterOf(a, P, riverTex, riverSmp), riverWaterOf(b, P, riverTex, riverSmp));
 }
 
+// 起伏层在轮廓处的拆分（2026-12-18）。起伏层只有一层，建筑、英雄这些不带法线的物件压在树、山上时，轮廓那一两个像素是两边的平均：
+// 法线往 (0, 0) 那一角偏，解出来是一个朝左下的假法线、记号也认不出来，于是沿着轮廓多出一圈暗边，地图放大后很显眼。
+// 起伏层是预乘的：这里 = 上面那件 × 占几成 + 后面的树或山 × 剩下的，知道占几成就能减回去。
+// covering 是上面那件（不预乘，记号、离地高度），natural 是后面带法线的树或山（预乘），share 是上面那件占几成
+constant float reliefEdgeSplit = 1.0; // 1 拆，0 不拆（对比、量帧率用）
+struct ReliefEdge
+{
+	float4 covering;
+	float4 natural;
+	float share;
+};
+
+// R + G（除以覆盖度）：修仙记号是 0.04，英雄、原版物件的剪影是 0；真实法线长度为 1，算下来最小是 (2 - 根号 2) / 2 = 0.293，
+// 所以低于它的一定混进了没有法线的物件
+static inline float reliefNormalSum(float4 r)
+{
+	return (r.r + r.g) / max(r.a, 0.001);
+}
+
+// 从起伏层的一点里减去盖在上面占 front 成的建筑、英雄：它们的 R、G 只有 0.04 或 0，取中间值；离地高度分不开，按比例留
+static inline float4 withoutFront(float4 r, float front)
+{
+	return float4(max(r.rg - float2(0.02, 0.0) * front, 0.0), r.b * (1.0 - front), max(r.a - front, 0.0));
+}
+
+// front、frontKnown：后面是会摆的树时，风场遮罩记着前面的物件盖住几成，直接用；frontKnown 为 0 时按周围估。
+// 取样点要离开两像素（近了落在同一条过渡带里），各项权重都是渐变的：硬挑一个点的话，轮廓会按像素格一块块跳
+static inline ReliefEdge splitReliefEdge(float4 here, float front, float frontKnown, float2 rel, float pixel, float2 slots, float2 slotOrigin,
+	texture2d<float> reliefTex, sampler reliefSmp)
+{
+	ReliefEdge result = {here / max(here.a, 0.001), here, 0.0};
+	float sum = reliefNormalSum(here);
+	if(reliefEdgeSplit < 0.5 || here.a < 0.1 || (frontKnown > 0.99 && front < 0.004))
+		return result;
+	if(sum < 0.045)
+	{
+		// 整个是建筑、英雄，不用看周围
+		result.share = 1.0;
+		result.natural = float4(0.0);
+		return result;
+	}
+
+	const float2 ways[9] = {float2(0.0), float2(2.0, 0.0), float2(-2.0, 0.0), float2(0.0, 2.0), float2(0.0, -2.0),
+		float2(1.4, 1.4), float2(-1.4, 1.4), float2(1.4, -1.4), float2(-1.4, -1.4)};
+	float4 covering = float4(0.0);
+	float coveringWeight = 0.0;
+	float found = 0.0; // 这附近确实有不带法线的物件
+	float naturalSum = 0.0;
+	float naturalWeight = 0.0;
+	for(int i = 0; i < 9; ++i)
+	{
+		float4 tap = i == 0 ? here : reliefTex.sample(reliefSmp, windowToUV(rel + ways[i] * pixel, slots, slotOrigin));
+		float tapSum = reliefNormalSum(tap);
+		float plain = (1.0 - smoothstep(0.045, 0.06, tapSum)) * tap.a; // 记号差一点就认不出来，只收纯的
+		float lit = smoothstep(0.2, 0.8, tapSum) * tap.a;
+		found = max(found, (1.0 - smoothstep(0.1, 0.29, tapSum)) * tap.a);
+		covering += tap / max(tap.a, 0.001) * plain;
+		coveringWeight += plain;
+		naturalSum += tapSum * lit;
+		naturalWeight += lit;
+	}
+	// 周围没有纯的（细柱子、叶尖，全是混色的像素）就当成建筑
+	covering = mix(float4(10.0 / 255.0, 0.0, here.b / max(here.a, 0.001), 1.0), covering / max(coveringWeight, 0.001), smoothstep(0.0, 0.5, coveringWeight));
+	naturalSum = (naturalSum + max(sum, 0.5) * 0.05) / (naturalWeight + 0.05);
+	float guess = saturate((naturalSum - sum) / max(naturalSum - covering.r - covering.g, 0.2)) * saturate(found * 2.0);
+	result.share = mix(guess, front, frontKnown);
+	result.covering = covering;
+	result.natural = withoutFront(here, here.a * result.share);
+	return result;
+}
+
 // 修仙建筑的程度：有记号、且 B 不为 0（资源与宝物为 0）
 static inline float buildingMark(float4 r)
 {
@@ -1351,12 +1422,14 @@ static inline float cloudDensity(float shape, float cover)
 	return smoothstep(0.66 - 0.16 * cover, 0.84 - 0.1 * cover, shape) * smoothstep(0.0, 0.2, cover);
 }
 
-// 静止物件 s 与摇摆物件 tree（都是预乘 alpha）按前后关系叠起来：front 是静止物件盖在上面的程度
+// 静止物件 s 与摇摆物件 tree（都是预乘 alpha）按前后关系叠起来：front 是盖在树前面的静止物件的覆盖度。
+// 静止物件层是树前、树后两份叠在一起的，按覆盖度拆回两份再夹着树叠：前 + 树 + 后。
+// 2026-12-18 前是在“树在上”“静止在上”两种叠法之间按 front 混：前面的物件半透明时（轮廓的抗锯齿边、炊烟、光晕）
+// 覆盖度被乘了两遍，边缘啃掉一圈、透出后面的树
 static inline float4 stackObjects(float4 s, float4 tree, float front)
 {
-	float4 treeOver = tree + s * (1.0 - tree.a);
-	float4 staticOver = s + tree * (1.0 - s.a);
-	return mix(treeOver, staticOver, front);
+	float4 ahead = s * min(1.0, front / max(s.a, 0.001));
+	return ahead + tree * (1.0 - ahead.a) + (s - ahead) * (1.0 - tree.a);
 }
 
 // ---- 天气（2026-11-18）：大块云影、阵雨、热浪、瘴气 ----
@@ -2378,6 +2451,9 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 	float4 m0 = windTex.sample(windSmp, uv);
 	float4 lead = windTex.sample(windSmp, windowToUV(rel - windShift, slots, slotOrigin));
 	float treeShare = 0.0;  // 这一点看得见的颜色有多少来自摇摆层（树、灌木、花丛）
+	float treeCover = 0.0;  // 这一点的摇摆层有多不透明，不管前面有没有东西盖住
+	float4 treeRelief = float4(0.0); // 那棵树原位处的起伏
+	float treeFront = 0.0;  // 树原位处被前面的静止物件盖住几成
 	if(m0.b + lead.b > 0.002)
 	{
 		// 倒推这一点显示的是哪个摇摆像素：解 s + windShift × 权重(s) = rel。权重在物件内平滑变化，迭代两步就收敛。
@@ -2431,17 +2507,28 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 
 		// 看得见的树像素来自 shown，它的法线、高度也取那里（静止物件盖在上面的地方仍取本点）
 		treeShare = tree.a * (1.0 - m0.a);
+		treeCover = tree.a;
 		if(treeShare > 0.002)
-			relief = mix(relief, reliefTex.sample(reliefSmp, windowToUV(shown, slots, slotOrigin)), treeShare);
+		{
+			float2 shownUV = windowToUV(shown, slots, slotOrigin);
+			treeRelief = reliefTex.sample(reliefSmp, shownUV);
+			treeFront = windTex.sample(windSmp, shownUV).a;
+		}
 	}
 
 	// 2D 打光：物件按法线重新打光、加边缘光（平地不变）
-	Relief surface = decodeRelief(relief);
+	// 建筑、英雄压在树、山上的轮廓处先把两边拆开，各按各的算、按占几成混（见 splitReliefEdge）
+	ReliefEdge edge = splitReliefEdge(relief, m0.a, treeCover, rel, pixel, slots, slotOrigin, reliefTex, reliefSmp);
+	treeRelief = withoutFront(treeRelief, treeFront);
+	float covered = edge.share > 0.0 ? edge.share : 1.0; // 下面的记号在这一点占几成
+	Relief surface = decodeRelief(mix(edge.natural, treeRelief, saturate(treeShare / max(1.0 - edge.share, 0.05))));
+	surface.known *= 1.0 - edge.share;
+	relief = edge.share > 0.0 ? edge.covering * relief.a : mix(relief, treeRelief, treeShare);
 	if(P.sun.w * P.misc.y > 0.001 && surface.known > 0.001)
 		objects.rgb = relight(objects.rgb, objects.a, surface, sunlit, P);
 
 	// 山石：没有风场的起伏物件，只在草地、泥地、灵气草甸上（h3Share）。下面的收色按 mountainDecor、调色按 mountainTint 等处理它
-	float mountainWeight = surface.known * (1.0 - saturate(treeShare)) * (1.0 - vividMark(relief)) * h3Share;
+	float mountainWeight = surface.known * (1.0 - saturate(treeShare)) * (1.0 - vividMark(relief) * covered) * h3Share;
 
 	// 区分度实验：山、树等装饰物（有法线起伏图；修仙建筑、资源、宝物、英雄都没有）降饱和、收窄明暗，退成淡墨背景。
 	// 山石（mountainWeight 那部分）只收 mountainDecor 成
@@ -2456,7 +2543,7 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 	}
 
 	// H3 色系：只压树（见 treeTone），山石另见下面；有风场的修仙建筑、资源带记号，排除
-	float treeWeight = saturate(treeShare) * (1.0 - vividMark(relief));
+	float treeWeight = saturate(treeShare) * (1.0 - vividMark(relief) * covered);
 	if((treeTone != 1.0 || treeTint > 0.0) && treeWeight > 0.002 && objects.a > 0.001)
 		objects.rgb = mix(objects.rgb, gradeTree(objects.rgb / objects.a) * objects.a, treeWeight);
 
@@ -2466,8 +2553,8 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 
 	// 修仙建筑：离地高度取起伏层 B，后面的雾、云海、云影、局部光都按它算；再按左右剪影和墙脚加明暗（见 shadeBuilding）。
 	// 这时 color 还是建筑下面的地面，墙脚映的就是它的颜色
-	float mark = vividMark(relief);         // 带修仙记号：建筑、资源与宝物（保色用）
-	float building = buildingMark(relief);  // 其中的建筑
+	float mark = vividMark(relief) * covered;         // 带修仙记号：建筑、资源与宝物（保色用）
+	float building = buildingMark(relief) * covered;  // 其中的建筑
 	if(building > 0.001)
 	{
 		float buildingHeight = buildingHeightOf(relief);
@@ -2522,7 +2609,7 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 	// 没有起伏图的物件（英雄、城镇、宝物、资源、船……都是可交互的）上不起雾、不盖云：雾和云只是气氛，不能挡住要点的东西。
 	// 修仙建筑也可交互，但整个跳过的话雾和云影飘到轮廓就断，像贴上去的（2026-11-19）：云影照落，雾和云海打折（buildingFog、buildingCloud）
 	float2 fieldSize = max(P.misc.zw, float2(1.0));
-	float interactive = saturate(relief.a * 1.5) * (1.0 - surface.known) * (1.0 - building);
+	float interactive = saturate(relief.a * 1.5) * saturate(1.0 - surface.known - building);
 	float4 field = depthTex.sample(depthSmp, world / fieldSize) * P.misc.y * (1.0 - interactive);
 	const float2 cloudWind = float2(0.94, 0.34);
 	float cloudAltitude = P.camera.w;

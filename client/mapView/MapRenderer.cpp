@@ -757,9 +757,9 @@ void MapRendererObjects::renderObject(IMapRendererContext & context, Canvas & ta
 	// only the images are shared across tiles - transparency and offset stay per-tile
 	const auto & images = getObjectImages(context, instance);
 
-	// 有活动部件的建筑：底图加部件。遮罩层（起伏、遮挡）和软件画布照旧用部件静止时的整图
-	if(const auto & body = getRiggedBody(instance); body.rig && !mask && target.canDrawMesh())
-		renderRiggedBody(context, target, coordinates, instance, body, transparencyFactor);
+	// 有活动部件的建筑：底图加部件，遮挡遮罩上也是。软件画布照旧用部件静止时的整图
+	if(const auto & body = getRiggedBody(instance); body.rig && (!mask || *mask == MapMaskBlend::OCCLUDER) && target.canDrawMesh())
+		renderRiggedBody(context, target, coordinates, instance, body, transparencyFactor, mask ? CanvasMeshBlend::OCCLUDER : CanvasMeshBlend::NORMAL);
 	else
 		// player color is a layer of its own for flaggable objects, otherwise it is part of the body image
 		renderImage(context, target, coordinates, instance, images[LAYER_BODY], transparencyFactor, images[LAYER_COLOR_OVERLAY] == nullptr, mask);
@@ -833,23 +833,29 @@ const MapRendererObjects::RiggedBody & MapRendererObjects::getRiggedBody(const C
 	{
 		body.rig = MapObjectRig::load(name);
 		if(body.rig)
-			body.image = ENGINE->renderHandler().loadAnimation(AnimationPath::builtin("SPRITES/" + name + "_RIG"), EImageBlitMode::ONLY_BODY_IGNORE_OVERLAY)->getImage(0, 0);
+		{
+			const AnimationPath path = AnimationPath::builtin("SPRITES/" + name + "_RIG");
+			body.image = ENGINE->renderHandler().loadAnimation(path, EImageBlitMode::ONLY_BODY_IGNORE_OVERLAY)->getImage(0, 0);
+			if(const auto relief = ENGINE->renderHandler().loadAnimation(path, EImageBlitMode::SIMPLE); relief->size(1) > 0)
+				body.relief = relief->getImage(0, 1);
+		}
 		if(!body.image)
 			body.rig = nullptr;
 	}
 	return riggedBodies.emplace(name, body).first->second;
 }
 
-void MapRendererObjects::renderRiggedBody(IMapRendererContext & context, Canvas & target, const int3 & coordinates, const CGObjectInstance * object, const RiggedBody & body, double transparencyFactor)
+void MapRendererObjects::renderRiggedBody(IMapRendererContext & context, Canvas & target, const int3 & coordinates, const CGObjectInstance * object, const RiggedBody & body, double transparencyFactor, CanvasMeshBlend layer)
 {
-	renderImage(context, target, coordinates, object, body.image, transparencyFactor, false);
+	const auto mask = layer == CanvasMeshBlend::OCCLUDER ? std::optional(MapMaskBlend::OCCLUDER) : std::nullopt;
+	renderImage(context, target, coordinates, object, layer == CanvasMeshBlend::RELIEF ? body.relief : body.image, transparencyFactor, false, mask);
 
 	const auto transparency = static_cast<uint8_t>(std::round(255 * context.objectTransparency(object->id, coordinates) * transparencyFactor));
 	const Point offsetPixels = context.objectImageOffset(object->id, coordinates);
 	const Rect area(body.image->dimensions() - offsetPixels - Point(32, 32), Point(32, 32));
 	const uint32_t seed = object->id.getNum();
 	if(transparency != 0 && body.rig->touches(area))
-		body.rig->draw(target, area, body.rig->stepAt(context.objectClock(), seed), seed, transparency);
+		body.rig->draw(target, area, body.rig->stepAt(context.objectClock(), seed), seed, transparency, layer);
 }
 
 std::shared_ptr<CAnimation> MapRendererObjects::getWaterMaskAnimation(const CGObjectInstance * obj)
@@ -1066,8 +1072,10 @@ void MapRendererObjects::renderRelief(IMapRendererContext & context, Canvas & ta
 			else if(activeHero)
 				activeHeroCovered = true;
 
-			// 起伏图与本体第 0 帧对齐（摇摆物件按静止时的样子），位置、淡入淡出的透明度与本体相同
-			if(getEffectKind(object).relief)
+			// 起伏图与本体第 0 帧对齐（摇摆物件按静止时的样子），位置、淡入淡出的透明度与本体相同；活动部件按此刻的形状
+			if(const auto & body = getRiggedBody(object); body.relief && target.canDrawMesh())
+				renderRiggedBody(context, target, coordinates, object, body, 1.0, CanvasMeshBlend::RELIEF);
+			else if(getEffectKind(object).relief)
 				renderImage(context, target, coordinates, object, getReliefAnimation(object)->getImage(0, 0), 1.0, false);
 			else
 				renderObject(context, target, coordinates, object, 1.0, MapMaskBlend::CUTOUT);

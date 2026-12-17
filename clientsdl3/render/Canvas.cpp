@@ -482,17 +482,18 @@ void Canvas::drawMapMask(const std::shared_ptr<IImage> & image, const Point & po
 	GpuResources::get().setImageBlendOverride(ImageBlendOverride::NONE);
 }
 
-/// drawMesh 用的贴图：颜色先乘好透明度（平滑取样时轮廓不带黑边），按路径各留一份。只在渲染线程上用
-static SDL_Texture * meshTexture(const ImagePath & path)
+/// drawMesh 用的贴图：颜色先乘好透明度（平滑取样时轮廓不带黑边），按路径各留一份。只在渲染线程上用。
+/// silhouette 为真时是同一张图的白色剪影，颜色全由顶点给（起伏层用）
+static SDL_Texture * meshTexture(const ImagePath & path, bool silhouette)
 {
 	struct Entry
 	{
 		SDL_Texture * texture = nullptr;
 		uint32_t generation = 0;
 	};
-	static std::map<ImagePath, Entry> cache;
+	static std::map<std::pair<ImagePath, bool>, Entry> cache;
 
-	Entry & entry = cache[path];
+	Entry & entry = cache[{path, silhouette}];
 	if(entry.generation == GpuResources::get().generation())
 		return entry.texture;
 
@@ -502,6 +503,15 @@ static SDL_Texture * meshTexture(const ImagePath & path)
 
 	SDL_Surface * raw = BitmapHandler::loadBitmap(path);
 	SDL_Surface * premultiplied = raw ? SDL_ConvertSurface(raw, SDL_PIXELFORMAT_ARGB8888) : nullptr;
+	if(premultiplied && silhouette)
+	{
+		for(int y = 0; y < premultiplied->h; ++y)
+		{
+			auto * row = reinterpret_cast<uint32_t *>(static_cast<uint8_t *>(premultiplied->pixels) + static_cast<size_t>(y) * premultiplied->pitch);
+			for(int x = 0; x < premultiplied->w; ++x)
+				row[x] |= 0x00FFFFFFu;
+		}
+	}
 	if(premultiplied && SDL_PremultiplySurfaceAlpha(premultiplied, false))
 		entry.texture = SDL_CreateTextureFromSurface(GpuResources::get().renderer(), premultiplied);
 	if(entry.texture)
@@ -514,6 +524,9 @@ static SDL_Texture * meshTexture(const ImagePath & path)
 	return entry.texture;
 }
 
+/// 起伏图 R 通道里修仙建筑的记号，与合成着色器 vividMark、地形模组 export_mod.py 的 VIVID_MARK 一致
+static constexpr float reliefBuildingMark = 10.0f / 255.0f;
+
 bool Canvas::canDrawMesh() const
 {
 	return renderTarget != nullptr;
@@ -524,7 +537,7 @@ void Canvas::drawMesh(const ImagePath & texture, CanvasMeshBlend blend, const st
 	if(!renderTarget || vertices.empty() || indices.empty())
 		return;
 
-	SDL_Texture * source = meshTexture(texture);
+	SDL_Texture * source = meshTexture(texture, blend == CanvasMeshBlend::RELIEF);
 	if(!source)
 		return;
 
@@ -542,14 +555,32 @@ void Canvas::drawMesh(const ImagePath & texture, CanvasMeshBlend blend, const st
 	{
 		const float cover = vertex.alpha * opacity;
 		const float color = vertex.shade * cover; // 贴图颜色已乘透明度，整体透明度也要乘进颜色
-		converted.push_back({{originX + vertex.x * scale, originY + vertex.y * scale}, {color, color, color, cover}, {vertex.u, vertex.v}});
+		const SDL_FColor tint = blend == CanvasMeshBlend::RELIEF
+			? SDL_FColor{reliefBuildingMark * cover, 0.0f, vertex.height * cover, cover}
+			: SDL_FColor{color, color, color, cover};
+		converted.push_back({{originX + vertex.x * scale, originY + vertex.y * scale}, tint, {vertex.u, vertex.v}});
 	}
 
 	// 底色 ×（1 + 贴图颜色 × 明暗），透明度不动
 	static const SDL_BlendMode light = SDL_ComposeCustomBlendMode(
 		SDL_BLENDFACTOR_DST_COLOR, SDL_BLENDFACTOR_ONE, SDL_BLENDOPERATION_ADD,
 		SDL_BLENDFACTOR_ZERO, SDL_BLENDFACTOR_ONE, SDL_BLENDOPERATION_ADD);
-	SDL_SetTextureBlendMode(source, blend == CanvasMeshBlend::LIGHT ? light : SDL_BLENDMODE_BLEND_PREMULTIPLIED);
+	// 颜色不动，透明度照常叠加
+	static const SDL_BlendMode occluder = SDL_ComposeCustomBlendMode(
+		SDL_BLENDFACTOR_ZERO, SDL_BLENDFACTOR_ONE, SDL_BLENDOPERATION_ADD,
+		SDL_BLENDFACTOR_ONE, SDL_BLENDFACTOR_ONE_MINUS_SRC_ALPHA, SDL_BLENDOPERATION_ADD);
+	switch(blend)
+	{
+		case CanvasMeshBlend::LIGHT:
+			SDL_SetTextureBlendMode(source, light);
+			break;
+		case CanvasMeshBlend::OCCLUDER:
+			SDL_SetTextureBlendMode(source, occluder);
+			break;
+		default:
+			SDL_SetTextureBlendMode(source, SDL_BLENDMODE_BLEND_PREMULTIPLIED);
+			break;
+	}
 
 	const SDL_Rect clip = CSDL_Ext::toSDL(renderArea);
 	SDL_SetRenderClipRect(renderer, &clip);

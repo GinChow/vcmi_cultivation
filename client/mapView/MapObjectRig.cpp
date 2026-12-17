@@ -27,6 +27,11 @@ constexpr float tau = 2.0f * std::numbers::pi_v<float>;
 constexpr int branchLags = 12;
 constexpr float branchReach = 1.15f;
 
+/// 起伏图 B 通道每个逻辑像素的高度差：建筑的高度按立绘的一半算、1 对应 4 个图块（地形模组 relief.py 的 building、HEIGHT_RANGE）
+constexpr float reliefPerPixel = 0.5f / 32.0f / 4.0f;
+/// 起伏图 B 通道最低也有这么多，着色器靠它认出是建筑（export_mod.py 的 BUILDING_HEIGHT_FLOOR 除以 4 个图块）
+constexpr float reliefFloor = 0.1f / 4.0f;
+
 struct Wind
 {
 	float gust; ///< 风力 0~1
@@ -301,6 +306,7 @@ std::shared_ptr<MapObjectRig> MapObjectRig::load(const std::string & animationNa
 		part.frames = static_cast<int>(number("frames"));
 		part.columns = std::max(1, static_cast<int>(number("columns", 1.0f)));
 		part.hold = entry["hold"].Bool();
+		part.ground = number("ground");
 		for(size_t i = 0; i < part.edges.size() && !entry["edges"].isNull(); ++i)
 			part.edges[i] = static_cast<float>(entry["edges"][i].Float());
 		for(size_t i = 0; i < part.beat.size() && !entry["beat"].isNull(); ++i)
@@ -329,8 +335,10 @@ bool MapObjectRig::touches(const Rect & area) const
 
 uint32_t MapObjectRig::stepAt(uint32_t clock, uint32_t seed) const
 {
-	// 各座建筑换步的时刻错开，免得满屏的图块挤在同一帧重画
-	return (clock + seed * 7) / interval;
+	// 满屏的建筑都在同一个节拍上换步（动作的相位照旧各自错开，见 phaseAt）。重画一次要切三张整屏的图层（物件、遮挡、起伏），
+	// 时间花在切图层上，画一座和画一百座差不多；换步时刻错开的话几乎每一帧都得切，满屏时帧率少两成（2026-12-18 实测）
+	static constexpr uint32_t beat = 30;
+	return clock / beat * beat / interval;
 }
 
 float MapObjectRig::phaseAt(uint32_t step, uint32_t seed) const
@@ -341,7 +349,7 @@ float MapObjectRig::phaseAt(uint32_t step, uint32_t seed) const
 	return static_cast<float>(turns - std::floor(turns));
 }
 
-void MapObjectRig::draw(Canvas & target, const Rect & area, uint32_t step, uint32_t seed, uint8_t alpha)
+void MapObjectRig::draw(Canvas & target, const Rect & area, uint32_t step, uint32_t seed, uint8_t alpha, CanvasMeshBlend layer)
 {
 	Pose & pose = poses[seed];
 	if(pose.step != step)
@@ -351,8 +359,12 @@ void MapObjectRig::draw(Canvas & target, const Rect & area, uint32_t step, uint3
 	}
 
 	for(const Mesh & mesh : pose.meshes)
-		if(mesh.area.intersectionTest(area))
-			target.drawMesh(atlas, mesh.blend, mesh.vertices, mesh.indices, Point(0, 0) - area.topLeft(), alpha);
+	{
+		// 照在墙上的灯光不是东西，不进遮罩
+		if(!mesh.area.intersectionTest(area) || (layer != CanvasMeshBlend::NORMAL && mesh.blend == CanvasMeshBlend::LIGHT))
+			continue;
+		target.drawMesh(atlas, layer == CanvasMeshBlend::NORMAL ? mesh.blend : layer, mesh.vertices, mesh.indices, Point(0, 0) - area.topLeft(), alpha);
+	}
 }
 
 std::vector<MapObjectRig::Mesh> MapObjectRig::makePose(float whole) const
@@ -394,7 +406,7 @@ std::vector<MapObjectRig::Mesh> MapObjectRig::makePose(float whole) const
 				result.push_back(makeBranch(part, phase));
 				break;
 		}
-		finish(result.back());
+		finish(result.back(), part);
 	}
 	return result;
 }
@@ -430,10 +442,13 @@ void MapObjectRig::addGrid(Mesh & mesh, const Part & part, const std::vector<flo
 	}
 }
 
-void MapObjectRig::finish(Mesh & mesh)
+void MapObjectRig::finish(Mesh & mesh, const Part & part)
 {
 	if(mesh.vertices.empty())
 		return;
+
+	for(CanvasMeshVertex & vertex : mesh.vertices)
+		vertex.height = std::clamp((part.ground - vertex.y) * reliefPerPixel, reliefFloor, 1.0f);
 
 	const auto [left, right] = std::ranges::minmax(mesh.vertices | std::views::transform(&CanvasMeshVertex::x));
 	const auto [top, bottom] = std::ranges::minmax(mesh.vertices | std::views::transform(&CanvasMeshVertex::y));

@@ -25,6 +25,7 @@ struct CGPath;
 struct NeighborTilesInfo;
 enum class EImageBlitMode : uint8_t;
 enum class MapMaskBlend : uint8_t;
+enum class CanvasMeshBlend : uint8_t;
 
 /// 模组为图块动画提供的同名辅助动画（如水面遮罩 _MASK、地形分布图 _SPLAT）；没有就返回空路径。
 /// 地图缓存描河道坐标场时也按它判断哪种河有水面遮罩（2026-12-06）
@@ -234,11 +235,13 @@ class MapRendererObjects
 	{
 		std::shared_ptr<MapObjectRig> rig;
 		std::shared_ptr<IImage> image;
+		std::shared_ptr<IImage> relief; ///< 底图的起伏图（_RIG 的第 1 组）；没有时起伏层照旧画部件静止时的整张
 	};
 	std::map<std::string, RiggedBody> riggedBodies;
 	const RiggedBody & getRiggedBody(const CGObjectInstance * obj);
-	/// 画底图和活动部件，代替本体那一帧
-	void renderRiggedBody(IMapRendererContext & context, Canvas & target, const int3 & coordinates, const CGObjectInstance * object, const RiggedBody & body, double transparencyFactor);
+	/// 画底图和活动部件，代替本体那一帧。layer 说明画进哪一层：本体、遮挡遮罩（OCCLUDER）、起伏层（RELIEF）。
+	/// 后两层也要跟着部件走（2026-12-18）：原来一直画静止时的剪影，越过它的叶子、旗角会被后面的树盖掉、也不按建筑提亮，看着像边缘钉死、里面在晃
+	void renderRiggedBody(IMapRendererContext & context, Canvas & target, const int3 & coordinates, const CGObjectInstance * object, const RiggedBody & body, double transparencyFactor, CanvasMeshBlend layer);
 
 	/// 英雄专用旗帜（<地图动画名>_FLAG<玩家序号>）是否存在，按完整路径记下，免得每帧查资源
 	std::map<std::string, bool> heroFlagOverrides;
