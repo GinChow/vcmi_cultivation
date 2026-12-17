@@ -17,6 +17,7 @@
 #include "IScreenHandler.h"
 #include "SDL_Extensions.h"
 #include "render/Colors.h"
+#include "render/CBitmapHandler.h"
 #include "IImage.h"
 #include "render/Graphics.h"
 #include "render/IFont.h"
@@ -479,6 +480,82 @@ void Canvas::drawMapMask(const std::shared_ptr<IImage> & image, const Point & po
 	draw(image, pos, sourceRect);
 
 	GpuResources::get().setImageBlendOverride(ImageBlendOverride::NONE);
+}
+
+/// drawMesh 用的贴图：颜色先乘好透明度（平滑取样时轮廓不带黑边），按路径各留一份。只在渲染线程上用
+static SDL_Texture * meshTexture(const ImagePath & path)
+{
+	struct Entry
+	{
+		SDL_Texture * texture = nullptr;
+		uint32_t generation = 0;
+	};
+	static std::map<ImagePath, Entry> cache;
+
+	Entry & entry = cache[path];
+	if(entry.generation == GpuResources::get().generation())
+		return entry.texture;
+
+	// 渲染器重建过，旧纹理已随它一起销毁
+	entry.generation = GpuResources::get().generation();
+	entry.texture = nullptr;
+
+	SDL_Surface * raw = BitmapHandler::loadBitmap(path);
+	SDL_Surface * premultiplied = raw ? SDL_ConvertSurface(raw, SDL_PIXELFORMAT_ARGB8888) : nullptr;
+	if(premultiplied && SDL_PremultiplySurfaceAlpha(premultiplied, false))
+		entry.texture = SDL_CreateTextureFromSurface(GpuResources::get().renderer(), premultiplied);
+	if(entry.texture)
+		SDL_SetTextureScaleMode(entry.texture, SDL_SCALEMODE_LINEAR);
+	else
+		logGpuIssueOnce("cannot load mesh texture " + path.getOriginalName());
+
+	SDL_DestroySurface(premultiplied);
+	SDL_DestroySurface(raw);
+	return entry.texture;
+}
+
+bool Canvas::canDrawMesh() const
+{
+	return renderTarget != nullptr;
+}
+
+void Canvas::drawMesh(const ImagePath & texture, CanvasMeshBlend blend, const std::vector<CanvasMeshVertex> & vertices, const std::vector<int> & indices, const Point & offset, uint8_t alpha)
+{
+	if(!renderTarget || vertices.empty() || indices.empty())
+		return;
+
+	SDL_Texture * source = meshTexture(texture);
+	if(!source)
+		return;
+
+	SDL_Renderer * renderer = GpuResources::get().renderer();
+	bindRenderTarget();
+
+	const float scale = static_cast<float>(getScalingFactor());
+	const float originX = static_cast<float>(renderArea.x) + static_cast<float>(offset.x) * scale;
+	const float originY = static_cast<float>(renderArea.y) + static_cast<float>(offset.y) * scale;
+	const float opacity = static_cast<float>(alpha) / 255.0f;
+
+	std::vector<SDL_Vertex> converted;
+	converted.reserve(vertices.size());
+	for(const CanvasMeshVertex & vertex : vertices)
+	{
+		const float cover = vertex.alpha * opacity;
+		const float color = vertex.shade * cover; // 贴图颜色已乘透明度，整体透明度也要乘进颜色
+		converted.push_back({{originX + vertex.x * scale, originY + vertex.y * scale}, {color, color, color, cover}, {vertex.u, vertex.v}});
+	}
+
+	// 底色 ×（1 + 贴图颜色 × 明暗），透明度不动
+	static const SDL_BlendMode light = SDL_ComposeCustomBlendMode(
+		SDL_BLENDFACTOR_DST_COLOR, SDL_BLENDFACTOR_ONE, SDL_BLENDOPERATION_ADD,
+		SDL_BLENDFACTOR_ZERO, SDL_BLENDFACTOR_ONE, SDL_BLENDOPERATION_ADD);
+	SDL_SetTextureBlendMode(source, blend == CanvasMeshBlend::LIGHT ? light : SDL_BLENDMODE_BLEND_PREMULTIPLIED);
+
+	const SDL_Rect clip = CSDL_Ext::toSDL(renderArea);
+	SDL_SetRenderClipRect(renderer, &clip);
+	if(!SDL_RenderGeometry(renderer, source, converted.data(), static_cast<int>(converted.size()), indices.data(), static_cast<int>(indices.size())))
+		logGpuIssueOnce(std::string("SDL_RenderGeometry failed for a mesh: ") + SDL_GetError());
+	SDL_SetRenderClipRect(renderer, nullptr);
 }
 
 void Canvas::drawPoint(const Point & dest, const ColorRGBA & color)

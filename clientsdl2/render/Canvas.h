@@ -12,6 +12,8 @@
 #include "gui/TextAlignment.h"
 #include "lib/Rect.h"
 #include "lib/Color.h"
+#include "lib/filesystem/ResourcePath.h"
+#include "render/CanvasMesh.h"
 
 struct SDL_Surface;
 class IImage;
@@ -121,6 +123,11 @@ public:
 
 	/// 画进大地图的遮罩画布（风场遮罩、起伏层）。本后端不做分层，不会有这些画布，按普通方式绘制
 	void drawMapMask(const std::shared_ptr<IImage> & image, const Point & pos, const Rect & sourceRect, MapMaskBlend blend);
+
+	/// 画一片带贴图的网格（2026-12-16，大地图建筑的活动部件，见 MapObjectRig）：顶点加上 offset 后是本画布的逻辑坐标，超出本画布的部分裁掉。
+	/// 贴图按路径在显存里留一份，平滑取样。SDL2 版不支持，调用方照旧画逐帧动画
+	bool canDrawMesh() const;
+	void drawMesh(const ImagePath & texture, CanvasMeshBlend blend, const std::vector<CanvasMeshVertex> & vertices, const std::vector<int> & indices, const Point & offset, uint8_t alpha);
 
 	/// 一次把 image 的多块区域缩放拷到本画布（覆盖）：每项是 {image 内的区域, 本画布内的目标区域}。本后端逐块拷
 	void drawScaledBatch(const Canvas & image, const std::vector<std::pair<Rect, Rect>> & regions);

@@ -268,6 +268,11 @@ size_t MapRendererBaseContext::objectImageIndex(ObjectInstanceID objectID, size_
 	return 0;
 }
 
+uint32_t MapRendererBaseContext::objectClock() const
+{
+	return 0;
+}
+
 size_t MapRendererBaseContext::terrainImageIndex(size_t groupSize) const
 {
 	return 0;
@@ -381,6 +386,11 @@ size_t MapRendererAdventureContext::objectImageIndex(ObjectInstanceID objectID, 
 	size_t frameCounter = (animationTime + timeOffset) / baseFrameTime + objectID.getNum();
 	size_t frameIndex = frameCounter % groupSize;
 	return frameIndex;
+}
+
+uint32_t MapRendererAdventureContext::objectClock() const
+{
+	return settingsAdventureObjectAnimation && !objectAnimationPaused ? animationTime : 0;
 }
 
 size_t MapRendererAdventureContext::terrainImageIndex(size_t groupSize) const

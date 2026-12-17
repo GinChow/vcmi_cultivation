@@ -12,6 +12,7 @@
 #include "MapRenderer.h"
 
 #include "IMapRendererContext.h"
+#include "MapObjectRig.h"
 #include "mapHandler.h"
 
 #include "../CPlayerInterface.h"
@@ -23,6 +24,7 @@
 #include "render/Canvas.h"
 #include "render/IImage.h"
 #include "render/IRenderHandler.h"
+#include "render/IScreenHandler.h"
 #include "render/Colors.h"
 #include "render/Graphics.h"
 
@@ -755,8 +757,12 @@ void MapRendererObjects::renderObject(IMapRendererContext & context, Canvas & ta
 	// only the images are shared across tiles - transparency and offset stay per-tile
 	const auto & images = getObjectImages(context, instance);
 
-	// player color is a layer of its own for flaggable objects, otherwise it is part of the body image
-	renderImage(context, target, coordinates, instance, images[LAYER_BODY], transparencyFactor, images[LAYER_COLOR_OVERLAY] == nullptr, mask);
+	// 有活动部件的建筑：底图加部件。遮罩层（起伏、遮挡）和软件画布照旧用部件静止时的整图
+	if(const auto & body = getRiggedBody(instance); body.rig && !mask && target.canDrawMesh())
+		renderRiggedBody(context, target, coordinates, instance, body, transparencyFactor);
+	else
+		// player color is a layer of its own for flaggable objects, otherwise it is part of the body image
+		renderImage(context, target, coordinates, instance, images[LAYER_BODY], transparencyFactor, images[LAYER_COLOR_OVERLAY] == nullptr, mask);
 
 	for(auto layer : {LAYER_COLOR_OVERLAY, LAYER_FLAG, LAYER_OVERLAY})
 		renderImage(context, target, coordinates, instance, images[layer], transparencyFactor, true, mask);
@@ -809,6 +815,41 @@ std::shared_ptr<CAnimation> MapRendererObjects::findCompanionAnimation(std::map<
 
 	cache[name] = companion;
 	return companion;
+}
+
+const MapRendererObjects::RiggedBody & MapRendererObjects::getRiggedBody(const CGObjectInstance * obj)
+{
+	static const RiggedBody none;
+	const std::string name = spriteName(obj);
+	if(name.empty())
+		return none;
+
+	auto it = riggedBodies.find(name);
+	if(it != riggedBodies.end())
+		return it->second;
+
+	RiggedBody body;
+	if(ENGINE->screenHandler().isGpuRenderingEnabled())
+	{
+		body.rig = MapObjectRig::load(name);
+		if(body.rig)
+			body.image = ENGINE->renderHandler().loadAnimation(AnimationPath::builtin("SPRITES/" + name + "_RIG"), EImageBlitMode::ONLY_BODY_IGNORE_OVERLAY)->getImage(0, 0);
+		if(!body.image)
+			body.rig = nullptr;
+	}
+	return riggedBodies.emplace(name, body).first->second;
+}
+
+void MapRendererObjects::renderRiggedBody(IMapRendererContext & context, Canvas & target, const int3 & coordinates, const CGObjectInstance * object, const RiggedBody & body, double transparencyFactor)
+{
+	renderImage(context, target, coordinates, object, body.image, transparencyFactor, false);
+
+	const auto transparency = static_cast<uint8_t>(std::round(255 * context.objectTransparency(object->id, coordinates) * transparencyFactor));
+	const Point offsetPixels = context.objectImageOffset(object->id, coordinates);
+	const Rect area(body.image->dimensions() - offsetPixels - Point(32, 32), Point(32, 32));
+	const uint32_t seed = object->id.getNum();
+	if(transparency != 0 && body.rig->touches(area))
+		body.rig->draw(target, area, body.rig->stepAt(context.objectClock(), seed), seed, transparency);
 }
 
 std::shared_ptr<CAnimation> MapRendererObjects::getWaterMaskAnimation(const CGObjectInstance * obj)
@@ -1185,7 +1226,8 @@ const MapRendererObjects::ObjectImages & MapRendererObjects::getObjectImages(IMa
 	if(object->ID == Obj::HERO)
 		preloadHeroAnimations(object);
 	// 开启风场时摇摆物件停在第 0 帧（风场参数图与它对齐），摇摆全交给着色器
-	const bool firstFrame = isSwaying(object);
+	// 有活动部件的建筑，本体图只用来画遮罩层，取部件静止时的那张
+	const bool firstFrame = isSwaying(object) || getRiggedBody(object).rig;
 	// 分层时有起伏图的物件只画接触阴影（起伏图第 1 组），朝某一方向的长投影由着色器按起伏层统一算，
 	// 否则原来朝左的阴影会和随时段转动的长投影叠成两道
 	const auto relief = layeredEffects && objectIsSplitIntoLayers(object) && getEffectKind(object).relief ? getReliefAnimation(object) : nullptr;
@@ -1220,7 +1262,7 @@ const MapRendererObjects::ObjectChecksumInfo & MapRendererObjects::getChecksumIn
 	// single pass, so the image - and therefore its size - is fixed for the whole pass.
 	// 开启风场时摇摆物件定格在第 0 帧，动画时钟走动不会让它所在的图块重画
 	const auto & base = getBodyAnimation(object);
-	if(base && base->size(groupIndex) > 1 && !isSwaying(object))
+	if(base && base->size(groupIndex) > 1 && !isSwaying(object) && !getRiggedBody(object).rig)
 	{
 		const auto & image = base->getImage(context.objectImageIndex(object->id, base->size(groupIndex)), groupIndex);
 		if(image)
@@ -1271,6 +1313,23 @@ uint8_t MapRendererObjects::checksum(IMapRendererContext & context, const int3 &
 		// odd multiplier, so a frame advancing by one always changes the result
 		if(baseVisible || flagVisible)
 			result = result * 31 + context.objectImageIndex(objectID, 250);
+	}
+	return result;
+}
+
+uint8_t MapRendererObjects::rigChecksum(IMapRendererContext & context, const int3 & coordinates)
+{
+	uint8_t result = 0;
+	for(const auto & objectID : context.getObjects(coordinates))
+	{
+		const auto * object = context.getObject(objectID);
+		const auto & body = getRiggedBody(object);
+		if(!body.rig)
+			continue;
+
+		const Rect area(body.image->dimensions() - context.objectImageOffset(objectID, coordinates) - Point(32, 32), Point(32, 32));
+		if(body.rig->touches(area))
+			result = result * 31 + 1 + body.rig->stepAt(context.objectClock(), objectID.getNum()) % 251;
 	}
 	return result;
 }
@@ -1568,6 +1627,7 @@ MapRenderer::TileChecksum MapRenderer::getTileChecksum(IMapRendererContext & con
 		if (context.showRoads())
 			result[3] = rendererRoad.checksum(context, coordinates);
 		result[4] = rendererObjects.checksum(context, coordinates);
+		result[8] = rendererObjects.rigChecksum(context, coordinates);
 		result[5] = rendererPath.checksum(context, coordinates);
 		result[6] = rendererOverlay.checksum(context, coordinates);
 

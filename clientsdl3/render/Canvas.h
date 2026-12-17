@@ -12,6 +12,8 @@
 #include "gui/TextAlignment.h"
 #include "lib/Rect.h"
 #include "lib/Color.h"
+#include "lib/filesystem/ResourcePath.h"
+#include "render/CanvasMesh.h"
 
 struct SDL_Surface;
 struct SDL_Texture;
@@ -164,6 +166,11 @@ public:
 	/// 与 draw(image, pos, sourceRect) 相同，但按 blend 画进大地图的遮罩画布（风场遮罩、起伏层，见 MapMaskBlend）。
 	/// 只用于 GPU 画布（这些画布只在大地图分层时存在）；软件表面上按普通方式画
 	void drawMapMask(const std::shared_ptr<IImage> & image, const Point & pos, const Rect & sourceRect, MapMaskBlend blend);
+
+	/// 画一片带贴图的网格（2026-12-16，大地图建筑的活动部件，见 MapObjectRig）：顶点加上 offset 后是本画布的逻辑坐标，超出本画布的部分裁掉。
+	/// 贴图按路径在显存里留一份，平滑取样。只能画在 GPU 画布上（canDrawMesh）
+	bool canDrawMesh() const;
+	void drawMesh(const ImagePath & texture, CanvasMeshBlend blend, const std::vector<CanvasMeshVertex> & vertices, const std::vector<int> & indices, const Point & offset, uint8_t alpha);
 
 	/// 一次把 image 的多块区域缩放拷到本画布（覆盖，不混合）：每项是 {image 内的区域, 本画布内的目标区域}，逻辑坐标。
 	/// GPU 上合成一次几何绘制，免得逐块拷贝时每块都要重设一遍纹理状态、单独提交（大地图缩到最小时每帧要拷上千块）

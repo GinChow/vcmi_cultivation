@@ -46,6 +46,7 @@ public:
 	double objectTransparency(ObjectInstanceID objectID, const int3 & coordinates) const override;
 	size_t objectImageIndex(ObjectInstanceID objectID, size_t groupSize) const override;
 	size_t terrainImageIndex(size_t groupSize) const override;
+	uint32_t objectClock() const override;
 	size_t overlayImageIndex(const int3 & coordinates) const override;
 	MapTextOverlay overlayText(const int3 & coordinates) const override;
 
@@ -86,6 +87,7 @@ public:
 	const CGPath * currentPath() const override;
 	size_t objectImageIndex(ObjectInstanceID objectID, size_t groupSize) const override;
 	size_t terrainImageIndex(size_t groupSize) const override;
+	uint32_t objectClock() const override;
 	MapTextOverlay overlayText(const int3 & coordinates) const override;
 
 	bool showBorder() const override;

@@ -17,6 +17,7 @@ class ObjectInstanceID;
 class CGObjectInstance;
 
 class CAnimation;
+class MapObjectRig;
 class IImage;
 class Canvas;
 class IMapRendererContext;
@@ -228,6 +229,17 @@ class MapRendererObjects
 	std::map<std::string, std::shared_ptr<CAnimation>> windMaskAnimations;
 	std::map<std::string, std::shared_ptr<CAnimation>> reliefAnimations;
 
+	/// 建筑的活动部件（<动画名>_RIG，2026-12-16，见 MapObjectRig）与拆走部件的底图，按动画名记下，没有的记为空
+	struct RiggedBody
+	{
+		std::shared_ptr<MapObjectRig> rig;
+		std::shared_ptr<IImage> image;
+	};
+	std::map<std::string, RiggedBody> riggedBodies;
+	const RiggedBody & getRiggedBody(const CGObjectInstance * obj);
+	/// 画底图和活动部件，代替本体那一帧
+	void renderRiggedBody(IMapRendererContext & context, Canvas & target, const int3 & coordinates, const CGObjectInstance * object, const RiggedBody & body, double transparencyFactor);
+
 	/// 英雄专用旗帜（<地图动画名>_FLAG<玩家序号>）是否存在，按完整路径记下，免得每帧查资源
 	std::map<std::string, bool> heroFlagOverrides;
 
@@ -296,6 +308,8 @@ public:
 	void prepareFrame();
 
 	uint8_t checksum(IMapRendererContext & context, const int3 & coordinates);
+	/// 建筑的活动部件盖到这个图块时随动画走动而变，否则不变。单独一项：它走得比逐帧动画快得多，只需重画静止物件层
+	uint8_t rigChecksum(IMapRendererContext & context, const int3 & coordinates);
 	void renderTile(IMapRendererContext & context, Canvas & target, const int3 & coordinates, MapObjectSelection selection = MapObjectSelection::ALL);
 
 	/// 把图块上水面装饰物的遮罩画到 target（水面遮罩层）
@@ -440,7 +454,7 @@ class MapRenderer
 	bool cloudFog = false;
 
 public:
-	using TileChecksum = std::array<uint8_t, 8>;
+	using TileChecksum = std::array<uint8_t, 9>;
 
 	/// 图块的迷雾状态，从校验值读出（见 fogStateOf）
 	enum class FogState : uint8_t

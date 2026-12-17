@@ -75,6 +75,9 @@ public:
 	/// returns animation frame for selected object
 	virtual size_t objectImageIndex(ObjectInstanceID objectID, size_t groupSize) const = 0;
 
+	/// 物件动画走了多少毫秒（建筑的活动部件用，见 MapObjectRig）；关了物件动画、地图缩得很小时停在 0
+	virtual uint32_t objectClock() const = 0;
+
 	/// returns index of image for overlay on specific tile, or numeric_limits::max if none
 	virtual size_t overlayImageIndex(const int3 & coordinates) const = 0;
 

@@ -34,7 +34,7 @@ class MapViewCache
 	{
 		int tileX = std::numeric_limits<int>::min();
 		int tileY = std::numeric_limits<int>::min();
-		std::array<uint8_t, 8> checksum{};
+		std::array<uint8_t, 9> checksum{}; ///< 即 MapRenderer::TileChecksum
 
 		bool operator==(const TileChecksum & other) const
 		{

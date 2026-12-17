@@ -178,6 +178,15 @@ void Canvas::drawMapMask(const std::shared_ptr<IImage> & image, const Point & po
 	draw(image, pos, sourceRect);
 }
 
+bool Canvas::canDrawMesh() const
+{
+	return false;
+}
+
+void Canvas::drawMesh(const ImagePath &, CanvasMeshBlend, const std::vector<CanvasMeshVertex> &, const std::vector<int> &, const Point &, uint8_t)
+{
+}
+
 void Canvas::drawPoint(const Point & dest, const ColorRGBA & color)
 {
 	Point point = transformPos(dest);
