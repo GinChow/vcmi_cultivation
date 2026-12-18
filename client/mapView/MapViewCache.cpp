@@ -933,6 +933,11 @@ constexpr float riverEndFade = 0.7f;
 /// 支流停在汇流处的那一端（干流中线上）往回多远淡没（图块）：干流水面半宽约 0.25 图块，支流的水一直伸进干流水面、
 /// 到中线淡尽，交给干流（2026-12-09；端点之外不写，否则第二层里支流穿过干流、着色器把它画成一根针）
 constexpr float riverJunctionFade = 0.3f;
+/// 端点外侧不许写的规矩（汇流端、首尾两头，见 rasterizeRiverLine）只管离那一端弧长这么多图块以内的线段。
+/// 外侧是从端点起的半平面，无限大：河尾朝着自己的上游收（绕回来、最后几格往回走），整段上游都落在端点外侧，
+/// 原来一个纹素都不写，坐标场缺一大段，那里露出原版河图块（2026-12-18 用户截图：同一条河一半新河带、一半原版）。
+/// 要挡的只是端点附近那几段短线段越过端点写进去的纹素，它们离端点都在坐标场覆盖半径（1 图块）上下
+constexpr float riverEndPlaneArcReach = 2.0f * riverFieldReach;
 /// 顺流坐标按 1/128 图块存成 16 位，512 图块一圈（合成器的着色器按同样的一圈取模）
 constexpr float riverAlongScale = 128.0f;
 constexpr float riverAlongWrap = 512.0f;
@@ -1483,13 +1488,6 @@ static void rasterizeRiverLine(const RiverLine & line, int lineIndex, float alon
 	{
 		return plane.active && (x - plane.at.x) * plane.outward.x + (y - plane.at.y) * plane.outward.y > 0.0f;
 	};
-	auto beyondJunction = [&](float x, float y)
-	{
-		for(const EndPlane & plane : planes)
-			if(plane.active && (x - plane.at.x) * plane.outward.x + (y - plane.at.y) * plane.outward.y > 0.0f)
-				return true;
-		return false;
-	};
 	for(size_t i = 0; i < segmentCount; ++i)
 	{
 		const RiverPoint a = points[i];
@@ -1500,6 +1498,13 @@ static void rasterizeRiverLine(const RiverLine & line, int lineIndex, float alon
 		const RiverPoint dir{(b.x - a.x) / length, (b.y - a.y) / length};
 		const bool firstSegment = !line.closed && i == 0;
 		const bool lastSegment = !line.closed && i + 1 == segmentCount;
+		// 端点外侧的规矩只管离那一端不远的线段（见 riverEndPlaneArcReach）；环没有端点，两头的半平面本来就不生效
+		const bool nearStart = !line.closed && arc[i] < riverEndPlaneArcReach;
+		const bool nearEnd = !line.closed && total - arc[i + 1] < riverEndPlaneArcReach;
+		auto beyondJunction = [&](float x, float y)
+		{
+			return (nearStart && beyondCap(planes[0], x, y)) || (nearEnd && beyondCap(planes[1], x, y));
+		};
 
 		const int left = std::max(0, static_cast<int>(std::floor((std::min(a.x, b.x) - riverFieldReach) * texelsPerTile)));
 		const int right = std::min(fieldSize.x - 1, static_cast<int>(std::ceil((std::max(a.x, b.x) + riverFieldReach) * texelsPerTile)));
@@ -1519,8 +1524,8 @@ static void rasterizeRiverLine(const RiverLine & line, int lineIndex, float alon
 					continue;
 				if(beyondJunction((tx + 0.5f) * texel, (ty + 0.5f) * texel))
 					continue;
-				if((!firstSegment && beyondCap(caps[0], (tx + 0.5f) * texel, (ty + 0.5f) * texel))
-					|| (!lastSegment && beyondCap(caps[1], (tx + 0.5f) * texel, (ty + 0.5f) * texel)))
+				if((!firstSegment && nearStart && beyondCap(caps[0], (tx + 0.5f) * texel, (ty + 0.5f) * texel))
+					|| (!lastSegment && nearEnd && beyondCap(caps[1], (tx + 0.5f) * texel, (ty + 0.5f) * texel)))
 					continue;
 
 				// 离中线的带符号距离：顺着河走左手为负。端点之外按直线延长，宽度收尖（停在汇流处的一端上面已经跳过）
