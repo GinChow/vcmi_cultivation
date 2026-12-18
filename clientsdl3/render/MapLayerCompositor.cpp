@@ -295,6 +295,11 @@ constant float groundHueShift = 32.0;    // 地面色相往绿推多少度，只
 // 挪到 36° 后干草斑整片推成偏黄的草绿，比驿站还糊的从 11 个降到 0 个；泥地图块（约 30°）、草地里的秃土斑（约 32°）
 // 基本不动，灵气草甸本来就全推。实机 A/B 见同目录 README“泥地调色实机试”（V3 即这一档）
 constant float groundHueFrom = 36.0;
+// 交界泥边吃多少 H3 色系（2026-12-18）：原版过渡图块的边上画的是泥地，H3 色系按泥地占比加艳，雪地、沼泽、荒地、熔岩、地下四周
+// 就都描了一圈约 1 格宽的艳橙锯齿边（实机彩度 28～31，比泥地本身还艳；巡检见 h3_art_design/terrain-inkcolor-2026-12-08 README
+// “八种地面实机巡检”）。紧挨真泥地图块的边照常加艳（和泥地块接得上），别处的边乘这个数：1 即原样，0 不加艳
+// （12-18 用户看完实机三组对照，和图集四行调色一起定用 0）
+constant float transitionDirtGrade = 0.0;
 // 土色（2026-12-05 实验，默认值不改画面）：groundHueFrom 以下的暖色（泥地、秃土）按这几项调。
 // 试过拉向 H3 那种铁锈红褐（soilPull=1、soilHue=22、soilSaturation=1.6）：按色差算最好，但整片红泥抢眼，没用
 constant float soilHue = 30.0;           // 往哪个色相拉（度，HSV）：泥地图块的黄土色相
@@ -2277,7 +2282,28 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 	float groundAll = 0.0;
 	for(int k = 0; k < 10; ++k)
 		groundAll += comp[k];
-	float h3Land = groundAll > 0.001 ? (comp[0] + comp[2] + comp[9]) / groundAll : 1.0;
+	// 泥地成分是不是交界边（见 transitionDirtGrade）：本格不是泥地时，看周围八格里有没有真泥地，离它越近越算真泥地
+	float dirtGrade = 1.0;
+	if(transitionDirtGrade < 1.0 && comp[0] > 0.001 && own != 0)
+	{
+		float nearDirt = 0.0;
+		float2 cell = floor(world);
+		for(int dy = -1; dy <= 1; ++dy)
+		{
+			for(int dx = -1; dx <= 1; ++dx)
+			{
+				if(dx == 0 && dy == 0)
+					continue;
+				float2 lo = cell + float2(dx, dy);
+				if(terrainOwnAt(lo + 0.5, P, terrainTex) != 0)
+					continue;
+				float dist = length(max(max(lo - world, world - lo - 1.0), float2(0.0)));
+				nearDirt = max(nearDirt, 1.0 - smoothstep(0.35, 0.85, dist));
+			}
+		}
+		dirtGrade = mix(transitionDirtGrade, 1.0, nearDirt);
+	}
+	float h3Land = groundAll > 0.001 ? (comp[0] * dirtGrade + comp[2] + comp[9]) / groundAll : 1.0;
 	float h3Share = saturate(mix(h3Land, 1.0, saturate(maskRGB.g)) - saturate(maskRGB.b)) * inWorld;
 	if(h3Share > 0.001 && (groundTone != 1.0 || groundSaturation != 1.0 || groundHueShift != 0.0))
 	{
