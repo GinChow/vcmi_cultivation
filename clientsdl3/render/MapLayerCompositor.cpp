@@ -2480,6 +2480,7 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 	float treeCover = 0.0;  // 这一点的摇摆层有多不透明，不管前面有没有东西盖住
 	float4 treeRelief = float4(0.0); // 那棵树原位处的起伏
 	float treeFront = 0.0;  // 树原位处被前面的静止物件盖住几成
+	float treeRock = 0.0;   // 摇摆层这一点是不是“按山石调色”的摇摆物件（见下面 treeRock 的说明）
 	if(m0.b + lead.b > 0.002)
 	{
 		// 倒推这一点显示的是哪个摇摆像素：解 s + windShift × 权重(s) = rel。权重在物件内平滑变化，迭代两步就收敛。
@@ -2538,9 +2539,17 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 		{
 			float2 shownUV = windowToUV(shown, slots, slotOrigin);
 			treeRelief = reliefTex.sample(reliefSmp, shownUV);
-			treeFront = windTex.sample(windSmp, shownUV).a;
+			float4 shownMask = windTex.sample(windSmp, shownUV);
+			treeFront = shownMask.a;
+			// 按山石调色的摇摆物件（2026-12-19）：长着树的土岗（黄土岗、青岚丘）整件进摇摆层，树冠随风摆、土岗不动（R、G 为 0），
+			// 但颜色要和原来不摇摆时一样按山石调（下面的 mountainWeight），不能按树降饱和、收明暗（离线算 ΔE 中位 7～9）。
+			// 记号：风场图 B 通道写 0.5（R、G 同乘，R/B、G/B 不变），起伏层与风场层同分辨率、同一份 alpha，
+			// 所以两层同一点的 B / 起伏覆盖度 普通摇摆物件是 1、这类是 0.5。没有起伏图的摇摆物件起伏层照样记下覆盖度（CUTOUT），也是 1。
+			// 只认摇摆层不透明处（tree.a）：半透明的树边压在别的物件上时起伏覆盖度叠了后面那件、比值也会低，不能当成记号
+			treeRock = (1.0 - smoothstep(0.6, 0.8, shownMask.b / max(treeRelief.a, 0.02))) * smoothstep(0.8, 0.95, tree.a);
 		}
 	}
+	float treeGraded = saturate(treeShare) * (1.0 - treeRock); // 按树调色的部分
 
 	// 2D 打光：物件按法线重新打光、加边缘光（平地不变）
 	// 建筑、英雄压在树、山上的轮廓处先把两边拆开，各按各的算、按占几成混（见 splitReliefEdge）
@@ -2554,7 +2563,8 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 		objects.rgb = relight(objects.rgb, objects.a, surface, sunlit, P);
 
 	// 山石：没有风场的起伏物件，只在草地、泥地、灵气草甸上（h3Share）。下面的收色按 mountainDecor、调色按 mountainTint 等处理它
-	float mountainWeight = surface.known * (1.0 - saturate(treeShare)) * (1.0 - vividMark(relief) * covered) * h3Share;
+	// 按山石调色的摇摆物件（treeRock）也算在这里
+	float mountainWeight = surface.known * (1.0 - treeGraded) * (1.0 - vividMark(relief) * covered) * h3Share;
 
 	// 区分度实验：山、树等装饰物（有法线起伏图；修仙建筑、资源、宝物、英雄都没有）降饱和、收窄明暗，退成淡墨背景。
 	// 山石（mountainWeight 那部分）只收 mountainDecor 成
@@ -2569,7 +2579,7 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 	}
 
 	// H3 色系：只压树（见 treeTone），山石另见下面；有风场的修仙建筑、资源带记号，排除
-	float treeWeight = saturate(treeShare) * (1.0 - vividMark(relief) * covered);
+	float treeWeight = treeGraded * (1.0 - vividMark(relief) * covered);
 	if((treeTone != 1.0 || treeTint > 0.0) && treeWeight > 0.002 && objects.a > 0.001)
 		objects.rgb = mix(objects.rgb, gradeTree(objects.rgb / objects.a) * objects.a, treeWeight);
 
