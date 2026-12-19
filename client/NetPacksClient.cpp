@@ -16,6 +16,7 @@
 #include "windows/GUIClasses.h"
 #include "windows/CCastleInterface.h"
 #include "windows/CInkMarketWindow.h"
+#include "windows/CInkResearchWindow.h"
 #include "mapView/mapHandler.h"
 #include "mainmenu/CMainMenu.h"
 #include "adventureMap/AdventureMapInterface.h"
@@ -672,6 +673,8 @@ void ApplyClientNetPackVisitor::visitSetSectCultivation(SetSectCultivation & pac
 	if(!ENGINE) // 无界面模式
 		return;
 	for(const auto & win : ENGINE->windows().findWindows<CultivationResearchWindow>())
+		win->refresh();
+	for(const auto & win : ENGINE->windows().findWindows<CInkResearchWindow>())
 		win->refresh();
 	for(const auto & win : ENGINE->windows().findWindows<CultivationTrainingWindow>())
 		win->refresh(ObjectInstanceID());

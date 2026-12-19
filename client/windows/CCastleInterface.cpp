@@ -10,6 +10,7 @@
 #include "StdInc.h"
 #include "../../lib/json/JsonNode.h"
 #include "CCastleInterface.h"
+#include "CInkResearchWindow.h"
 #include "cultivation/CultivationWindows.h"
 #include "../../lib/cultivation/CultivationLogic.h"
 
@@ -1224,7 +1225,9 @@ bool CCastleBuildings::buildingTryActivateCustomUI(BuildingID buildingToTest, Bu
 		}
 		if (vstd::contains(cultivation->library, buildingToTest))
 		{
-			ENGINE->windows().createAndPushWindow<CultivationResearchWindow>(town);
+			// 藏经阁：有水墨传承谱布局时开整屏传承谱（2026-12-19），否则开原来的研究窗口
+			if(!CInkResearchWindow::open(town))
+				ENGINE->windows().createAndPushWindow<CultivationResearchWindow>(town);
 			return true;
 		}
 	}
