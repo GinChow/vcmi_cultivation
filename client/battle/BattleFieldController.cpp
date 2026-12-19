@@ -181,6 +181,10 @@ BattleFieldController::BattleFieldController(BattleInterface & owner):
 	cellReachShade = themedCell("hexReach", cellAttackShade); // 功法射程（P5）
 	cellReachBorder = themedCell("hexReachBorder", cellAttackBorder);
 	cellSpellBorder = themedCell("hexSpellBorder", cellActiveBorder);
+	rangeEdges = loadRegionEdges("Range");
+	attackEdges = loadRegionEdges("Attack");
+	spellEdges = loadRegionEdges("Spell");
+	reachEdges = loadRegionEdges("Reach");
 	cellUnitMovementHighlight = ENGINE->renderHandler().loadImage(ImagePath::builtin("UnitMovementHighlight.PNG"), EImageBlitMode::COLORKEY);
 	cellUnitMaxMovementHighlight = ENGINE->renderHandler().loadImage(ImagePath::builtin("UnitMaxMovementHighlight.PNG"), EImageBlitMode::COLORKEY);
 
@@ -568,22 +572,103 @@ void BattleFieldController::rebuildBackgroundWithHexes()
 	}
 
 	// Padded strokes are drawn after all fills so adjacent tiles cannot clip or cover them.
-	if(cellActiveBorder)
+	// 主题给了按边画的图（笔墨格子乙版）就只沿区域外缘勾一笔、内部共用边各画一道淡线；和敌人格相邻的边留给红边画
+	if(rangeEdges.valid())
+		drawRegionEdges(*backgroundWithHexes, highlightedHexes, enemyHexes, rangeEdges);
+	else if(cellActiveBorder)
 		for(const auto & hex : highlightedHexes)
 			backgroundWithHexes->draw(cellActiveBorder, hexPositionLocal(hex).topLeft() - Point(2, 2));
-	if(cellAttackBorder)
+	if(attackEdges.valid())
+		drawRegionEdges(*backgroundWithHexes, attackRangeHexes, enemyHexes, attackEdges);
+	else if(cellAttackBorder)
 		for(const auto & hex : attackRangeHexes)
 			backgroundWithHexes->draw(cellAttackBorder, hexPositionLocal(hex).topLeft() - Point(2, 2));
-	if(cellReachBorder)
+	if(reachEdges.valid())
+		drawRegionEdges(*backgroundWithHexes, reachHexes, spellHexes, reachEdges);
+	else if(cellReachBorder)
 		for(const auto & hex : reachHexes)
 			backgroundWithHexes->draw(cellReachBorder, hexPositionLocal(hex).topLeft() - Point(2, 2));
-	if(cellSpellBorder)
+	if(spellEdges.valid())
+		drawRegionEdges(*backgroundWithHexes, spellHexes, BattleHexArray(), spellEdges);
+	else if(cellSpellBorder)
 		for(const auto & hex : spellHexes)
 			backgroundWithHexes->draw(cellSpellBorder, hexPositionLocal(hex).topLeft() - Point(2, 2));
 	// 红边最后画：和范围格共用的那条边以红色为准
 	if(cellEnemyBorder)
 		for(const auto & hex : enemyHexes)
 			backgroundWithHexes->draw(cellEnemyBorder, hexPositionLocal(hex).topLeft() - Point(2, 2));
+}
+
+BattleFieldController::RegionEdgeStyle BattleFieldController::loadRegionEdges(const std::string & kind)
+{
+	static const std::array<std::string, 6> names = {"topLeft", "topRight", "right", "bottomRight", "bottomLeft", "left"};
+	RegionEdgeStyle style;
+	const auto & images = BattleTheme::config()["theme"]["images"];
+	const auto & edges = images["hex" + kind + "Edges"];
+	const auto & inner = images["hex" + kind + "Inner"];
+	if(!edges.isStruct())
+		return style;
+	for(size_t d = 0; d < names.size(); ++d)
+	{
+		const auto & list = edges[names[d]];
+		if(!list.isVector() || list.Vector().empty())
+			return RegionEdgeStyle();
+		for(const auto & path : list.Vector())
+			style.outline[d].push_back(ENGINE->renderHandler().loadImage(ImagePath::fromJson(path), EImageBlitMode::SIMPLE));
+		if(inner.isStruct() && inner[names[d]].isString())
+			style.inner[d] = ENGINE->renderHandler().loadImage(ImagePath::fromJson(inner[names[d]]), EImageBlitMode::SIMPLE);
+	}
+	return style;
+}
+
+namespace
+{
+/// 邻格（越出战场的返回无效格）。不用 BattleHex::cloneInDirection(dir, false)：它越界时 x 会绕到上一行、下一行
+BattleHex neighbourHex(const BattleHex & hex, int dir)
+{
+	const si16 x = hex.getX();
+	const si16 y = hex.getY();
+	const bool odd = y % 2;
+	si16 nx = x;
+	si16 ny = y;
+	switch(dir)
+	{
+		case BattleHex::TOP_LEFT: nx = odd ? x - 1 : x; ny = y - 1; break;
+		case BattleHex::TOP_RIGHT: nx = odd ? x : x + 1; ny = y - 1; break;
+		case BattleHex::RIGHT: nx = x + 1; break;
+		case BattleHex::BOTTOM_RIGHT: nx = odd ? x : x + 1; ny = y + 1; break;
+		case BattleHex::BOTTOM_LEFT: nx = odd ? x - 1 : x; ny = y + 1; break;
+		case BattleHex::LEFT: nx = x - 1; break;
+		default: return BattleHex();
+	}
+	if(nx < 0 || nx >= GameConstants::BFIELD_WIDTH || ny < 0 || ny >= GameConstants::BFIELD_HEIGHT)
+		return BattleHex();
+	return BattleHex(nx, ny);
+}
+}
+
+void BattleFieldController::drawRegionEdges(Canvas & canvas, const BattleHexArray & region, const BattleHexArray & skip, const RegionEdgeStyle & style)
+{
+	for(const auto & hex : region)
+	{
+		const Point pos = hexPositionLocal(hex).topLeft() - Point(2, 2);
+		for(int d = 0; d < 6; ++d)
+		{
+			const BattleHex other = neighbourHex(hex, d);
+			if(other.isValid() && region.contains(other))
+			{
+				// 共用边只由一侧画（往右、右下、左下看的那格），不叠两层
+				if((d == BattleHex::RIGHT || d == BattleHex::BOTTOM_RIGHT || d == BattleHex::BOTTOM_LEFT) && style.inner[d])
+					canvas.draw(style.inner[d], pos);
+			}
+			else if(!(other.isValid() && skip.contains(other)))
+			{
+				// 外缘：同一方向的几种笔意按格号挑，整片看下来每条边不一样，同一格每帧挑到的不变
+				const auto & variants = style.outline[d];
+				canvas.draw(variants[(hex.toInt() * 7 + d * 5) % variants.size()], pos);
+			}
+		}
+	}
 }
 
 void BattleFieldController::showHighlightedHex(Canvas & canvas, std::shared_ptr<IImage> highlight, const BattleHex & hex, bool darkBorder)

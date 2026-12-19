@@ -50,6 +50,19 @@ class BattleFieldController : public CIntObject
 	std::shared_ptr<IImage> cellReachShade; ///< 功法射程底色（英雄技能体系 P5，主题 hexReach）
 	std::shared_ptr<IImage> cellReachBorder; ///< 功法射程描边（主题 hexReachBorder）
 	std::shared_ptr<IImage> cellSpellBorder;
+	/// 2026-12-19 笔墨格子（乙 外缘一笔）：范围类格子改按“边”画。theme.images 的 hex<种>Edges 给六个方向的外缘单边图
+	/// （每个方向几种笔意，按格号挑），hex<种>Inner 给区域内部共用边的淡线（只用右、右下、左下三个方向，每条边只画一次）。
+	/// 种 = Range（移动范围）、Attack（攻击范围）、Spell（施法格）、Reach（功法射程）；没写 Edges 时照旧每格画描边图
+	struct RegionEdgeStyle
+	{
+		std::array<std::vector<std::shared_ptr<IImage>>, 6> outline; ///< 下标 = BattleHex::EDir（左上、右上、右、右下、左下、左）
+		std::array<std::shared_ptr<IImage>, 6> inner;
+		bool valid() const { return !outline[0].empty(); }
+	};
+	RegionEdgeStyle rangeEdges;
+	RegionEdgeStyle attackEdges;
+	RegionEdgeStyle spellEdges;
+	RegionEdgeStyle reachEdges;
 	std::shared_ptr<CAnimation> rangedFullDamageLimitImages;
 	std::shared_ptr<CAnimation> shootingRangeLimitImages;
 
@@ -97,6 +110,11 @@ class BattleFieldController : public CIntObject
 	std::array<bool, GameConstants::BFIELD_SIZE> stackCountOutsideHexes;
 
 	void showHighlightedHex(Canvas & to, std::shared_ptr<IImage> highlight, const BattleHex & hex, bool darkBorder);
+	/// 读 theme.images 的 hex<kind>Edges / hex<kind>Inner；六个方向缺任何一个就返回空样式（退回每格描边）
+	static RegionEdgeStyle loadRegionEdges(const std::string & kind);
+	/// 给一片格子按边勾线：邻格不在 region 里的边画外缘单边图（邻格在 skip 里的跳过，由那边自己的描边画），
+	/// 邻格也在 region 里的共用边由左边、上面那格画内部淡线
+	void drawRegionEdges(Canvas & canvas, const BattleHexArray & region, const BattleHexArray & skip, const RegionEdgeStyle & style);
 
 	BattleHexArray getHighlightedHexesForActiveStack();
 	BattleHexArray getMovementRangeForHoveredStack();
