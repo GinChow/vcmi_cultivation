@@ -185,6 +185,14 @@ BattleFieldController::BattleFieldController(BattleInterface & owner):
 	attackEdges = loadRegionEdges("Attack");
 	spellEdges = loadRegionEdges("Spell");
 	reachEdges = loadRegionEdges("Reach");
+	threatEdges = loadRegionEdges("Threat");
+	threatReachEdges = loadRegionEdges("ThreatReach");
+	allyEdges = loadRegionEdges("Ally");
+	allyReachEdges = loadRegionEdges("AllyReach");
+	cellThreatShade = themedCell("hexThreat", nullptr);
+	cellThreatReachShade = themedCell("hexThreatReach", nullptr);
+	cellAllyShade = themedCell("hexAlly", nullptr);
+	cellAllyReachShade = themedCell("hexAllyReach", nullptr);
 	cellUnitMovementHighlight = ENGINE->renderHandler().loadImage(ImagePath::builtin("UnitMovementHighlight.PNG"), EImageBlitMode::COLORKEY);
 	cellUnitMaxMovementHighlight = ENGINE->renderHandler().loadImage(ImagePath::builtin("UnitMaxMovementHighlight.PNG"), EImageBlitMode::COLORKEY);
 
@@ -647,7 +655,8 @@ BattleHex neighbourHex(const BattleHex & hex, int dir)
 }
 }
 
-void BattleFieldController::drawRegionEdges(Canvas & canvas, const BattleHexArray & region, const BattleHexArray & skip, const RegionEdgeStyle & style)
+void BattleFieldController::drawRegionEdges(Canvas & canvas, const BattleHexArray & region, const BattleHexArray & skip, const RegionEdgeStyle & style,
+	bool withInner, bool closeAtFieldEdge)
 {
 	for(const auto & hex : region)
 	{
@@ -658,8 +667,12 @@ void BattleFieldController::drawRegionEdges(Canvas & canvas, const BattleHexArra
 			if(other.isValid() && region.contains(other))
 			{
 				// 共用边只由一侧画（往右、右下、左下看的那格），不叠两层
-				if((d == BattleHex::RIGHT || d == BattleHex::BOTTOM_RIGHT || d == BattleHex::BOTTOM_LEFT) && style.inner[d])
+				if(withInner && (d == BattleHex::RIGHT || d == BattleHex::BOTTOM_RIGHT || d == BattleHex::BOTTOM_LEFT) && style.inner[d])
 					canvas.draw(style.inner[d], pos);
+			}
+			else if(!closeAtFieldEdge && !(other.isValid() && other.isAvailable()))
+			{
+				continue;
 			}
 			else if(!(other.isValid() && skip.contains(other)))
 			{
@@ -907,6 +920,39 @@ void BattleFieldController::calculateRangeLimitAndHighlightImages(uint8_t distan
 		rangeLimitHexesHighlights = calculateRangeLimitHighlightImages(rangeLimitNeighbourDirections, rangeLimitImages);
 }
 
+BattleHexArray BattleFieldController::getAttackReachForHoveredStack(const CStack * stack, const BattleHexArray & movementRange)
+{
+	BattleHexArray reach;
+	if(!stack || movementRange.empty())
+		return reach;
+
+	const auto battle = owner.getBattle();
+	const bool shoots = battle->battleCanShoot(stack);
+	const bool limitedRange = stack->hasBonusOfType(BonusType::LIMITED_SHOOTING_RANGE);
+	if(shoots && !limitedRange)
+		return reach;
+
+	// 能站的格（不含双格单位的尾格）+ 原地；两步回合里走完还能出手，所以每个落脚处都算
+	BattleHexArray positions = battle->battleGetAvailableHexes(stack, true);
+	positions.insert(stack->getPosition());
+	const int range = shoots ? stack->getShootingRangeDistance() : 0;
+	for(const auto & pos : positions)
+	{
+		for(const auto & hex : battle->battleGetMeleeTargetableHexes(stack, pos))
+			reach.insert(hex);
+		if(range > 0)
+			for(si16 hex = 0; hex < GameConstants::BFIELD_SIZE; hex++)
+				if(BattleHex::getDistance(pos, hex) <= range)
+					reach.insert(hex);
+	}
+
+	BattleHexArray result;
+	for(const auto & hex : reach)
+		if(hex.isAvailable() && !movementRange.contains(hex) && !stack->coversPos(hex))
+			result.insert(hex);
+	return result;
+}
+
 void BattleFieldController::showHighlightedHexes(Canvas & canvas)
 {
 	BattleHexArray rangedFullDamageLimitHexes;
@@ -926,8 +972,33 @@ void BattleFieldController::showHighlightedHexes(Canvas & canvas)
 	if(!hoveredStack && hoveredHex == BattleHex::INVALID)
 		return;
 
+	// 2026-12-20 笔墨格子：指到的单位按敌我挑一套按边画的样式（主题没写 hexThreatEdges / hexAllyEdges 时照旧每格铺图）
+	const bool hoveredIsEnemy = hoveredStack && hoveredStack->unitSide() != owner.getBattle()->battleGetMySide();
+	const RegionEdgeStyle & moveStyle = hoveredIsEnemy ? threatEdges : allyEdges;
+	const RegionEdgeStyle & reachStyle = hoveredIsEnemy ? threatReachEdges : allyReachEdges;
+	const auto moveShade = hoveredIsEnemy ? cellThreatShade : cellAllyShade;
+	const auto reachShade = hoveredIsEnemy ? cellThreatReachShade : cellAllyReachShade;
+	const bool brushMovement = moveStyle.valid() && moveShade;
+	BattleHexArray hoveredStackReachHexes;
+	BattleHexArray brushFullDamageRange;
+	BattleHexArray brushShootingRange;
+	if(brushMovement)
+	{
+		// 指到正在出手的单位：它的行动范围已经画在底图里，不再叠一层
+		if(hoveredStack && hoveredStack == owner.stacksController->getActiveStack() && settings["battle"]["stackRange"].Bool())
+			hoveredStackMovementRangeHexes.clear();
+		if(reachStyle.valid() && reachShade)
+			hoveredStackReachHexes = getAttackReachForHoveredStack(hoveredStack, hoveredStackMovementRangeHexes);
+	}
+
+	// 射程边界（按住 Shift 或开了 rangeLimitHighlightOnHover）：笔墨格子下改成沿边界勾一笔，满伤射程淡赭、最远射程按敌我
+	if(hoveredStack && hoveredStack->isShooter() && brushMovement && reachEdges.valid() && reachStyle.valid())
+	{
+		brushFullDamageRange = getRangeHexes(hoveredStack->getPosition(), hoveredStack->getRangedFullDamageDistance());
+		brushShootingRange = getRangeHexes(hoveredStack->getPosition(), hoveredStack->getShootingRangeDistance());
+	}
 	// skip range limit calculations if unit hovered is not a shooter
-	if(hoveredStack && hoveredStack->isShooter())
+	else if(hoveredStack && hoveredStack->isShooter())
 	{
 		// calculate array with highlight images for ranged full damage limit
 		auto rangedFullDamageDistance = hoveredStack->getRangedFullDamageDistance();
@@ -980,18 +1051,31 @@ void BattleFieldController::showHighlightedHexes(Canvas & canvas)
 		int hexIndexInShootingRangeLimit = 0;
 		bool hexInShootingRangeLimit = isHexInRangeLimit(hex, shootingRangeLimitHexes, &hexIndexInShootingRangeLimit);
 
-		if(stackMovement && mouse) // area where hovered stackMovement can move shown with highlight. Because also affected by mouse cursor, shade as well
+		if(brushMovement)
 		{
-			showHighlightedHex(canvas, cellUnitMovementHighlight, hex, false);
-			showHighlightedHex(canvas, cellHoverShade, hex, true);
+			// 笔墨格子：先铺底色（移动范围薄、攻击范围更淡），线条等底色都铺完再按边画
+			if(stackMovement)
+				canvas.draw(moveShade, hexPositionLocal(hex).topLeft());
+			else if(hoveredStackReachHexes.contains(hex))
+				canvas.draw(reachShade, hexPositionLocal(hex).topLeft());
+			if(mouse)
+				showHighlightedHex(canvas, cellHoverShade, hex, true);
 		}
-		if(!stackMovement && mouse) // hexes affected only at mouse cursor shown as shaded
+		else
 		{
-			showHighlightedHex(canvas, cellHoverShade, hex, true);
-		}
-		if(stackMovement && !mouse) // hexes where hovered stackMovement can move shown with highlight
-		{
-			showHighlightedHex(canvas, cellUnitMovementHighlight, hex, false);
+			if(stackMovement && mouse) // area where hovered stackMovement can move shown with highlight. Because also affected by mouse cursor, shade as well
+			{
+				showHighlightedHex(canvas, cellUnitMovementHighlight, hex, false);
+				showHighlightedHex(canvas, cellHoverShade, hex, true);
+			}
+			if(!stackMovement && mouse) // hexes affected only at mouse cursor shown as shaded
+			{
+				showHighlightedHex(canvas, cellHoverShade, hex, true);
+			}
+			if(stackMovement && !mouse) // hexes where hovered stackMovement can move shown with highlight
+			{
+				showHighlightedHex(canvas, cellUnitMovementHighlight, hex, false);
+			}
 		}
 		if(hexInRangedFullDamageLimit)
 		{
@@ -1001,6 +1085,15 @@ void BattleFieldController::showHighlightedHexes(Canvas & canvas)
 		{
 			showHighlightedHex(canvas, shootingRangeLimitHexesHighlights[hexIndexInShootingRangeLimit], hex, false);
 		}
+	}
+
+	if(brushMovement)
+	{
+		// 攻击范围只勾外缘（和移动范围相接的那圈由移动范围的线画），移动范围外缘一笔 + 内部淡线
+		drawRegionEdges(canvas, hoveredStackReachHexes, hoveredStackMovementRangeHexes, reachStyle);
+		drawRegionEdges(canvas, hoveredStackMovementRangeHexes, BattleHexArray(), moveStyle);
+		drawRegionEdges(canvas, brushFullDamageRange, BattleHexArray(), reachEdges, false, false);
+		drawRegionEdges(canvas, brushShootingRange, BattleHexArray(), reachStyle, false, false);
 	}
 
 	// 悬停格外沿的亮边比格子宽，等所有底色画完再画，免得被相邻格盖住

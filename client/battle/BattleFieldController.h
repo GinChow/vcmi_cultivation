@@ -63,6 +63,17 @@ class BattleFieldController : public CIntObject
 	RegionEdgeStyle attackEdges;
 	RegionEdgeStyle spellEdges;
 	RegionEdgeStyle reachEdges;
+	/// 2026-12-20 指到单位时它这回合走得到的格（Threat 敌方 / Ally 己方）和再往外打得到的一圈（ThreatReach / AllyReach）
+	/// 也按边画：theme.images 有 hexThreatEdges 等键时，移动范围铺一层薄底色（hexThreat / hexAlly）、外缘一笔 + 内部淡线，
+	/// 攻击范围铺更淡的底色（hexThreatReach / hexAllyReach）、只勾外缘；没写时照旧每格铺 UnitMovementHighlight
+	RegionEdgeStyle threatEdges;
+	RegionEdgeStyle threatReachEdges;
+	RegionEdgeStyle allyEdges;
+	RegionEdgeStyle allyReachEdges;
+	std::shared_ptr<IImage> cellThreatShade;
+	std::shared_ptr<IImage> cellThreatReachShade;
+	std::shared_ptr<IImage> cellAllyShade;
+	std::shared_ptr<IImage> cellAllyReachShade;
 	std::shared_ptr<CAnimation> rangedFullDamageLimitImages;
 	std::shared_ptr<CAnimation> shootingRangeLimitImages;
 
@@ -113,8 +124,13 @@ class BattleFieldController : public CIntObject
 	/// 读 theme.images 的 hex<kind>Edges / hex<kind>Inner；六个方向缺任何一个就返回空样式（退回每格描边）
 	static RegionEdgeStyle loadRegionEdges(const std::string & kind);
 	/// 给一片格子按边勾线：邻格不在 region 里的边画外缘单边图（邻格在 skip 里的跳过，由那边自己的描边画），
-	/// 邻格也在 region 里的共用边由左边、上面那格画内部淡线
-	void drawRegionEdges(Canvas & canvas, const BattleHexArray & region, const BattleHexArray & skip, const RegionEdgeStyle & style);
+	/// 邻格也在 region 里的共用边由左边、上面那格画内部淡线。withInner = false 不画内部淡线；
+	/// closeAtFieldEdge = false 时战场边上（邻格出界或是两侧不能站的列）不勾，用于射程边界这种“线”而不是“片”
+	void drawRegionEdges(Canvas & canvas, const BattleHexArray & region, const BattleHexArray & skip, const RegionEdgeStyle & style,
+		bool withInner = true, bool closeAtFieldEdge = true);
+	/// 指到的单位这回合打得到、但走不到的格：从它能站的每一格（含原地）按攻击形状够得着的格，远程有射程限制时再加射程内的格；
+	/// 远程没有射程限制（全场都打得到）时返回空，不画这一圈
+	BattleHexArray getAttackReachForHoveredStack(const CStack * stack, const BattleHexArray & movementRange);
 
 	BattleHexArray getHighlightedHexesForActiveStack();
 	BattleHexArray getMovementRangeForHoveredStack();
