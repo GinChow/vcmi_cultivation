@@ -2443,7 +2443,7 @@ CCastleInterface::CCastleInterface(const CGTownInstance * Town, const CGTownInst
 		townlist->disable();
 		icon->disable();
 		income->disable();
-		ink = std::make_shared<CInkTownScreen>(this, town, builds.get(), screenLayout);
+		ink = std::make_shared<CInkTownScreen>(this, town, builds.get(), screenLayout, nullptr, from != nullptr);
 		// 左右栏、竖匾压在画面和底图上、驻军格与按钮下面（城镇名输入框在左栏上）
 		vstd::erase(children, ink.get());
 		auto after = inkBackdrop.empty() ? std::find(children.begin(), children.end(), builds.get())

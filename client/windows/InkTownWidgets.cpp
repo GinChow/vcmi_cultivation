@@ -85,6 +85,17 @@ namespace
 	{
 		return static_cast<int>(ENGINE->renderHandler().loadFont(font)->getStringWidth(text));
 	}
+
+	/// 画面上有没有这座建筑：没有画面的条目（宗门渡口、船、铁匠铺等）按城镇画面导出脚本 export_vcmi.py 的约定，
+	/// 点击区是 1×1 的全透明图（永远点不中）。这些不挂竖匾（否则匾落在画面左上角，2026-12-20 实机看到建了渡口的“宗门渡口”），
+	/// 情境菜单也不往它那里排
+	bool hasScenePicture(const CBuildingRect & rect)
+	{
+		if(!rect.area)
+			return false;
+		const Point size = rect.area->dimensions();
+		return size.x > 1 || size.y > 1 || !rect.area->isTransparent(Point(0, 0));
+	}
 }
 
 // ---------------- 小件 ----------------
@@ -161,7 +172,14 @@ void CInkHotspot::hover(bool on)
 
 // ---------------- 宗门整屏 ----------------
 
-CInkTownScreen::CInkTownScreen(CCastleInterface * castle, const CGTownInstance * Town, CCastleBuildings * Scene, const JsonNode & layout, std::function<void()> done)
+namespace
+{
+/// 最近一次的左右栏收起状态：只给宗门之间切换时沿用（切换是关旧窗开新窗，状态不在窗口里）
+bool lastLeftCollapsed = true;
+bool lastRightCollapsed = true;
+}
+
+CInkTownScreen::CInkTownScreen(CCastleInterface * castle, const CGTownInstance * Town, CCastleBuildings * Scene, const JsonNode & layout, std::function<void()> done, bool keepPanels)
 	: CIntObject(WHEEL)
 	, owner(castle)
 	, town(Town)
@@ -183,6 +201,14 @@ CInkTownScreen::CInkTownScreen(CCastleInterface * castle, const CGTownInstance *
 		refresh();
 		return;
 	}
+
+	// 从大地图进城默认收起左右两栏，先看整幅宗门画面（2026-12-20 用户定）；宗门之间切换沿用切换前的状态。
+	// 城镇名输入框属于左栏，跟着收起（同 setCollapsed）
+	leftCollapsed = keepPanels ? lastLeftCollapsed : true;
+	rightCollapsed = keepPanels ? lastRightCollapsed : true;
+	lastLeftCollapsed = leftCollapsed;
+	lastRightCollapsed = rightCollapsed;
+	owner->title->setEnabled(!leftCollapsed);
 
 	scene->coveredAt = [this](const Point & position){ return coveredAt(position); };
 	scene->onBuildingClicked = [this](const CBuilding * building)
@@ -575,6 +601,8 @@ void CInkTownScreen::setCollapsed(bool left, bool collapsed)
 		rightCollapsed = collapsed;
 		menuShown = false;
 	}
+	lastLeftCollapsed = leftCollapsed;
+	lastRightCollapsed = rightCollapsed;
 	// 城镇名（可改名的输入框）属于左栏
 	if(left)
 		owner->title->setEnabled(!collapsed);
@@ -1297,7 +1325,7 @@ void CInkTownScreen::buildPlaques()
 	for(const auto & rect : scene->buildingRects())
 	{
 		const CBuilding * building = rect->getBuilding();
-		if(!building || !rect->area)
+		if(!building || !hasScenePicture(*rect))
 			continue;
 		if(!done.insert(building->getBase()).second)
 			continue;
@@ -1401,7 +1429,7 @@ void CInkTownScreen::buildMenu()
 	// 菜单排在选中建筑竖匾右边；竖匾没有（未建）时排在画面上建筑的位置旁
 	Point anchor = WidgetLayout::point(node["fallback"], Point(600, 200));
 	for(const auto & rect : scene->buildingRects())
-		if(rect->getBuilding() && entryIndexFor(rect->getBuilding()) == index)
+		if(rect->getBuilding() && entryIndexFor(rect->getBuilding()) == index && hasScenePicture(*rect))
 			anchor = plaqueAnchor(*rect) - pos.topLeft();
 	const Point itemSize(static_cast<int>(node["w"].Integer()), static_cast<int>(node["h"].Integer()));
 	const int gap = static_cast<int>(node["gap"].Integer());

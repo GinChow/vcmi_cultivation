@@ -144,8 +144,9 @@ class CInkTownScreen : public CIntObject
 	std::shared_ptr<CInkHotspot> hotspot(const Rect & area, std::function<void()> onClick, std::function<void()> onPopup, const std::string & hint);
 
 public:
-	/// onDone 只在营建页用：关窗
-	CInkTownScreen(CCastleInterface * owner, const CGTownInstance * town, CCastleBuildings * scene, const JsonNode & config, std::function<void()> onDone = nullptr);
+	/// onDone 只在营建页用：关窗。
+	/// keepPanels：宗门之间上下键切换（新窗口顶替旧窗口）时为 true，沿用切换前左右栏的收起状态；从大地图进城为 false，两栏都收起
+	CInkTownScreen(CCastleInterface * owner, const CGTownInstance * town, CCastleBuildings * scene, const JsonNode & config, std::function<void()> onDone = nullptr, bool keepPanels = false);
 	~CInkTownScreen();
 
 	/// 建筑、资源、驻军变了以后重算列表、右栏、竖匾、底栏
