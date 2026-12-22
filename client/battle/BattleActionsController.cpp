@@ -1169,7 +1169,11 @@ void BattleActionsController::onHexHovered(const BattleHex & hoveredHex)
 		newConsoleMsg = actionGetStatusMessageBlocked(action, hoveredHex);
 	}
 
-	if (owner.siegeController && owner.siegeController->isTowerHex(hoveredHex))
+	// 护山大阵：正能投石时指着阵塔、主阵眼，提示照旧说投石，不改成“查看箭塔信息”
+	const bool aimingAtWard = owner.siegeController && owner.siegeController->getWard()
+		&& action.get() == PossiblePlayerBattleAction::CATAPULT && actionIsLegal(action, hoveredHex);
+
+	if (!aimingAtWard && owner.siegeController && owner.siegeController->isTowerHex(hoveredHex))
 	{
 		ENGINE->cursor().set(Cursor::Combat::QUERY); // question cursor over a siege tower
 		newConsoleMsg = LIBRARY->generaltexth->translate("core.genrltxt.156"); // "View arrow tower info."

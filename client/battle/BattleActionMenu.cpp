@@ -77,10 +77,28 @@ BattleActionMenu::BattleActionMenu(BattleInterface & owner, const JsonNode & con
 		entries.push_back(std::move(entry));
 	};
 
-	makeEntry(EEntry::ATTACK, "attack", this->callbacks.attack);
-	makeEntry(EEntry::CAST, "cast", this->callbacks.cast);
-	makeEntry(EEntry::DEFEND, "defend", [this]() { defendPressed(); });
-	makeEntry(EEntry::WAIT, "wait", this->callbacks.wait);
+	// 行动键的名目和次序：actionMenu.entries，没写就是攻 / 法 / 守 / 待
+	std::vector<std::string> names;
+	for(const auto & name : config["entries"].Vector())
+		names.push_back(name.String());
+	if(names.empty())
+		names = {"attack", "cast", "defend", "wait"};
+	waitEndsTurn = !vstd::contains(names, "defend");
+	for(const auto & name : names)
+	{
+		if(name == "attack")
+			makeEntry(EEntry::ATTACK, name, this->callbacks.attack);
+		else if(name == "cast")
+			makeEntry(EEntry::CAST, name, this->callbacks.cast);
+		else if(name == "defend")
+			makeEntry(EEntry::DEFEND, name, [this]() { defendPressed(); });
+		else if(name == "item")
+			makeEntry(EEntry::ITEM, name, nullptr);
+		else if(name == "wait")
+			makeEntry(EEntry::WAIT, name, [this]() { waitPressed(); });
+		else
+			logGlobal->warn("battle actionMenu: unknown entry '%s'", name);
+	}
 	makeEntry(EEntry::TACTIC_NEXT, "tacticNext", this->callbacks.tacticNext, EGroup::TACTICS);
 	makeEntry(EEntry::TACTIC_END, "tacticEnd", this->callbacks.tacticEnd, EGroup::TACTICS);
 	makeEntry(EEntry::CONFIRM_NOTE, "confirmNote", nullptr, EGroup::CONFIRM_DEFEND, true);
@@ -112,6 +130,24 @@ bool BattleActionMenu::shouldShow(const CStack * stack) const
 bool BattleActionMenu::couldStillMove(const CStack * stack)
 {
 	return stack && !stack->walkedThisTurn && stack->canMove() && stack->getMovementRange(0) > 0;
+}
+
+bool BattleActionMenu::canWait(const CStack * stack)
+{
+	return stack && !stack->waitedThisTurn && !stack->walkedThisTurn;
+}
+
+void BattleActionMenu::waitPressed()
+{
+	const CStack * stack = owner.stacksController->getActiveStack();
+	if(waitEndsTurn && stack && !canWait(stack))
+	{
+		if(callbacks.defend)
+			callbacks.defend();
+		return;
+	}
+	if(callbacks.wait)
+		callbacks.wait();
 }
 
 BattleActionMenu::EGroup BattleActionMenu::currentGroup(const CStack * stack) const
@@ -233,7 +269,10 @@ void BattleActionMenu::refresh()
 				entry.enabled = true;
 				break;
 			case EEntry::WAIT:
-				entry.enabled = !stack->waitedThisTurn && !stack->walkedThisTurn;
+				entry.enabled = waitEndsTurn || canWait(stack);
+				break;
+			case EEntry::ITEM:
+				entry.enabled = false; // 法宝的主动效果还没做
 				break;
 			case EEntry::TACTIC_NEXT:
 			case EEntry::TACTIC_END:
@@ -284,6 +323,11 @@ void BattleActionMenu::setHovered(int index)
 		const CStack * stack = owner.stacksController->getActiveStack();
 		if(entry.id == EEntry::WAIT && !entry.enabled && stack && stack->walkedThisTurn)
 			statusText = translated(stack->walkOrigin().isValid() ? "vcmi.battle.menu.walked" : "vcmi.battle.menu.walkCommitted");
+		// 待机兼管收尾：不能再等时换成“结束本次行动”的说明，还能改走的顺带说一句
+		if(entry.id == EEntry::WAIT && waitEndsTurn && stack && !canWait(stack))
+			statusText = translated(stack->walkedThisTurn && stack->walkOrigin().isValid() ? "vcmi.battle.menu.wait.endWalked" : "vcmi.battle.menu.wait.end");
+		if(entry.id == EEntry::ITEM && !entry.enabled)
+			statusText = entry.help;
 		ENGINE->statusbar()->write(statusText);
 		ENGINE->cursor().set(Cursor::Combat::POINTER);
 	}

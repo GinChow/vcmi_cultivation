@@ -27,7 +27,11 @@
 #include "../widgets/TextControls.h"
 #include "../widgets/WidgetLayout.h"
 #include "../adventureMap/InkHud.h"
+#include "../widgets/CComponent.h"
+#include "../windows/InfoWindows.h"
+#include "../windows/InkTownWidgets.h"
 
+#include "../../lib/CSkillHandler.h"
 #include "../../lib/CStack.h"
 #include "../../lib/GameLibrary.h"
 #include "../../lib/battle/CPlayerBattleCallback.h"
@@ -35,6 +39,7 @@
 #include "../../lib/gameState/InfoAboutArmy.h"
 #include "../../lib/mapObjects/CGHeroInstance.h"
 #include "../../lib/texts/CGeneralTextHandler.h"
+#include "../../lib/texts/TextOperations.h"
 
 namespace BattleDeskJson
 {
@@ -112,6 +117,14 @@ namespace
 std::string deskText(const std::string & key)
 {
 	return LIBRARY->generaltexth->translate("cultivation.battleDesk." + key);
+}
+
+/// 配置里的说明文字：写的是翻译键（含“.”且没有中文）就查表，直接写中文就原样用（两侧布局的试看配置直接写字，2026-12-21）
+std::string configText(const JsonNode & node)
+{
+	const std::string & text = node.String();
+	const bool key = text.find('.') != std::string::npos && std::all_of(text.begin(), text.end(), [](char c){ return static_cast<unsigned char>(c) < 0x80; });
+	return key ? LIBRARY->generaltexth->translate(text) : text;
 }
 
 /// 把 source 里 [s0, s0 + sw) 映射到 [t0, t0 + tw)：屏幕留的边 tw 不比图上的边 sw 宽时从靠战场一侧（nearEnd 为 true 表示近端在 s0 + sw）裁，宽时拉伸
@@ -283,9 +296,16 @@ BattleDesk::BattleDesk(BattleInterface & owner, const JsonNode & config)
 	const Point screen = ENGINE->screenDimensions();
 	const int height = config["height"].Integer();
 	pos = Rect(0, screen.y - height, screen.x, height);
+	// 两侧布局（2026-12-21）：没有底栏书案，本控件是左栏，desk.side 是它在屏幕上的框
+	sides = config["layout"].String() == "sides";
+	if(sides)
+		pos = BattleDeskJson::rect(config["side"]);
+	heroCard = !sides || config["hero"].isStruct();
 
-	const auto load = [](const JsonNode & path)
+	const auto load = [](const JsonNode & path) -> std::shared_ptr<IImage>
 	{
+		if(!path.isString())
+			return nullptr;
 		return ENGINE->renderHandler().loadImage(ImagePath::fromJson(path), EImageBlitMode::COLORKEY);
 	};
 	paper = ENGINE->renderHandler().loadImage(ImagePath::fromJson(config["paper"]), EImageBlitMode::OPAQUE);
@@ -299,7 +319,8 @@ BattleDesk::BattleDesk(BattleInterface & owner, const JsonNode & config)
 	barTrack = load(heroConfig["barTrack"]);
 	barHp = load(heroConfig["barHp"]);
 	barMana = load(heroConfig["barMana"]);
-	artifactSlot = ENGINE->renderHandler().loadImage(AnimationPath::fromJson(center["slotImage"]), 2, 0, EImageBlitMode::COLORKEY);
+	if(center["slotImage"].isString())
+		artifactSlot = ENGINE->renderHandler().loadImage(AnimationPath::fromJson(center["slotImage"]), 2, 0, EImageBlitMode::COLORKEY);
 	// 水墨书案：法宝空格各一张（格框 + 左上角 Q / W / E）
 	for(const auto & path : center["artifactImages"].Vector())
 		artifactImages.push_back(load(path));
@@ -315,11 +336,64 @@ BattleDesk::BattleDesk(BattleInterface & owner, const JsonNode & config)
 	const int maxSpells = center["spellSlots"].Integer();
 	const int maxArtifacts = center["artifactSlots"].Integer();
 	const int artifactGap = center["artifactGap"].Integer();
-	spellSlots = std::clamp((available - slots.x + trailing) / pitch, 0, maxSpells);
-	const int afterSpells = available - slots.x - spellSlots * pitch;
-	artifactSlots = spellSlots == maxSpells ? std::clamp((afterSpells - artifactGap + trailing) / pitch, 0, maxArtifacts) : 0;
-	const int centerWidth = slots.x + spellSlots * pitch + (artifactSlots > 0 ? artifactGap + artifactSlots * pitch : 0) - trailing;
-	centerX = leftWidth + std::max(0, (available - centerWidth) / 2);
+	if(sides)
+	{
+		// 两侧布局：格数照配置（功法 4、法宝 3），位置都按左栏原点写死，不再按屏宽挤
+		spellSlots = std::max(0, maxSpells);
+		artifactSlots = std::max(0, maxArtifacts);
+		centerX = 0;
+	}
+	else
+	{
+		spellSlots = std::clamp((available - slots.x + trailing) / pitch, 0, maxSpells);
+		const int afterSpells = available - slots.x - spellSlots * pitch;
+		artifactSlots = spellSlots == maxSpells ? std::clamp((afterSpells - artifactGap + trailing) / pitch, 0, maxArtifacts) : 0;
+		const int centerWidth = slots.x + spellSlots * pitch + (artifactSlots > 0 ? artifactGap + artifactSlots * pitch : 0) - trailing;
+		centerX = leftWidth + std::max(0, (available - centerWidth) / 2);
+	}
+
+	if(center["captions"]["line"].isString())
+		captionLine = load(center["captions"]["line"]);
+	if(heroCard)
+		buildHeroCard();
+
+	for(int i = 0; i < artifactSlots; i++)
+	{
+		auto area = std::make_shared<CHoverableArea>();
+		if(sides)
+		{
+			const Point size = BattleDeskJson::point(center["artifactSize"]);
+			area->pos = Rect(pos.topLeft() + BattleDeskJson::point(center["artifactRow"]) + Point(i * center["artifactPitch"].Integer(), 0), size);
+		}
+		else
+			area->pos = Rect(pos.x + centerX + slots.x + spellSlots * pitch + artifactGap + i * pitch, pos.y + slots.y, slots.w, slots.h);
+		area->hoverText = deskText("artifactSoon");
+		artifactAreas.push_back(area);
+	}
+
+	if(sides)
+	{
+		// 栏底淡晕（屏幕坐标）、“心法”“法宝”段名条（左栏坐标）、修士卡文字描边
+		for(const auto & wash : config["wash"].Vector())
+			washes.push_back({load(wash["image"]), WidgetLayout::point(wash, Point())});
+		for(const auto & caption : center["sideCaptions"].Vector())
+			sideCaptions.push_back({load(caption["image"]), pos.topLeft() + WidgetLayout::point(caption, Point())});
+		if(!heroConfig["halo"].isNull())
+			textHalo = BattleDeskJson::color(heroConfig["halo"], ColorRGBA(0, 0, 0));
+		buildPassives();
+	}
+
+	if(heroCard)
+	{
+		state = readHeroState();
+		applyHeroState();
+	}
+}
+
+void BattleDesk::buildHeroCard()
+{
+	OBJECT_CONSTRUCTION;
+	const auto & heroConfig = config["hero"];
 
 	hero = owner.getBattle()->battleGetMyHero();
 
@@ -337,9 +411,7 @@ BattleDesk::BattleDesk(BattleInterface & owner, const JsonNode & config)
 		portraitFrame = std::make_shared<CPicture>(ImagePath::fromJson(heroConfig["frameImage"]), frameRect.topLeft());
 	heroDecor = InkHud::Sprite::read(heroConfig["decor"]).create();
 	if(heroConfig["tag"]["image"].isString())
-		tagImage = load(heroConfig["tag"]["image"]);
-	if(center["captions"]["line"].isString())
-		captionLine = load(center["captions"]["line"]);
+		tagImage = ENGINE->renderHandler().loadImage(ImagePath::fromJson(heroConfig["tag"]["image"]), EImageBlitMode::COLORKEY);
 
 	// 道心、气运小印：位置在 layoutStats 里按攻防法识一行的宽度定
 	sealMorale = std::make_shared<CAnimImage>(AnimationPath::fromJson(heroConfig["sealMorale"]), 0);
@@ -354,17 +426,61 @@ BattleDesk::BattleDesk(BattleInterface & owner, const JsonNode & config)
 	hpArea->pos = Rect(pos.x + barX, pos.y + heroConfig["hpY"].Integer(), bar.x, bar.y);
 	manaArea = std::make_shared<CHoverableArea>();
 	manaArea->pos = Rect(pos.x + barX, pos.y + heroConfig["manaY"].Integer(), bar.x, bar.y);
+}
 
-	for(int i = 0; i < artifactSlots; i++)
+void BattleDesk::buildPassives()
+{
+	OBJECT_CONSTRUCTION;
+	passiveParts.clear();
+	const auto & node = config["center"]["passives"];
+	if(!sides || !node.isStruct())
+		return;
+
+	// 心法格（被动功法）：按解锁表排位（同修士窗口的被动格），已领悟的圆裁图标 + 泥金八角框，未领悟暗框，多出来的格空着
+	const auto slots = CultivationUI::techniqueSlots(hero);
+	const Point origin = WidgetLayout::point(node, Point());
+	const Point size = BattleDeskJson::point(node["size"]);
+	const Rect iconRect = BattleDeskJson::rect(node["icon"]);
+	const int pitch = node["pitch"].Integer();
+	const int count = node["count"].Integer();
+	for(int i = 0; i < count; i++)
 	{
-		auto area = std::make_shared<CHoverableArea>();
-		area->pos = Rect(pos.x + centerX + slots.x + spellSlots * pitch + artifactGap + i * pitch, pos.y + slots.y, slots.w, slots.h);
-		area->hoverText = deskText("artifactSoon");
-		artifactAreas.push_back(area);
-	}
+		const Point at = origin + Point(i * pitch, 0);
+		const bool exists = i < static_cast<int>(slots.passive.size()) && slots.passive[i].skill != SecondarySkill::NONE;
+		const bool learned = exists && slots.passive[i].learned;
+		if(learned)
+		{
+			auto icon = ENGINE->renderHandler().loadImage(AnimationPath::builtin("SECSK82"), slots.passive[i].skill.toSkill()->getIconIndex(0), 0, EImageBlitMode::COLORKEY);
+			passiveParts.push_back(std::make_shared<CCoverImage>(icon, Rect(at + iconRect.topLeft(), iconRect.dimensions()), true));
+		}
+		passiveParts.push_back(std::make_shared<CPicture>(ImagePath::fromJson(learned ? node["frame"] : node["frameLocked"]), at));
+		// 未领悟：格里写解锁境界（同修士窗口的“金丹领悟”格），passives.lockedText 给字体、颜色
+		if(exists && !learned && node["lockedText"].isStruct())
+		{
+			const auto & lockedText = node["lockedText"];
+			passiveParts.push_back(std::make_shared<CLabel>(at.x + size.x / 2, at.y + size.y / 2, WidgetLayout::font(lockedText["font"], FONT_SMALL), ETextAlignment::CENTER,
+				WidgetLayout::color(lockedText["color"], Colors::WHITE), CultivationUI::realmName(slots.passive[i].realm)));
+		}
 
-	state = readHeroState();
-	applyHeroState();
+		if(!exists)
+		{
+			passiveParts.push_back(std::make_shared<CInkHotspot>(Rect(at, size), nullptr, nullptr, configText(node["emptyHint"])));
+			continue;
+		}
+		const SecondarySkill skill = slots.passive[i].skill;
+		std::string hint = skill.toSkill()->getNameTranslated();
+		std::string popup = skill.toSkill()->getDescriptionTranslated(MasteryLevel::BASIC);
+		if(!learned)
+		{
+			const std::string realm = CultivationUI::realmName(slots.passive[i].realm);
+			hint += boost::str(boost::format(configText(node["lockedHint"])) % realm);
+			popup += "\n\n" + boost::str(boost::format(configText(node["lockedHint"])) % realm);
+		}
+		passiveParts.push_back(std::make_shared<CInkHotspot>(Rect(at, size), nullptr, [skill, popup]()
+		{
+			CRClickPopup::createAndPush(popup, std::make_shared<CComponent>(ComponentType::SEC_SKILL, skill, MasteryLevel::BASIC));
+		}, hint));
+	}
 }
 
 void BattleDesk::buildInkPortrait()
@@ -402,7 +518,30 @@ void BattleDesk::buildInkPortrait()
 
 Point BattleDesk::rightPanelPosition() const
 {
+	// 两侧布局：右下角一块（right.width × right.height），四枚圆章按它摆；right.anchor 为 "left" 时放左下角
+	if(sides)
+	{
+		const Point screen = ENGINE->screenDimensions();
+		const int x = config["right"]["anchor"].String() == "left" ? 0 : screen.x - rightWidth;
+		return Point(x, screen.y - config["right"]["height"].Integer());
+	}
 	return Point(pos.right() - rightWidth, pos.y);
+}
+
+int BattleDesk::queueBottom() const
+{
+	const int screenBottom = ENGINE->screenDimensions().y;
+	if(!sides)
+		return screenBottom - config["height"].Integer();
+	if(config["right"]["anchor"].String() == "left")
+		return screenBottom - config["queue"]["bottom"].Integer();
+	return rightPanelPosition().y;
+}
+
+void BattleDesk::paintOnLayer(Canvas & to) const
+{
+	for(const auto & wash : washes)
+		to.draw(wash.image, wash.at);
 }
 
 Point BattleDesk::bookPosition() const
@@ -431,6 +570,9 @@ Point BattleDesk::systemKeysPosition() const
 
 Rect BattleDesk::statusArea() const
 {
+	// 两侧布局：悬停说明在左栏最下面（desk.status，左栏坐标）
+	if(sides)
+		return BattleDeskJson::rect(config["status"]) + pos.topLeft();
 	const auto & center = config["center"];
 	const Rect slots = BattleDeskJson::rect(center["slots"]);
 	const int top = slots.bottom() + 2;
@@ -441,6 +583,8 @@ Rect BattleDesk::statusArea() const
 
 Rect BattleDesk::portraitArea() const
 {
+	if(sides)
+		return Rect(); // 左栏不压格子
 	const Rect frame = BattleDeskJson::rect(config["hero"]["portraitFrame"]);
 	return Rect(pos.x + frame.x, pos.y + frame.y, frame.w, -frame.y);
 }
@@ -519,7 +663,8 @@ void BattleDesk::layoutStats()
 	}
 
 	// 一行连两枚小印要放进修士卡（再往右是段间竖线）：放不下先收紧两组之间的间隔，最少 3；还放不下（数值很大）小印压一点字
-	const int textX = heroConfig["textX"].Integer();
+	// 两侧布局四维写在头像下面一整行（hero.statsX），不跟名字对齐
+	const int textX = heroConfig["statsX"].isNumber() ? static_cast<int>(heroConfig["statsX"].Integer()) : static_cast<int>(heroConfig["textX"].Integer());
 	const int seal = heroConfig["seal"].Integer();
 	const int sealsWidth = sealGaps.x + 2 * seal + sealGaps.y;
 	const int rightLimit = leftWidth - 6;
@@ -561,6 +706,8 @@ void BattleDesk::tick(uint32_t msPassed)
 void BattleDesk::refresh()
 {
 	sinceRefresh = 0;
+	if(!heroCard)
+		return;
 
 	// 热座对战：当前操作的一方换了，修士卡换人
 	const auto * current = owner.getBattle()->battleGetMyHero();
@@ -573,6 +720,7 @@ void BattleDesk::refresh()
 		portrait->visible = hero != nullptr && !config["hero"]["faceDir"].isString();
 		if(config["hero"]["faceDir"].isString())
 			buildInkPortrait();
+		buildPassives();
 	}
 
 	auto fresh = readHeroState();
@@ -627,28 +775,78 @@ void BattleDesk::drawCaption(Canvas & to, const Point & at, const std::string & 
 	}
 }
 
+void BattleDesk::drawCaptionBeside(Canvas & to, int right, int width, int middleY, const std::string & text) const
+{
+	const auto & node = config["center"]["captions"];
+	const EFonts font = WidgetLayout::font(node["font"], FONT_MEDIUM);
+	const auto & fontRenderer = ENGINE->renderHandler().loadFont(font);
+	const auto color = WidgetLayout::color(node["color"], ColorRGBA(214, 168, 106));
+
+	// 按 UTF-8 拆成单字，跳过排版用的半角 / 全角空格（译文“法 宝”）
+	std::vector<std::string> glyphs;
+	for(size_t i = 0; i < text.size();)
+	{
+		const size_t size = std::max<size_t>(1, TextOperations::getUnicodeCharacterSize(text[i]));
+		const std::string glyph = text.substr(i, size);
+		if(glyph != " " && glyph != "\u3000")
+			glyphs.push_back(glyph);
+		i += size;
+	}
+	if(glyphs.empty())
+		return;
+
+	const int step = static_cast<int>(fontRenderer->getLineHeight());
+	const int x = right - width / 2;
+	int y = middleY - step * (static_cast<int>(glyphs.size()) - 1) / 2;
+	for(const auto & glyph : glyphs)
+	{
+		to.drawText(Point(x, y), font, color, ETextAlignment::CENTER, glyph);
+		y += step;
+	}
+}
+
+void BattleDesk::drawText(Canvas & to, const Point & leftCenter, EFonts font, const ColorRGBA & color, const std::string & text) const
+{
+	// 两侧布局的深字直接写在战场底图上：先在八个方向描一圈浅晕（hero.halo），再写字
+	if(textHalo)
+	{
+		static const std::array<Point, 8> around = {Point(-1, -1), Point(0, -1), Point(1, -1), Point(-1, 0), Point(1, 0), Point(-1, 1), Point(0, 1), Point(1, 1)};
+		for(const auto & offset : around)
+			BattleDeskDraw::textLeftCentered(to, leftCenter + offset, font, *textHalo, text);
+	}
+	BattleDeskDraw::textLeftCentered(to, leftCenter, font, color, text);
+}
+
 void BattleDesk::showAll(Canvas & to)
 {
+	if(sides && !ENGINE->screenHandler().isGpuRenderingEnabled())
+		paintOnLayer(to);
+	for(const auto & caption : sideCaptions)
+		to.draw(caption.image, caption.at);
+
 	// 纸：平铺宣纸黄
 	const Point tile = paper->dimensions();
-	for(int x = 0; x < pos.w; x += tile.x)
-		to.draw(paper, Point(pos.x + x, pos.y), Rect(0, 0, std::min(tile.x, pos.w - x), std::min(tile.y, pos.h)));
+	if(!sides)
+	{
+		for(int x = 0; x < pos.w; x += tile.x)
+			to.draw(paper, Point(pos.x + x, pos.y), Rect(0, 0, std::min(tile.x, pos.w - x), std::min(tile.y, pos.h)));
 
-	// 上沿织锦带（带投影）、下沿细带
-	const Point top = bandTop->dimensions();
-	for(int x = 0; x < pos.w; x += top.x)
-		to.draw(bandTop, Point(pos.x + x, pos.y), Rect(0, 0, std::min(top.x, pos.w - x), top.y));
-	const Point bottom = bandBottom->dimensions();
-	for(int x = 0; x < pos.w; x += bottom.x)
-		to.draw(bandBottom, Point(pos.x + x, pos.bottom() - bottom.y), Rect(0, 0, std::min(bottom.x, pos.w - x), bottom.y));
+		// 上沿织锦带（带投影）、下沿细带
+		const Point top = bandTop->dimensions();
+		for(int x = 0; x < pos.w; x += top.x)
+			to.draw(bandTop, Point(pos.x + x, pos.y), Rect(0, 0, std::min(top.x, pos.w - x), top.y));
+		const Point bottom = bandBottom->dimensions();
+		for(int x = 0; x < pos.w; x += bottom.x)
+			to.draw(bandBottom, Point(pos.x + x, pos.bottom() - bottom.y), Rect(0, 0, std::min(bottom.x, pos.w - x), bottom.y));
 
-	// 段间竖线：在两条带之间上下居中
-	const int dividerHeight = config["dividerHeight"].Integer();
-	const int bandTopHeight = 8;
-	const int dividerY = pos.y + bandTopHeight + (pos.h - bandTopHeight - bottom.y - dividerHeight) / 2;
-	const int dividerHalf = divider->dimensions().x / 2;
-	to.draw(divider, Point(pos.x + leftWidth - dividerHalf, dividerY));
-	to.draw(divider, Point(pos.right() - rightWidth - dividerHalf, dividerY));
+		// 段间竖线：在两条带之间上下居中
+		const int dividerHeight = config["dividerHeight"].Integer();
+		const int bandTopHeight = 8;
+		const int dividerY = pos.y + bandTopHeight + (pos.h - bandTopHeight - bottom.y - dividerHeight) / 2;
+		const int dividerHalf = divider->dimensions().x / 2;
+		to.draw(divider, Point(pos.x + leftWidth - dividerHalf, dividerY));
+		to.draw(divider, Point(pos.right() - rightWidth - dividerHalf, dividerY));
+	}
 
 	// 修士卡文字与两条
 	const auto & heroConfig = config["hero"];
@@ -658,13 +856,14 @@ void BattleDesk::showAll(Canvas & to)
 	{
 		const int nameY = pos.y + heroConfig["nameY"].Integer();
 		const EFonts nameFont = WidgetLayout::font(heroConfig["nameFont"], FONT_MEDIUM);
-		BattleDeskDraw::textLeftCentered(to, Point(textX, nameY), nameFont, BattleDeskJson::color(colors["name"], ColorRGBA(42, 38, 32)), state.name);
+		drawText(to, Point(textX, nameY), nameFont, BattleDeskJson::color(colors["name"], ColorRGBA(42, 38, 32)), state.name);
 		const int nameWidth = ENGINE->renderHandler().loadFont(nameFont)->getStringWidth(state.name);
 		const auto & tag = heroConfig["tag"];
 		if(tagImage)
 		{
-			// 水墨书案：名字后一枚流派签（毛笔色块 + 居中流派名）
-			const Point tagAt(textX + nameWidth + tag["gap"].Integer(), pos.y + tag["y"].Integer());
+			// 水墨书案：名字后一枚流派签（毛笔色块 + 居中流派名）；两侧布局给了 tag.x 时签放在名字下面（左栏坐标）
+			const Point tagAt = tag["x"].isNumber() ? pos.topLeft() + Point(tag["x"].Integer(), tag["y"].Integer())
+				: Point(textX + nameWidth + tag["gap"].Integer(), pos.y + tag["y"].Integer());
 			to.draw(tagImage, tagAt);
 			to.drawText(tagAt + tagImage->dimensions() / 2, WidgetLayout::font(tag["font"], FONT_TINY), WidgetLayout::color(tag["color"], Colors::WHITE),
 				ETextAlignment::CENTER, InkHud::heroSchoolText(hero));
@@ -674,20 +873,30 @@ void BattleDesk::showAll(Canvas & to)
 
 		// 水墨书案：条往右挪（左边是底图上的“气血”“灵力”），数值写在条右边；原样式数值写在条中间
 		const int barX = textX + heroConfig["barX"].Integer();
-		const bool valueRight = heroConfig["value"].isStruct();
+		const bool valueInside = heroConfig["value"]["inside"].Bool();
+		const bool valueRight = heroConfig["value"].isStruct() && !valueInside;
 		const int valueX = barX + barTrack->dimensions().x + heroConfig["value"]["gap"].Integer();
 		const int valueDy = barTrack->dimensions().y / 2;
 		const int hpY = pos.y + heroConfig["hpY"].Integer();
 		const int manaY = pos.y + heroConfig["manaY"].Integer();
+		// 条里写的字：原样式“气血 a/b”，两侧布局（value.inside）只写“a / b”，数值在条右边时条里不写
+		const auto barLabel = [&](const std::string & key, int64_t value, int64_t maximum) -> std::string
+		{
+			if(valueRight)
+				return "";
+			if(valueInside)
+				return std::to_string(value) + " / " + std::to_string(maximum);
+			return boost::str(boost::format(deskText(key)) % value % maximum);
+		};
 		if(state.hasBody)
 		{
-			drawBar(to, Point(barX, hpY), barHp, state.hp, state.hpMax, valueRight ? "" : boost::str(boost::format(deskText("hp")) % state.hp % state.hpMax));
+			drawBar(to, Point(barX, hpY), barHp, state.hp, state.hpMax, barLabel("hp", state.hp, state.hpMax));
 			if(valueRight)
 				drawBarValue(to, Point(valueX, hpY + valueDy), state.hp, state.hpMax);
 		}
 		else
 			to.draw(barTrack, Point(barX, hpY));
-		drawBar(to, Point(barX, manaY), barMana, state.mana, state.manaMax, valueRight ? "" : boost::str(boost::format(deskText("mana")) % state.mana % state.manaMax));
+		drawBar(to, Point(barX, manaY), barMana, state.mana, state.manaMax, barLabel("mana", state.mana, state.manaMax));
 		if(valueRight)
 			drawBarValue(to, Point(valueX, manaY + valueDy), state.mana, state.manaMax);
 
@@ -701,7 +910,7 @@ void BattleDesk::showAll(Canvas & to)
 			const size_t stat = i / 2;
 			const bool label = i % 2 == 0;
 			const auto color = label && stat < statColors.size() ? BattleDeskJson::color(statColors[stat], statsColor) : statsColor;
-			BattleDeskDraw::textLeftCentered(to, Point(pos.x + x, statsY), WidgetLayout::font(heroConfig["statsFont"], FONT_SMALL), color, text);
+			drawText(to, Point(pos.x + x, statsY), WidgetLayout::font(heroConfig["statsFont"], FONT_SMALL), color, text);
 		}
 	}
 
@@ -711,7 +920,17 @@ void BattleDesk::showAll(Canvas & to)
 	const int pitch = center["pitch"].Integer();
 	const int artifactX = pos.x + centerX + slots.x + spellSlots * pitch + center["artifactGap"].Integer();
 	for(int i = 0; i < artifactSlots; i++)
-		to.draw(i < static_cast<int>(artifactImages.size()) ? artifactImages[i] : artifactSlot, Point(artifactX + i * pitch, pos.y + slots.y));
+	{
+		const Point at = sides ? pos.topLeft() + BattleDeskJson::point(center["artifactRow"]) + Point(i * center["artifactPitch"].Integer(), 0)
+			: Point(artifactX + i * pitch, pos.y + slots.y);
+		to.draw(i < static_cast<int>(artifactImages.size()) ? artifactImages[i] : artifactSlot, at);
+	}
+	if(sides)
+	{
+		// 两侧布局的段名是图（sideCaptions），不画原来的段名与提示
+		CIntObject::showAll(to);
+		return;
+	}
 
 	const auto & captions = center["captions"];
 	if(captions.isStruct())
@@ -729,7 +948,14 @@ void BattleDesk::showAll(Canvas & to)
 		else if(spellSlots > 0)
 			drawCaption(to, Point(pos.x + centerX + slots.x, captionY), deskText("spells"), lineRight);
 		if(artifactSlots > 0)
-			drawCaption(to, Point(artifactX, captionY), deskText("artifacts"), lineRight);
+		{
+			// 一行紧凑书案：“法宝”竖排在法宝格左边（artifactGap 里留了这一列）；否则横写在格子上方
+			const auto & beside = captions["beside"];
+			if(beside.isStruct())
+				drawCaptionBeside(to, artifactX - beside["gap"].Integer(), beside["width"].Integer(), pos.y + slots.y + slots.h / 2, deskText("artifacts"));
+			else
+				drawCaption(to, Point(artifactX, captionY), deskText("artifacts"), lineRight);
+		}
 	}
 	const auto & hint = config["right"]["hint"];
 	if(hint.isStruct())

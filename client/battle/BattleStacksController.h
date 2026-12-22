@@ -29,6 +29,7 @@ class BattleAnimation;
 class CreatureAnimation;
 class BattleAnimation;
 class BattleRenderer;
+class BattleScene;
 class IImage;
 class CAnimation;
 
@@ -111,6 +112,8 @@ class BattleStacksController
 	void showUnitBars(Canvas & canvas, const CStack * stack);
 	void showUnitBarsStacked(Canvas & canvas, const CStack * stack, const Point & center);
 	BattleHex getStackCurrentPosition(const CStack * stack) const;
+	/// 单位脚下所占格的中心（平面坐标），走动、飞行时跟着动画位移
+	Point unitGroundCenter(const CStack * stack) const;
 
 	void lockStackAmountBox(const CStack * stack);
 	void unlockStackAmountBox(uint32_t stackID);
@@ -128,6 +131,8 @@ class BattleStacksController
 	void updateBattleAnimations(uint32_t msPassed);
 
 	std::vector<const CStack *> selectHoveredStacks();
+	/// 2026-12-19 人数牌按行画时要提到最上层的兵：指到的兵（脚下那格或出手顺序头像），本方回合再加攻击 / 法术会波及的兵
+	std::vector<const CStack *> amountLiftedStacks();
 
 	bool shouldAttackFacingRight(const CStack * attacker, const CStack * defender);
 
@@ -163,6 +168,14 @@ public:
 	void updateHoveredStacks();
 
 	void collectRenderableObjects(BattleRenderer & renderer);
+
+	/// 单位画布里脚底所在的行（450×400 的画布，兵种出图时脚底都对在这一行）：单位位置加上它就是脚踩在平面第几行
+	static constexpr int unitFootY = 254;
+
+	/// 2.5D 场景：活着的单位投在地上的影子（画进场景的影子画布）
+	void showShadows(Canvas & canvas);
+	/// 2.5D 场景：脚下一团淡墨，人才像踩在地上
+	void showContactShadows(BattleScene & scene);
 
 	/// Adds new color filter effect targeting stack
 	/// Effect will last as long as stack is affected by specified spell (unless effect is persistent)

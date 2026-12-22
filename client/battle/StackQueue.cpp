@@ -19,24 +19,33 @@
 #include "BattleStacksController.h"
 
 #include "../GameEngine.h"
+#include "../GameInstance.h"
 #include "../gui/WindowHandler.h"
 #include "render/Canvas.h"
 #include "render/IFont.h"
+#include "render/IImage.h"
 #include "render/IRenderHandler.h"
+#include "render/IScreenHandler.h"
 #include "../widgets/GraphicalPrimitiveCanvas.h"
 #include "../widgets/Images.h"
 #include "../widgets/WidgetLayout.h"
 #include "../adventureMap/InkHud.h"
 #include "../widgets/TextControls.h"
 #include "../windows/CCreatureWindow.h"
+#include "../windows/CMessage.h"
 #include "../windows/InfoWindows.h"
 
 #include "../../lib/CConfigHandler.h"
+#include "../../lib/CCreatureHandler.h"
 #include "../../lib/CStack.h"
 #include "../../lib/GameLibrary.h"
+#include "../../lib/IBonusTypeHandler.h"
+#include "../../lib/bonuses/BonusSelector.h"
+#include "../../lib/spells/CSpellHandler.h"
 #include "../../lib/texts/CGeneralTextHandler.h"
 #include "../../lib/battle/CPlayerBattleCallback.h"
 #include "../../lib/mapObjects/CGTownInstance.h"
+#include "../../lib/mapObjects/CGHeroInstance.h"
 #include "../../lib/texts/TextOperations.h"
 
 StackQueue::StackQueue(bool Embedded, BattleInterface & owner)
@@ -117,6 +126,8 @@ StackQueue::StackQueue(BattleInterface & owner, const JsonNode & queue, int left
 		leaveMs = std::max<int>(1, slide["leaveMs"].Integer());
 	if(slide["moveMs"].isNumber())
 		moveMs = std::max<int>(1, slide["moveMs"].Integer());
+	for(const auto & paper : queue["unitCard"]["papers"].Vector())
+		unitCardPapers.push_back(ENGINE->renderHandler().loadImage(ImagePath::fromJson(paper), EImageBlitMode::COLORKEY));
 	addUsedEvents(TIME);
 }
 
@@ -347,6 +358,157 @@ void StackQueue::tick(uint32_t msPassed)
 	}
 	if(finishedLeaving)
 		vstd::erase_if(deskItems, [](const DeskItem & item){ return item.leaving && item.duration == 0; });
+	updateUnitCard(msPassed);
+}
+
+std::string StackQueue::unitName(const battle::Unit * unit) const
+{
+	// 修士肉身（指挥官格）写修士本名。战斗界面自己记着两边修士（玩家视角的 battleGetFightingHero 拿不到对手）
+	if(unit->unitSlot() == SlotID::COMMANDER_SLOT_PLACEHOLDER && !unit->isClone())
+		if(const auto * hero = unit->unitSide() == BattleSide::ATTACKER ? owner.attackingHeroInstance : owner.defendingHeroInstance)
+			return GAME->translator().translate(hero->getNameTextID());
+	const auto * creature = unit->creatureId().toCreature();
+	return creature ? creature->getNameSingularTranslated() : "";
+}
+
+void StackQueue::updateUnitCard(uint32_t msPassed)
+{
+	if(unitCardPapers.empty())
+		return;
+
+	const auto hovered = std::find_if(deskItems.begin(), deskItems.end(), [](const DeskItem & item){ return item.box && !item.leaving && item.box->isHovered(); });
+	const auto id = hovered != deskItems.end() ? hovered->box->getBoundUnitID() : std::nullopt;
+	const auto * stack = id ? owner.getBattle()->battleGetStackByID(*id, false) : nullptr;
+	if(!stack)
+	{
+		unitCard.unitId.reset();
+		return;
+	}
+
+	static constexpr int rereadMs = 250;
+	unitCard.avatar = hovered->box->pos;
+	unitCard.sinceRead += static_cast<int>(msPassed);
+	if(unitCard.unitId == id && unitCard.sinceRead < rereadMs)
+		return;
+	unitCard.unitId = id;
+	unitCard.sinceRead = 0;
+	readUnitCard(stack);
+}
+
+void StackQueue::readUnitCard(const CStack * stack)
+{
+	const auto text = [](const std::string & key){ return LIBRARY->generaltexth->translate(key); };
+	const auto ratio = [](int64_t value, int64_t maximum){ return std::to_string(value) + "/" + std::to_string(maximum); };
+
+	// 数值算法、叫法和右键兵种窗一致（vcmi.inkCreature.stat.*）
+	const bool body = stack->unitSlot() == SlotID::COMMANDER_SLOT_PLACEHOLDER && !stack->isClone();
+	const auto * hero = body ? stack->getMyHero() : nullptr;
+	const bool shooter = stack->isShooter();
+	const int minDamage = stack->getMinDamage(shooter);
+	const int maxDamage = stack->getMaxDamage(shooter);
+
+	unitCard.name = unitName(stack);
+	unitCard.realm = hero ? InkHud::heroRealmText(hero) : "";
+	unitCard.ally = stack->unitSide() == owner.getBattle()->battleGetMySide();
+	unitCard.cells.clear();
+	if(!body)
+		unitCard.cells.emplace_back(text("cultivation.battleDesk.card.count"), std::to_string(stack->getCount()));
+	unitCard.cells.emplace_back(text("vcmi.inkCreature.stat.health"), ratio(stack->getFirstHPleft(), stack->getMaxHealth()));
+	if(hero)
+		unitCard.cells.emplace_back(text("vcmi.inkCreature.stat.mana"), ratio(hero->mana, hero->manaLimit()));
+	unitCard.cells.emplace_back(text("vcmi.inkCreature.stat.attack"), std::to_string(stack->getAttack(shooter)));
+	unitCard.cells.emplace_back(text("vcmi.inkCreature.stat.defense"), std::to_string(stack->getDefense(shooter)));
+	unitCard.cells.emplace_back(text("vcmi.inkCreature.stat.damage"), minDamage == maxDamage ? std::to_string(minDamage) : std::to_string(minDamage) + "–" + std::to_string(maxDamage));
+	unitCard.cells.emplace_back(text("vcmi.inkCreature.stat.speed"), std::to_string(stack->getMovementRange()));
+	unitCard.status = statusLines(stack);
+}
+
+std::vector<std::string> StackQueue::statusLines(const CStack * stack) const
+{
+	std::vector<std::string> names;
+	const auto add = [&names](const std::string & name, int turns)
+	{
+		const std::string entry = turns > 0 ? name + " " + std::to_string(turns) : name;
+		if(!name.empty() && !vstd::contains(names, entry))
+			names.push_back(entry);
+	};
+
+	if(stack->defended())
+		add(LIBRARY->generaltexth->translate("cultivation.battleDesk.card.defending"), 0);
+
+	// 功法、招式、丹符留下的限时加成（护盾、破绽、剑痕……）：说明开头的 {名目} 或第一行就是名字
+	for(const auto & bonus : *stack->getBonuses(Selector::all))
+	{
+		if(bonus->hidden || !(bonus->duration & BonusDuration::N_TURNS) || bonus->turnsRemain <= 0 || bonus->source == BonusSource::SPELL_EFFECT)
+			continue;
+		const std::string full = bonus->description.empty() ? LIBRARY->getBth()->bonusToString(bonus, stack) : bonus->description.toString(&GAME->translator());
+		const bool braced = !full.empty() && full.front() == '{';
+		const size_t start = braced ? 1 : 0;
+		add(full.substr(start, full.find(braced ? '}' : '\n') - start), bonus->turnsRemain);
+	}
+	for(const SpellID effect : stack->activeSpells())
+	{
+		const auto bonuses = stack->getBonuses(Selector::source(BonusSource::SPELL_EFFECT, BonusSourceID(effect)));
+		add(effect.toSpell()->getNameTranslated(), bonuses->empty() ? 0 : bonuses->front()->turnsRemain);
+	}
+	if(names.empty())
+		return {};
+
+	const auto & node = deskStyle["unitCard"]["status"];
+	auto lines = CMessage::breakText(boost::algorithm::join(names, "、"), node["w"].Integer(), WidgetLayout::font(node["font"], FONT_SMALL));
+	// 墨纸最多留得下 papers − 1 行，再多的看右键详情
+	const size_t limit = unitCardPapers.size() - 1;
+	if(lines.size() > limit)
+	{
+		lines.resize(limit);
+		if(!lines.empty())
+			lines.back() += "…";
+	}
+	return lines;
+}
+
+void StackQueue::paintUnitCard(Canvas & to) const
+{
+	if(!unitCard.unitId || unitCardPapers.empty())
+		return;
+
+	const auto & style = deskStyle["unitCard"];
+	const auto & paper = unitCardPapers[std::min(unitCard.status.size(), unitCardPapers.size() - 1)];
+	const Point size = paper->dimensions();
+	const int screenHeight = ENGINE->screenDimensions().y;
+	const Point at(unitCard.avatar.x - static_cast<int>(style["gap"].Integer()) - size.x,
+				   std::clamp(unitCard.avatar.center().y - size.y / 2, 0, std::max(0, screenHeight - size.y)));
+	to.draw(paper, at);
+
+	const auto write = [&](const JsonNode & node, const Point & leftCenter, const std::string & text, const std::string & colorKey = "color") -> int
+	{
+		const EFonts font = WidgetLayout::font(node["font"], FONT_SMALL);
+		BattleDeskDraw::textLeftCentered(to, at + leftCenter, font, WidgetLayout::color(node[colorKey], Colors::WHITE), text);
+		return static_cast<int>(ENGINE->renderHandler().loadFont(font)->getStringWidth(text));
+	};
+
+	const auto & name = style["name"];
+	const Point nameAt = WidgetLayout::point(name, Point());
+	const int nameWidth = write(name, nameAt, unitCard.name);
+	write(style["realm"], Point(nameAt.x + nameWidth + static_cast<int>(style["realm"]["gap"].Integer()), style["realm"]["y"].Integer()), unitCard.realm);
+	// 哪一方，右对齐
+	const auto & side = style["side"];
+	const std::string sideText = LIBRARY->generaltexth->translate(unitCard.ally ? "cultivation.battleResult.ours" : "cultivation.battleResult.enemy");
+	const int sideWidth = static_cast<int>(ENGINE->renderHandler().loadFont(WidgetLayout::font(side["font"], FONT_SMALL))->getStringWidth(sideText));
+	write(side, Point(side["right"].Integer() - sideWidth, side["y"].Integer()), sideText, unitCard.ally ? "ally" : "enemy");
+
+	const auto & cells = style["cells"];
+	const auto & columns = cells["x"].Vector();
+	for(size_t i = 0; i < unitCard.cells.size() && !columns.empty(); ++i)
+	{
+		const Point cell(columns[i % columns.size()].Integer(), cells["y"].Integer() + static_cast<int>(i / columns.size()) * cells["step"].Integer());
+		write(cells, cell, unitCard.cells[i].first, "label");
+		write(cells, cell + Point(cells["valueDx"].Integer(), 0), unitCard.cells[i].second, "value");
+	}
+
+	const auto & status = style["status"];
+	for(size_t line = 0; line < unitCard.status.size(); ++line)
+		write(status, Point(status["x"].Integer(), status["y"].Integer() + static_cast<int>(line) * status["step"].Integer()), unitCard.status[line]);
 }
 
 void StackQueue::show(Canvas & to)
@@ -355,6 +517,8 @@ void StackQueue::show(Canvas & to)
 	if(embedded && owner.fieldController && pos.intersectionTest(owner.fieldController->erasedEachFrame()))
 		showAll(to);
 	CIntObject::show(to);
+	if(!ENGINE->screenHandler().isGpuRenderingEnabled())
+		paintUnitCard(to);
 }
 
 void StackQueue::update()
@@ -456,6 +620,15 @@ StackQueue::StackBox::StackBox(StackQueue * owner, bool large)
 	roundRect->disable();
 }
 
+Point StackQueue::StackBox::inkFaceSize() const
+{
+	const auto & style = owner->deskStyle;
+	const auto & face = style["ink"][largeCard ? "faceActive" : "face"];
+	if(face.isNumber())
+		return Point(face.Integer(), face.Integer());
+	return BattleDeskJson::point(largeCard ? style["cardActive"] : style["card"]);
+}
+
 void StackQueue::StackBox::buildInk()
 {
 	OBJECT_CONSTRUCTION;
@@ -466,14 +639,18 @@ void StackQueue::StackBox::buildInk()
 	inkFace.reset();
 	inkRing.reset();
 	inkActive.reset();
+	inkName.reset();
 
 	const auto & style = owner->deskStyle;
 	const auto & ink = style["ink"];
-	const Point size = BattleDeskJson::point(largeCard ? style["cardActive"] : style["card"]);
-	pos.w = size.x;
-	pos.h = size.y;
+	const Point card = BattleDeskJson::point(largeCard ? style["cardActive"] : style["card"]);
+	pos.w = card.x;
+	pos.h = card.y;
 	if(!boundUnitID)
 		return;
+	// 头像（两侧布局卡片更宽，头像只占左边一块，竖直居中）
+	const Point size = inkFaceSize();
+	const Point faceAt(0, (card.y - size.y) / 2);
 
 	const int inset = ink["faceInset"].Integer();
 	std::shared_ptr<IImage> face;
@@ -482,21 +659,44 @@ void StackQueue::StackBox::buildInk()
 	if(!face)
 		face = ENGINE->renderHandler().loadImage(AnimationPath::builtin("CPRSMALL"), iconFrame, iconGroup, EImageBlitMode::COLORKEY);
 	background = InkHud::Sprite::read(ink["under"]).create();
-	inkFace = std::make_shared<CCoverImage>(face, Rect(inset, inset, size.x - 2 * inset, size.y - 2 * inset), true);
+	inkFace = std::make_shared<CCoverImage>(face, Rect(faceAt.x + inset, faceAt.y + inset, size.x - 2 * inset, size.y - 2 * inset), true);
 
 	// 环色分敌我（不分攻守）：己方青绿、对方朱红
 	const bool ally = unitSide == owner->owner.getBattle()->battleGetMySide();
 	const auto & ringNode = ink[largeCard ? (ally ? "allyRingActive" : "enemyRingActive") : (ally ? "allyRing" : "enemyRing")];
 	if(ringNode.isString())
-		inkRing = std::make_shared<CPicture>(ImagePath::fromJson(ringNode), Point(0, 0));
+		inkRing = std::make_shared<CPicture>(ImagePath::fromJson(ringNode), faceAt);
 	if(largeCard && ink["activeRing"].isStruct())
 	{
-		inkActive = std::make_shared<CPicture>(ImagePath::fromJson(ink["activeRing"]["image"]), WidgetLayout::point(ink["activeRing"], Point()));
+		inkActive = std::make_shared<CPicture>(ImagePath::fromJson(ink["activeRing"]["image"]), faceAt + WidgetLayout::point(ink["activeRing"], Point()));
 	}
 
+	// 当前出手的大卡可另给 xActive / yActive
+	const auto coord = [this](const JsonNode & node, const std::string & key)
+	{
+		return static_cast<int>(largeCard && node[key + "Active"].isNumber() ? node[key + "Active"].Integer() : node[key].Integer());
+	};
+	const auto & labelNode = ink["label"];
 	const auto & amountNode = ink["amount"];
-	amount = std::make_shared<CLabel>(size.x + amountNode["x"].Integer(), size.y + amountNode["y"].Integer(), WidgetLayout::font(amountNode["font"], FONT_SMALL),
-		ETextAlignment::BOTTOMRIGHT, WidgetLayout::color(amountNode["color"], Colors::WHITE), amountText);
+	if(labelNode.isStruct() && amountNode["right"].isNumber())
+	{
+		// 修士肉身那张卡写修士本名、不写人数（概念图 r3-1）；名字在 setUnit 里换好
+		if(bodyOfHero)
+			amountText.clear();
+		// 两侧布局：人数和兵名同一行，右对齐在卡片右端（离右边 amount.right）
+		amount = std::make_shared<CLabel>(card.x - amountNode["right"].Integer(), coord(labelNode, "y"), WidgetLayout::font(amountNode["font"], FONT_SMALL),
+			ETextAlignment::CENTERRIGHT, WidgetLayout::color(amountNode["color"], Colors::WHITE), amountText);
+	}
+	else if(amountNode.isStruct())
+		amount = std::make_shared<CLabel>(faceAt.x + size.x + amountNode["x"].Integer(), faceAt.y + size.y + amountNode["y"].Integer(), WidgetLayout::font(amountNode["font"], FONT_SMALL),
+			ETextAlignment::BOTTOMRIGHT, WidgetLayout::color(amountNode["color"], Colors::WHITE), amountText);
+
+	if(labelNode.isStruct())
+	{
+		// 兵名左对齐、竖直居中在 label.y（相对卡片）
+		inkName = std::make_shared<CLabel>(coord(labelNode, "x"), coord(labelNode, "y"), WidgetLayout::font(labelNode["font"], FONT_SMALL), ETextAlignment::CENTERLEFT,
+			WidgetLayout::color(labelNode["color"], Colors::WHITE), nameText);
+	}
 }
 
 void StackQueue::StackBox::buildDesk()
@@ -572,10 +772,14 @@ void StackQueue::StackBox::setUnit(const battle::Unit * unit, size_t turn, std::
 				icon->setFrame(iconFrame, iconGroup);
 			amountText = TextOperations::formatMetric(unit->getCount(), 4);
 			unitSide = unit->unitSide();
+			nameText = owner->unitName(unit); // 只有配了 ink.label 才写在头像旁
+			bodyOfHero = unit->unitSlot() == SlotID::COMMANDER_SLOT_PLACEHOLDER && !unit->isClone();
 		}
 		else
 		{
 			amountText.clear();
+			nameText.clear();
+			bodyOfHero = false;
 			unitSide.reset();
 		}
 		if(owner->deskStyle["ink"].isStruct())
@@ -663,12 +867,34 @@ void StackQueue::StackBox::showAll(Canvas & to)
 	if(owner->desk && owner->deskStyle["ink"].isStruct())
 	{
 		// 水墨样式：阵营已由色环标出；悬停（或战场上悬停到这一队）时压一圈泥金环
-		const auto & hover = owner->deskStyle["ink"]["hoverRing"];
+		const auto & ink = owner->deskStyle["ink"];
+		const auto & hover = ink["hoverRing"];
+		const Point face = inkFaceSize();
+		const Point faceAt = pos.topLeft() + Point(0, (pos.h - face.y) / 2);
 		if(boundUnitID && hover.isString() && vstd::contains(owner->owner.stacksController->getHoveredStacksUnitIds(), *boundUnitID))
 		{
 			auto ring = ENGINE->renderHandler().loadImage(ImagePath::fromJson(hover), EImageBlitMode::COLORKEY);
-			ring->scaleTo(pos.dimensions(), EScalingAlgorithm::BILINEAR);
-			to.draw(ring, pos.topLeft());
+			ring->scaleTo(face, EScalingAlgorithm::BILINEAR);
+			to.draw(ring, faceAt);
+		}
+		// 两侧布局：兵名下一条细血条（剩余气血 / 开战时满员气血），每次画时现读
+		const auto & bar = ink["bar"];
+		if(boundUnitID && bar.isStruct())
+		{
+			const auto * unit = owner->owner.getBattle()->battleGetUnitByID(*boundUnitID);
+			auto track = ENGINE->renderHandler().loadImage(ImagePath::fromJson(bar["track"]), EImageBlitMode::COLORKEY);
+			auto fill = ENGINE->renderHandler().loadImage(ImagePath::fromJson(bar["fill"]), EImageBlitMode::COLORKEY);
+			const int x = largeCard && bar["xActive"].isNumber() ? bar["xActive"].Integer() : bar["x"].Integer();
+			const int y = largeCard && bar["yActive"].isNumber() ? bar["yActive"].Integer() : bar["y"].Integer();
+			const Point at = pos.topLeft() + Point(x, y);
+			to.draw(track, at);
+			if(unit && unit->getTotalHealth() > 0)
+			{
+				const Point size = fill->dimensions();
+				const int width = static_cast<int>(size.x * std::clamp<int64_t>(unit->alive() ? unit->getAvailableHealth() : 0, 0, unit->getTotalHealth()) / unit->getTotalHealth());
+				if(width > 0)
+					to.draw(fill, at, Rect(0, 0, width, size.y));
+			}
 		}
 		return;
 	}

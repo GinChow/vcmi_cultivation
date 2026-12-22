@@ -32,6 +32,8 @@
 #include "../GameEngine.h"
 #include "../GameInstance.h"
 #include "../adventureMap/CInGameConsole.h"
+#include "../adventureMap/AdventureMapInterface.h"
+#include "../adventureMap/InkTurnTimer.h"
 #include "../adventureMap/TurnTimerWidget.h"
 #include "../gui/CursorHandler.h"
 #include "../gui/Shortcut.h"
@@ -198,6 +200,16 @@ void BattleWindow::createDesk()
 	field->moveTo(fieldAt);
 	field->pos.h = screen.y - deskHeight - fieldAt.y;
 
+	// 2.5D 场景：战场控件铺满书案以上的整块屏幕，格子按相机投影（没配场景的战场返回 false，照旧）
+	bool sceneEnabled = false;
+	const Rect sceneArea(0, 0, screen.x, screen.y - deskHeight);
+	// 守的是修仙宗门：换成那一派的宗门场景（没建大阵的也用，只是没有光幕）
+	if(const auto sectScene = BattleSiegeController::sceneName(owner.getBattle()->battleGetDefendedTown()); !sectScene.empty())
+		sceneEnabled = field->enableScene(sectScene, sceneArea);
+	if(!sceneEnabled && !owner.siegeController)
+		if(const auto battlefield = owner.getBattle()->battleGetBattlefieldType(); battlefield != BattleField::NONE)
+			sceneEnabled = field->enableScene(battlefield.getInfo()->graphics, sceneArea);
+
 	// 宽幅底图：按这块战场的底图名在 "wide" 表里找（攻城、原版地形没有，平铺底纹）
 	JsonNode wide;
 	if(!owner.siegeController)
@@ -248,25 +260,37 @@ void BattleWindow::createDesk()
 	// 回调只拿弱引用：战斗窗先于战场销毁时回调自动失效
 	std::weak_ptr<BattleLogScroll> weakScroll = logScroll;
 	std::weak_ptr<BattleDesk> weakDesk = desk;
-	field->backgroundOverlay = [weakScroll](Canvas & fieldCanvas)
+	field->backgroundOverlay = [weakScroll, weakDesk, sceneEnabled](Canvas & fieldCanvas)
 	{
+		// 2.5D 场景里战场占满屏幕、最前一排伸到左下角：栏底的淡晕铺在人脚下，不罩住人
+		if(auto deskPanel = weakDesk.lock(); deskPanel && sceneEnabled)
+			deskPanel->paintOnLayer(fieldCanvas);
 		if(auto scroll = weakScroll.lock())
 			scroll->paintSepiaInField(fieldCanvas);
 	};
-	field->fieldOverlay = [this, weakScroll](Canvas & canvas)
+	field->fieldOverlay = [this, weakScroll, weakDesk, sceneEnabled](Canvas & canvas)
 	{
+		// 两侧布局：左右栏底的淡晕先画（GPU 合成时 canvas 是战场层；软件渲染时书案自己画，这里不画）
+		if(auto deskPanel = weakDesk.lock(); deskPanel && !sceneEnabled && ENGINE->screenHandler().isGpuRenderingEnabled())
+			deskPanel->paintOnLayer(canvas);
 		if(auto scroll = weakScroll.lock())
 			scroll->paintInField(canvas);
 		if(actionMenu)
 			actionMenu->paintOnLayer(canvas);
+		// 出手顺序的悬停详情卡压在最上面
+		if(queue && queue->isActive() && ENGINE->screenHandler().isGpuRenderingEnabled())
+			queue->paintUnitCard(canvas);
 	};
 	// GPU 合成：屏幕层的洞挖到书案上沿，宽幅底图和卷轴画心下的去色暖褐先画进战场层（见 BattleFieldController::layerHole）。
 	// backdrop 归战斗窗，战场先于战斗窗销毁；换分辨率重排时 createDesk 重设这几个回调
 	const BattleDeskBackdrop * layerBackdrop = backdrop.get();
 	field->layerHole = Rect(0, 0, screen.x, field->pos.bottom());
 	const Rect hole = field->layerHole;
-	field->layerUnderlay = [layerBackdrop, hole, weakScroll](Canvas & layer)
+	field->layerUnderlay = [layerBackdrop, hole, weakScroll, sceneEnabled](Canvas & layer)
 	{
+		// 2.5D 场景自己画满整块屏幕
+		if(sceneEnabled)
+			return;
 		layerBackdrop->paint(layer, hole);
 		if(auto scroll = weakScroll.lock())
 			scroll->paintSepiaUnder(layer);
@@ -372,8 +396,9 @@ void BattleWindow::createDeskButtons()
 		for(const auto & entry : list.Vector())
 			addDeskButton(entry["name"].String(), origin + Point(entry["x"].Integer(), entry["y"].Integer()), entry["image"], entry["help"].String(),
 				ENGINE->shortcuts().findShortcut(entry["shortcut"].String()));
-		// 功法谱键：书案中段“功法”两字
-		addDeskButton("deskCast", desk->bookPosition(), deskConfig["center"]["bookImage"], "core.help.385", EShortcut::BATTLE_CAST_SPELL);
+		// 功法谱键：书案中段“功法”两字；没有 center.book（两侧布局去掉功法格）就不建，功法从单位旁的行动菜单进，快捷键照旧
+		if(deskConfig["center"]["book"].isVector())
+			addDeskButton("deskCast", desk->bookPosition(), deskConfig["center"]["bookImage"], "core.help.385", EShortcut::BATTLE_CAST_SPELL);
 		return;
 	}
 
@@ -394,7 +419,7 @@ void BattleWindow::createQueue()
 	if(deskMode)
 	{
 		// 出手顺序：横排在卷轴战报右边、按屏幕中线居中；竖排（queue.layout = "column"）贴屏幕右边、排到书案上沿
-		const int deskTop = ENGINE->screenDimensions().y - deskConfig["height"].Integer();
+		const int deskTop = desk->queueBottom();
 		queue = std::make_shared<StackQueue>(owner, deskConfig["queue"], logScroll->pos.right() + 4, deskTop);
 		if(!settings["battle"]["showQueue"].Bool())
 			queue->disable();
@@ -543,6 +568,12 @@ void BattleWindow::createTimerInfoWindows()
 {
 	OBJECT_CONSTRUCTION;
 
+	if(deskMode && inkTimerLayout().isStruct())
+	{
+		createInkClocks();
+		return;
+	}
+
 	if(deskMode)
 	{
 		// 整案模式：计时器放在右上角出手顺序下面
@@ -583,6 +614,39 @@ void BattleWindow::createTimerInfoWindows()
 				defenderTimerWidget = std::make_shared<TurnTimerWidget>(Point(pos.w - 78, 135), defender);
 		}
 	}
+}
+
+void BattleWindow::createInkClocks()
+{
+	OBJECT_CONSTRUCTION;
+
+	const auto callback = GAME->interface()->cb;
+	const auto & limits = callback->getStartInfo()->turnTimerInfo;
+	// 两边都是真人时，服务器只在设了本手限时的对局里走表；打野怪则几池时间挨个走，只设了回合限时也一样
+	if(!limits.isBattleEnabled() || (!onlyOnePlayerHuman && limits.unitTimer == 0))
+		return;
+
+	const bool defending = owner.getBattle()->battleGetMySide() == BattleSide::DEFENDER;
+	const auto createClock = [this, &callback, &limits](BattleSide side, bool mine) -> std::shared_ptr<CIntObject>
+	{
+		const PlayerColor player = owner.getBattle()->sideToPlayer(side);
+		if(!player.isValidPlayer() || !callback->getStartInfo()->playerInfos.at(player).isControlledByHuman())
+			return nullptr;
+
+		const auto counting = [this, side]()
+		{
+			const auto battle = owner.getBattle();
+			if(battle->battleTacticDist() > 0)
+				return battle->battleGetTacticsSide() == side;
+			const auto * unit = battle->battleActiveUnit();
+			return unit && unit->unitSide() == side;
+		};
+		// 大地图的计时牌在斗法时也照样响提示音，只有没有它的对局才由这里响
+		const bool withAlarm = mine && (!adventureInt || limits.turnTimer == 0);
+		return std::make_shared<InkBattleClock>(mine ? "own" : "foe", player, counting, withAlarm);
+	};
+	attackerTimerWidget = createClock(BattleSide::ATTACKER, !defending);
+	defenderTimerWidget = createClock(BattleSide::DEFENDER, defending);
 }
 
 std::shared_ptr<BattleConsole> BattleWindow::buildBattleConsole(const JsonNode & config) const

@@ -31,7 +31,7 @@ BattleOverlayLogVisualizer::BattleOverlayLogVisualizer(
 
 void BattleOverlayLogVisualizer::drawText(const BattleHex & hex, int lineNumber, const std::string & text)
 {
-	Point offset = owner.fieldController->hexPositionLocal(hex).topLeft() + Point(20, 20);
+	Point offset = owner.fieldController->onGround(owner.fieldController->hexPositionLocal(hex).topLeft() + Point(20, 20));
 	const auto & font = ENGINE->renderHandler().loadFont(FONT_TINY);
 	int h = font->getLineHeight();
 

@@ -24,7 +24,6 @@ class BattleInterface;
 class BattleConsole;
 class BattleRenderer;
 class StackQueue;
-class TurnTimerWidget;
 class HeroInfoBasicPanel;
 class StackInfoBasicPanel;
 class QuickSpellPanel;
@@ -76,8 +75,8 @@ class BattleWindow : public InterfaceObjectConfigurable
 	std::shared_ptr<QuickSpellPanel> quickSpellWindow;
 	std::shared_ptr<UnitActionPanel> unitActionWindow;
 
-	std::shared_ptr<TurnTimerWidget> attackerTimerWidget;
-	std::shared_ptr<TurnTimerWidget> defenderTimerWidget;
+	std::shared_ptr<CIntObject> attackerTimerWidget;
+	std::shared_ptr<CIntObject> defenderTimerWidget;
 
 	/// button press handling functions
 	void bOptionsf();
@@ -125,6 +124,8 @@ class BattleWindow : public InterfaceObjectConfigurable
 	void createStickyHeroInfoWindows();
 	void createQuickSpellWindow();
 	void createTimerInfoWindows();
+	/// 整案模式的墨笔计时条：自己的贴书案左上沿，对手的挂在题签下面，只给走表的真人一方
+	void createInkClocks();
 
 	std::shared_ptr<BattleConsole> buildBattleConsole(const JsonNode &) const;
 

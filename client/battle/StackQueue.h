@@ -19,6 +19,8 @@ class Unit;
 }
 
 class CLabel;
+class CStack;
+class IImage;
 class TransparentFilledRectangle;
 class CAnimImage;
 class CFilledTexture;
@@ -59,7 +61,13 @@ class StackQueue : public CIntObject
 		std::shared_ptr<CIntObject> inkFace;
 		std::shared_ptr<CPicture> inkRing;
 		std::shared_ptr<CPicture> inkActive;
+		/// 两侧布局（ink.label，2026-12-21）：头像右边写兵名，下面一条细血条（ink.bar，showAll 里现读）；都不写就只剩头像
+		std::shared_ptr<CLabel> inkName;
+		std::string nameText;
+		bool bodyOfHero = false; ///< 这张卡是修士肉身（两侧布局写修士本名、不写人数）
 		std::optional<BattleSide> unitSide;
+		/// 水墨样式头像直径：给了 ink.face / ink.faceActive 用它，没给时头像占满卡片
+		Point inkFaceSize() const;
 		/// 整案样式：建背景、头像、数量（换大小卡时整套重建）
 		void buildDesk();
 		void buildInk();
@@ -83,6 +91,27 @@ class StackQueue : public CIntObject
 	public:
 		RoundPlaque(const JsonNode & style, uint32_t round);
 	};
+
+	/// 指针停在头像上时弹在头像左边的详情卡（queue.unitCard，2026-12-21 用户定：行动条只留头像，名称、人数、数值悬停才看）。
+	/// 名字、哪一方、人数 / 气血 / 灵力、攻防、伤害、身法、身上状态；墨纸按状态占几行换高矮（papers 依次是 0、1、2 行）
+	struct UnitCard
+	{
+		std::optional<uint32_t> unitId;
+		Rect avatar;    ///< 头像在屏幕上的位置，卡片贴着它左边
+		std::string name;
+		std::string realm; ///< 修士的境界，写在名字后面
+		bool ally = false;
+		std::vector<std::pair<std::string, std::string>> cells; ///< 名目、数值，两列依次排
+		std::vector<std::string> status;
+		int sinceRead = 0; ///< 数值来自加成系统，隔一会儿才重读
+	};
+	UnitCard unitCard;
+	std::vector<std::shared_ptr<IImage>> unitCardPapers;
+	void updateUnitCard(uint32_t msPassed);
+	void readUnitCard(const CStack * stack);
+	std::vector<std::string> statusLines(const CStack * stack) const;
+	/// 修士肉身写修士本名，其余写兵种名
+	std::string unitName(const battle::Unit * unit) const;
 
 	/// 整案样式的一件（头像卡或轮次牌）和它的滑动。按“哪一队、第几轮”认（轮次牌按轮数认），
 	/// 每次刷新都从当前画着的位置滑到新位置；不再排着的滑出屏幕后删掉，新排进来的从屏幕外滑进来
@@ -137,6 +166,8 @@ public:
 	StackQueue(BattleInterface & owner, const JsonNode & queue, int leftLimit, int deskTop);
 	void update();
 	std::optional<uint32_t> getHoveredUnitIdIfAny() const;
+	/// 画悬停详情卡（屏幕坐标）。卡边是半透明的墨晕：GPU 合成时由战场层调用，软件渲染时自己在 show 里画
+	void paintUnitCard(Canvas & to) const;
 
 	void show(Canvas & to) override;
 };

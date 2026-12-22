@@ -13,6 +13,7 @@
 #include "BattleInterface.h"
 #include "BattleSiegeController.h"
 #include "BattleStacksController.h"
+#include "BattleWard.h"
 #include "CreatureAnimation.h"
 
 #include "render/CAnimation.h"
@@ -66,6 +67,37 @@ void ProjectileMissile::tick(uint32_t msPassed)
 {
 	float timePassed = msPassed / 1000.f;
 	progress += timePassed * speed;
+}
+
+void ProjectileBolt::tick(uint32_t msPassed)
+{
+	progress += msPassed / 1000.f * speed;
+}
+
+void ProjectileBolt::show(Canvas & canvas)
+{
+	constexpr float length = 150;
+	constexpr float half = 19;
+	const float reach = std::hypot(static_cast<float>(dest.x - from.x), static_cast<float>(dest.y - from.y));
+	if(reach < 1)
+		return;
+	const float dx = (dest.x - from.x) / reach;
+	const float dy = (dest.y - from.y) / reach;
+	const float tipX = vstd::lerp(static_cast<float>(from.x), static_cast<float>(dest.x), progress);
+	const float tipY = vstd::lerp(static_cast<float>(from.y), static_cast<float>(dest.y), progress);
+	const float tail = std::min(length, reach * progress + length * 0.35f); // 刚离塔时光尾还没拖开
+	std::vector<CanvasMeshVertex> corners;
+	for(const auto & [back, side] : {std::pair<float, float>{1, -1}, {0, -1}, {0, 1}, {1, 1}})
+	{
+		CanvasMeshVertex vertex;
+		vertex.x = tipX - dx * tail * back - dy * half * side;
+		vertex.y = tipY - dy * tail * back + dx * half * side;
+		vertex.u = 1 - back;
+		vertex.v = (side + 1) / 2;
+		vertex.shade = 1.25f;
+		corners.push_back(vertex);
+	}
+	canvas.drawMesh(image, CanvasMeshBlend::NORMAL, corners, {0, 1, 2, 0, 2, 3}, Point(0, 0), 255);
 }
 
 void ProjectileAnimatedMissile::tick(uint32_t msPassed)
@@ -336,6 +368,21 @@ void BattleProjectileController::createProjectile(const CStack * shooter, Point 
 	const CCreature & shooterInfo = getShooter(shooter);
 
 	std::shared_ptr<ProjectileBase> projectile;
+	const auto * ward = owner.siegeController ? owner.siegeController->getWard() : nullptr;
+	if (ward && shooter->initialPosition < 0 && !ward->boltImage().empty())
+	{
+		auto bolt = std::make_shared<ProjectileBolt>();
+		bolt->image = ward->boltImage();
+		bolt->speed = computeProjectileFlightTime(from, dest, AnimationControls::getProjectileSpeed());
+		bolt->from = from;
+		bolt->dest = dest;
+		bolt->shooterID = shooter->unitId();
+		bolt->progress = 0;
+		bolt->playing = false;
+		projectiles.push_back(bolt);
+		return;
+	}
+
 	if (stackUsesRayProjectile(shooter) && stackUsesMissileProjectile(shooter))
 	{
 		logAnim->error("Mod error: Creature '%s' has both missile and ray projectiles configured. Mod should be fixed. Using ray projectile configuration...", shooterInfo.getNameSingularTranslated());

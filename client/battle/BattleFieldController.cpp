@@ -19,8 +19,10 @@
 #include "BattleProjectileController.h"
 #include "CreatureAnimation.h"
 #include "BattleRenderer.h"
+#include "BattleScene.h"
 #include "BattleSiegeController.h"
 #include "BattleStacksController.h"
+#include "BattleWard.h"
 #include "BattleTheme.h"
 #include "BattleWindow.h"
 
@@ -221,6 +223,41 @@ BattleFieldController::BattleFieldController(BattleInterface & owner):
 	addUsedEvents(LCLICK | SHOW_POPUP | MOVE | TIME | GESTURE);
 }
 
+BattleFieldController::~BattleFieldController() = default;
+
+bool BattleFieldController::enableScene(const ImagePath & battlefield, const Rect & area)
+{
+	if(owner.siegeController)
+		owner.siegeController->sceneChanged(nullptr); // 大阵引用着旧场景，先拆
+	scene.reset();
+	if(!usesGpuLayer())
+		return false;
+
+	scene = BattleScene::create(battlefield, area.dimensions());
+	if(owner.siegeController)
+		owner.siegeController->sceneChanged(scene.get());
+	// 带格子的底图在平面和场景两种画法下内容不同，换了就重建
+	backgroundWithHexes.reset();
+	backgroundNeedsRebuild = true;
+	if(!scene)
+		return false;
+
+	moveTo(area.topLeft());
+	pos.w = area.w;
+	pos.h = area.h;
+	return true;
+}
+
+Point BattleFieldController::onGround(const Point & flat) const
+{
+	return scene ? scene->toScreen(flat) : flat;
+}
+
+Point BattleFieldController::onUnit(const Point & flat, int footY) const
+{
+	return scene ? scene->onBillboard(flat, static_cast<float>(footY)) : flat;
+}
+
 void BattleFieldController::startShakeAnimation()
 {
 	shakeFrameTotal = 17 * std::clamp(static_cast<int>(4.0f - AnimationControls::getAnimationSpeedFactor()), 1, 3);
@@ -331,8 +368,60 @@ void BattleFieldController::showPopupWindow(const Point & cursorPosition)
 		owner.actionsController->onHexRightClicked(selectedHex);
 }
 
+void BattleFieldController::renderScene(Canvas & target)
+{
+	scene->setShake(shakeOffset);
+	scene->paintBackdrop();
+	auto * ward = owner.siegeController ? owner.siegeController->getWard() : nullptr;
+	if(ward)
+		ward->paintDome(scene->sceneCanvas());
+	scene->paintGround();
+
+	// 贴在地上的：格子、水洼碎石、脚下的接触影，按平面坐标画好再整张铺到地面上
+	Canvas & ground = scene->groundCanvas();
+	if(ward || owner.obstacleController->hasLivingGround())
+	{
+		// 会动的水塘、岩浆池，阵盘和禁制带单独铺一遍：下面画格子是整张盖上去的，画在同一张上会被抹掉
+		ground.clear(Colors::TRANSPARENCY);
+		owner.obstacleController->showLivingGround(ground);
+		if(ward)
+			owner.siegeController->showWardGround(ground);
+		scene->paintGroundOverlay();
+	}
+	ground.clear(Colors::TRANSPARENCY);
+	showBackground(ground);
+	owner.stacksController->showContactShadows(*scene);
+	scene->paintGroundOverlay();
+
+	// 影子先凑成一张全黑剪影再整张压下去，几个人的影子叠在一起不会越叠越黑
+	Canvas & shadows = scene->shadowCanvas();
+	shadows.clear(Colors::TRANSPARENCY);
+	owner.obstacleController->showShadows(shadows);
+	owner.stacksController->showShadows(shadows);
+	if(ward)
+		ward->paintShadows(shadows);
+	scene->paintShadows();
+
+	Canvas & canvas = scene->sceneCanvas();
+	if(backgroundOverlay)
+		backgroundOverlay(canvas);
+
+	BattleRenderer renderer(owner);
+	scene->collectProps(renderer);
+	renderer.execute(canvas);
+	owner.projectilesController->render(canvas);
+
+	scene->present(target);
+}
+
 void BattleFieldController::renderBattlefield(Canvas & canvas, const Point & origin)
 {
+	if(scene)
+	{
+		renderScene(canvas);
+		return;
+	}
+
 	Canvas clippedCanvas(canvas, Rect(origin, pos.dimensions()));
 
 	showBackground(clippedCanvas);
@@ -359,7 +448,9 @@ void BattleFieldController::showBackground(Canvas & canvas)
 
 void BattleFieldController::showBackgroundImage(Canvas & canvas)
 {
-	canvas.draw(background, Point(0, 0));
+	// 2.5D 场景里地面另画，这一层只有贴在地上的东西
+	if(!scene)
+		canvas.draw(background, Point(0, 0));
 
 	owner.obstacleController->showAbsoluteObstacles(canvas);
 	if ( owner.siegeController )
@@ -404,7 +495,7 @@ void BattleFieldController::ensureBackgroundCanvas()
 		return;
 
 	backgroundOnGpu = useGpu;
-	const Point size(background->width(), background->height());
+	const Point size = scene ? scene->groundCanvas().getRenderArea().dimensions() / ENGINE->screenHandler().getScalingFactor() : background->dimensions();
 
 	// createOffscreenCanvas already picks a render target or a plain surface depending on the backend
 	backgroundWithHexes = std::make_unique<Canvas>(ENGINE->screenHandler().createOffscreenCanvas(size));
@@ -445,7 +536,10 @@ void BattleFieldController::rebuildBackgroundWithHexes()
 	}
 
 	// prepare background graphic with hexes and shaded hexes
-	backgroundWithHexes->draw(background, Point(0,0));
+	if(scene)
+		backgroundWithHexes->clear(Colors::TRANSPARENCY);
+	else
+		backgroundWithHexes->draw(background, Point(0,0));
 	owner.obstacleController->showAbsoluteObstacles(*backgroundWithHexes);
 	if(owner.siegeController)
 		owner.siegeController->showAbsoluteObstacles(*backgroundWithHexes);
@@ -1113,6 +1207,8 @@ Rect BattleFieldController::hexPositionLocal(const BattleHex & hex) const
 
 Rect BattleFieldController::hexPositionAbsolute(const BattleHex & hex) const
 {
+	if(scene)
+		return scene->toScreen(hexPositionLocal(hex)) + pos.topLeft();
 	return hexPositionLocal(hex) + pos.topLeft();
 }
 
@@ -1172,14 +1268,28 @@ BattleHex BattleFieldController::getHexAtPosition(Point hoverPos)
 			return BattleHex::HERO_DEFENDER;
 	}
 
+	// 操作投石车时，指到阵塔、主阵眼的图上就算指到它那一格：图立得高，脚下那一格常常被挡着
+	if(const auto * ward = scene && owner.siegeController ? owner.siegeController->getWard() : nullptr)
+	{
+		const CStack * activeStack = owner.stacksController->getActiveStack();
+		if(activeStack && activeStack->hasBonusOfType(BonusType::CATAPULT))
+		{
+			const EWallPart part = ward->standAt(hoverPos - pos.topLeft());
+			if(part != EWallPart::INVALID)
+				return owner.getBattle()->wallPartToBattleHex(part);
+		}
+	}
+
+	// 2.5D 场景：光标先反算回平面坐标，再按原来的格子遮罩查
+	const Point flatPos = scene ? scene->toFlat(hoverPos - pos.topLeft()) : hoverPos - pos.topLeft();
 	for (int h = 0; h < GameConstants::BFIELD_SIZE; ++h)
 	{
-		Rect hexPosition = hexPositionAbsolute(h);
+		Rect hexPosition = hexPositionLocal(h);
 
-		if (!hexPosition.isInside(hoverPos))
+		if (!hexPosition.isInside(flatPos))
 			continue;
 
-		if (isPixelInHex(hoverPos - hexPosition.topLeft()))
+		if (isPixelInHex(flatPos - hexPosition.topLeft()))
 			return h;
 	}
 
@@ -1262,6 +1372,10 @@ void BattleFieldController::tick(uint32_t msPassed)
 {
 	updateShake();
 	updateAccessibleHexes();
+	if(scene)
+		scene->tick(msPassed);
+	if(owner.siegeController)
+		owner.siegeController->tick(msPassed);
 	owner.stacksController->tick(msPassed);
 	owner.obstacleController->tick(msPassed);
 	owner.projectilesController->tick(msPassed);

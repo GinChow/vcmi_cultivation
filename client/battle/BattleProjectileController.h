@@ -47,6 +47,15 @@ struct ProjectileMissile : ProjectileBase
 	bool reverse;  // if true, projectile will be flipped by vertical axis
 };
 
+/// 护山大阵的剑光：一张剑尖朝右的长图，转到飞行方向、剑尖对着当前位置（2026-12-21，见 BattleWard）
+struct ProjectileBolt : ProjectileBase
+{
+	void show(Canvas & canvas) override;
+	void tick(uint32_t msPassed) override;
+
+	ImagePath image;
+};
+
 /// Projectile for spell - render animation moving in straight line from origin to destination
 struct ProjectileAnimatedMissile : ProjectileMissile
 {

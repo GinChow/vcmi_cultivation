@@ -493,7 +493,9 @@ void BattleInterface::spellCast(const BattleSpellCast * sc)
 				addToAnimationStage(EAnimationEvents::HIT, [this, spell, sparks, hex](){ displaySpellAnimationQueue(spell, sparks, hex, false); });
 
 			Point directionOffset(30, 0);
-			targetPoints.push_back(stacksController->getStackPositionAtHex(hex, stack) + Point(225, 225) + (stacksController->facingRight(stack) ? -directionOffset : directionOffset));
+			const Point unitAt = stacksController->getStackPositionAtHex(hex, stack);
+			const Point struckAt = unitAt + Point(225, 225) + (stacksController->facingRight(stack) ? -directionOffset : directionOffset);
+			targetPoints.push_back(fieldController->onUnit(struckAt, unitAt.y + BattleStacksController::unitFootY));
 		}
 
 		const CStack * casterStack = getBattle()->battleGetStackByID(sc->casterStack);

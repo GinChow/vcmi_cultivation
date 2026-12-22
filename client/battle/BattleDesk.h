@@ -186,6 +186,24 @@ class BattleDesk : public CIntObject
 
 	std::function<bool()> statusShown;
 
+	/// 两侧布局（desk.layout = "sides"，2026-12-21，概念图 r3-1）：不画底栏书案，本控件就是左栏（desk.side 给屏幕上的框），
+	/// 修士卡、功法 4、心法 3、法宝 3 竖排；坐标仍按 hero / center 段写，原点是左栏左上角。右栏只有出手顺序和四枚圆章
+	bool sides = false;
+	/// 有没有修士卡（头像、气血灵力、四维）。两侧布局不写 desk.hero 就整张不要：左栏只剩战报和功能键（2026-12-21 用户定）
+	bool heroCard = true;
+	void buildHeroCard();
+	struct PlacedImage
+	{
+		std::shared_ptr<IImage> image;
+		Point at; ///< 屏幕坐标
+	};
+	std::vector<PlacedImage> washes;       ///< 栏底淡晕（desk.wash，屏幕坐标），半透明，GPU 合成时画进战场层
+	std::vector<PlacedImage> sideCaptions; ///< “心法”“法宝”段名条（center.sideCaptions，字已画在图里）
+	std::vector<std::shared_ptr<CIntObject>> passiveParts; ///< 心法格：框、圆裁图标、悬停 / 右键热区
+	std::optional<ColorRGBA> textHalo;     ///< 修士卡文字描边（hero.halo）：深字配浅晕，浅地深地都看得清
+	void buildPassives();
+	void drawText(Canvas & to, const Point & leftCenter, EFonts font, const ColorRGBA & color, const std::string & text) const;
+
 	HeroState readHeroState() const;
 	void applyHeroState();
 	/// 排攻防法识一行，小印挪到字后面（屏幕坐标）
@@ -195,6 +213,8 @@ class BattleDesk : public CIntObject
 	void drawBarValue(Canvas & to, const Point & at, int64_t value, int64_t maximum) const;
 	/// 水墨书案：段名写在格子上方，后接一道渐隐线
 	void drawCaption(Canvas & to, const Point & at, const std::string & text, int lineRight) const;
+	/// 一行紧凑书案（captions.beside）：段名竖排在格子左边，每字一行、整列竖直居中在 middleY，列宽 width、右缘对 right
+	void drawCaptionBeside(Canvas & to, int right, int width, int middleY, const std::string & text) const;
 	std::vector<std::shared_ptr<IImage>> artifactImages;
 
 public:
@@ -205,13 +225,18 @@ public:
 	Point spellSlotsPosition() const;
 	Point actionKeysPosition() const;
 	Point systemKeysPosition() const;
-	/// 右段左上角（屏幕坐标），水墨书案的键按它摆
+	/// 右段左上角（屏幕坐标），水墨书案的键按它摆。两侧布局是屏幕右下角那块，right.anchor 写 "left" 时挪到左下角
 	Point rightPanelPosition() const;
 	int visibleSpellSlots() const { return spellSlots; }
 	/// 悬停说明一行（中段段名那一行）
 	Rect statusArea() const;
 	/// 头像框探出案沿的部分（盖在战场上，点击不能落到格子上）
 	Rect portraitArea() const;
+	/// 两侧布局：右栏出手顺序排到这里为止（圆章在右下角时到圆章上沿，圆章在左边时到屏幕底留 queue.bottom）；底栏书案时是书案上沿
+	int queueBottom() const;
+	bool sideLayout() const { return sides; }
+	/// 两侧布局：栏底淡晕画进战场层（屏幕层在战场处挖了洞，半透明件画在屏幕层颜色会乘两遍 alpha）
+	void paintOnLayer(Canvas & to) const;
 
 	/// 悬停说明一行有字时不画段名
 	void setStatusShown(std::function<bool()> callback) { statusShown = std::move(callback); }

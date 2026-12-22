@@ -48,6 +48,9 @@
 #include "../lib/callback/EditorCallback.h"
 #include "../lib/mapping/CMap.h"
 #include "../lib/mapping/CMapService.h"
+#include "../lib/cultivation/CultivationRules.h"
+#include "../lib/mapObjects/CGHeroInstance.h"
+#include "../lib/mapObjects/CGTownInstance.h"
 #include "../lib/serializer/JsonDeserializer.h"
 #include <fstream>
 
@@ -427,10 +430,40 @@ int main(int argc, char * argv[])
 			JsonDeserializer decoder(nullptr, node);
 			BattleOnlyModeStartInfo scenario;
 			scenario.serializeJson(decoder);
-			if(scenario.selectedTown != FactionID::ANY || !scenario.selectedHero[0].hasValue() || !scenario.selectedHero[1].hasValue())
-				throw std::runtime_error("Manual battle requires two heroes and a field battlefield");
+			if(!scenario.selectedHero[0].hasValue() || !scenario.selectedHero[1].hasValue())
+				throw std::runtime_error("Manual battle requires two heroes");
 			EditorCallback callback(nullptr);
 			auto map = scenario.createMap(&callback, 1);
+			// 障碍物按开战地点的坐标随机，纯战斗地图两人总站在同一处，每局都一样；place 把两人一起挪到 [x, y]，换一批障碍物
+			if(const auto & place = node["place"].Vector(); place.size() == 2)
+				for(auto * hero : map->getObjects<CGHeroInstance>())
+					map->moveObject(hero->id, int3(place[0].Integer(), place[1].Integer() + (hero->getOwner() == PlayerColor(0) ? 1 : 0), 0));
+			// 攻城测试：fortLevel 定护城几阶（0 没有、1 fort、2 citadel、3 castle），不写就全建
+			if(node["fortLevel"].isNumber())
+				for(auto * town : map->getObjects<CGTownInstance>())
+					for(int level = 3; level > node["fortLevel"].Integer(); --level)
+						town->removeBuilding(std::array{BuildingID(BuildingID::FORT), BuildingID(BuildingID::CITADEL), BuildingID(BuildingID::CASTLE)}[level - 1]);
+			// 攻城测试：school 定守城的宗门是哪一派（流派键名），只给它建那一派的特色建筑，战场背景跟着换
+			if(node["school"].isString())
+			{
+				const auto rules = CultivationRules::get(*LIBRARY->engineSettings());
+				for(auto * town : map->getObjects<CGTownInstance>())
+				{
+					for(int index = 1; rules->school(index); ++index)
+					{
+						const auto * school = rules->school(index);
+						for(const auto & building : school->specialBuildings)
+						{
+							if(building == BuildingID::NONE)
+								continue;
+							if(school->key == node["school"].String())
+								town->addBuilding(building);
+							else
+								town->removeBuilding(building);
+						}
+					}
+				}
+			}
 			const auto directory = VCMIDirs::get().userDataPath() / "Maps";
 			boost::filesystem::create_directories(directory);
 			CMapService().saveMap(map, directory / "CultivationManualBattle.vmap");

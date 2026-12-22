@@ -26,6 +26,9 @@
 #include "../widgets/WidgetLayout.h"
 #include "../windows/CSpellWindow.h"
 #include "../windows/InfoWindows.h"
+#include "../adventureMap/InkHud.h"
+#include "render/IImage.h"
+#include "render/IRenderHandler.h"
 #include "../windows/cultivation/CultivationWindows.h"
 #include "../widgets/CComponent.h"
 
@@ -283,8 +286,12 @@ void QuickSpellPanel::createDesk()
 		{
 			const int side = std::min(slot.w, slot.h) - 12;
 			const auto & square = deskStyle["techniqueIconRect"];
-			button->setOverlay(std::make_shared<CAnimImage>(AnimationPath::builtin("spells"), id.num,
-				square.isVector() ? BattleDeskJson::rect(square) : Rect((slot.w - side) / 2, (slot.h - side) / 2, side, side)));
+			const Rect iconArea = square.isVector() ? BattleDeskJson::rect(square) : Rect((slot.w - side) / 2, (slot.h - side) / 2, side, side);
+			// 两侧布局（roundIcon，2026-12-21）：功法图裁成圆放进圆格
+			if(deskStyle["roundIcon"].Bool())
+				button->setOverlay(std::make_shared<CCoverImage>(ENGINE->renderHandler().loadImage(AnimationPath::builtin("spells"), id.num, 0, EImageBlitMode::COLORKEY), iconArea, true));
+			else
+				button->setOverlay(std::make_shared<CAnimImage>(AnimationPath::builtin("spells"), id.num, iconArea));
 		}
 		else if(id.hasValue())
 			button->setOverlay(std::make_shared<CAnimImage>(AnimationPath::builtin("spellint"), id.num + 1,
@@ -300,11 +307,28 @@ void QuickSpellPanel::createDesk()
 		}
 		buttons.push_back(button);
 
-		if(!castable)
+		// 施展不了：圆格（disabledImage）压一枚半透明暗圆，方格盖一层纸色
+		const auto & disabledImage = deskStyle["disabledImage"];
+		if(!castable && disabledImage.isString())
+			badges.push_back(std::make_shared<CPicture>(ImagePath::fromJson(disabledImage), at));
+		else if(!castable)
 			buttonsDisabled.push_back(std::make_shared<TransparentFilledRectangle>(Rect(at.x + 1, at.y + 1, slot.w - 2, slot.h - 2), disabledColor));
 
 		if(ENGINE->input().getCurrentInputMode() == InputMode::KEYBOARD_AND_MOUSE)
-			labels.push_back(std::make_shared<CLabel>(at.x + 4, at.y + 1, EFonts::FONT_TINY, ETextAlignment::TOPLEFT, keyColor, keyBindingsConfig["keyboard"]["battleSpellShortcut" + std::to_string(i)].String()));
+		{
+			const std::string key = keyBindingsConfig["keyboard"]["battleSpellShortcut" + std::to_string(i)].String();
+			const auto & keyBadge = deskStyle["keyBadge"];
+			if(keyBadge.isStruct())
+			{
+				// 两侧布局：快捷键写在左上角一枚小墨圆里
+				auto disk = std::make_shared<CPicture>(ImagePath::fromJson(keyBadge["image"]), at + WidgetLayout::point(keyBadge, Point()));
+				const Point center = disk->pos.center() - pos.topLeft();
+				badges.push_back(disk);
+				labels.push_back(std::make_shared<CLabel>(center.x, center.y, WidgetLayout::font(keyBadge["font"], FONT_TINY), ETextAlignment::CENTER, keyColor, key));
+			}
+			else
+				labels.push_back(std::make_shared<CLabel>(at.x + 4, at.y + 1, EFonts::FONT_TINY, ETextAlignment::TOPLEFT, keyColor, key));
+		}
 
 		if(id.hasValue() && hero)
 		{

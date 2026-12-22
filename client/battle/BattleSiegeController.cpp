@@ -14,7 +14,9 @@
 #include "BattleFieldController.h"
 #include "BattleInterface.h"
 #include "BattleRenderer.h"
+#include "BattleScene.h"
 #include "BattleStacksController.h"
+#include "BattleWard.h"
 
 #include "../CPlayerInterface.h"
 #include "../GameEngine.h"
@@ -34,6 +36,9 @@
 #include "../../lib/mapObjects/CGTownInstance.h"
 #include "../../lib/networkPacks/PacksForClientBattle.h"
 #include "../../lib/callback/CCallback.h"
+#include "../../lib/cultivation/CultivationLogic.h"
+#include "../../lib/cultivation/CultivationRules.h"
+#include "../../lib/cultivation/CultivationState.h"
 #include "../GameInstance.h"
 
 const std::string & BattleSiegeController::getSiegePrefix() const
@@ -211,6 +216,85 @@ BattleSiegeController::BattleSiegeController(BattleInterface & owner, const CGTo
 		gateFrontImage = ENGINE->renderHandler().loadImage(gateFrontPath, EImageBlitMode::COLORKEY);
 }
 
+BattleSiegeController::~BattleSiegeController() = default;
+
+ImagePath BattleSiegeController::sceneName(const CGTownInstance * town)
+{
+	if(!town || !CultivationLogic::isCultivationTown(town))
+		return ImagePath();
+
+	const auto rules = CultivationLogic::rules(*town->cb);
+	const SectCultivationState * sect = town->getOwner().isValidPlayer() ? CultivationLogic::sect(*town->cb, town->getOwner()) : nullptr;
+	int best = 1;
+	std::pair<int, int> bestRank(0, 0);
+	for(int school = 1; rules->school(school); ++school)
+	{
+		const std::pair<int, int> rank(CultivationLogic::specialLevel(town, school), sect ? sect->researchedRealm(school) : 0);
+		if(rank > bestRank)
+		{
+			bestRank = rank;
+			best = school;
+		}
+	}
+	const auto * school = rules->school(best);
+	return school ? ImagePath::builtin("siege-" + school->key) : ImagePath();
+}
+
+void BattleSiegeController::sceneChanged(const BattleScene * scene)
+{
+	ward.reset();
+	if(!scene || !scene->siegeConfig().isStruct())
+		return;
+
+	const auto & fortifications = town->fortificationsLevel();
+	BattleWard::Layout layout;
+	layout.wallsHealth = fortifications.wallsHealth;
+	layout.core = fortifications.citadelHealth > 0;
+	layout.upperTower = fortifications.upperTowerHealth > 0;
+	layout.lowerTower = fortifications.lowerTowerHealth > 0;
+	layout.ward = fortifications.hasMoat;
+	ward = std::make_unique<BattleWard>(*scene, scene->siegeConfig(), layout);
+	for(const auto part : {EWallPart::KEEP, EWallPart::BOTTOM_TOWER, EWallPart::UPPER_TOWER, EWallPart::BOTTOM_WALL, EWallPart::BELOW_GATE, EWallPart::OVER_GATE, EWallPart::UPPER_WALL, EWallPart::GATE})
+		ward->setWall(part, owner.getBattle()->battleGetWallState(part), false);
+	ward->setGate(owner.getBattle()->battleGetGateState());
+}
+
+void BattleSiegeController::showWardGround(Canvas & canvas) const
+{
+	if(!ward)
+		return;
+	const auto moat = [](const BattleHex & hex)
+	{
+		static const std::set<int> hexes = {11, 28, 44, 61, 77, 111, 129, 146, 164, 181};
+		return hexes.count(hex.toInt()) > 0;
+	};
+	std::vector<int> stepped;
+	std::vector<Point> feet;
+	for(const auto * stack : owner.getBattle()->battleGetAllStacks(false))
+	{
+		if(!stack->alive())
+			continue;
+		for(const auto & hex : stack->getHexes())
+		{
+			if(hex.isValid())
+			{
+				const Rect cell = owner.fieldController->hexPositionLocal(hex);
+				feet.push_back(cell.center());
+			}
+			if(moat(hex))
+				stepped.push_back(hex.getY());
+		}
+	}
+	ward->setCrowd(feet);
+	ward->paintGround(canvas, stepped);
+}
+
+void BattleSiegeController::tick(uint32_t msPassed)
+{
+	if(ward)
+		ward->tick(msPassed);
+}
+
 const CCreature *BattleSiegeController::getTurretCreature(const BattleHex & position) const
 {
 	switch (position.toInt())
@@ -265,6 +349,9 @@ void BattleSiegeController::gateStateChanged(const EGateState state)
 	// only lowering and raising animate through the partial frame; destruction and blocked<->closed apply at once
 	bool animate = (state == EGateState::OPENED && wasClosed) || (isClosed && oldState == EGateState::OPENED);
 
+	if (ward)
+		ward->setGate(state); // 光幕自己慢慢让开、合上
+
 	if (animate)
 	{
 		// block until the bridge finishes lowering/raising, so a unit crossing does not move through it mid-transition
@@ -277,6 +364,11 @@ void BattleSiegeController::gateStateChanged(const EGateState state)
 
 void BattleSiegeController::showPartialGate()
 {
+	if (ward)
+	{
+		ENGINE->sound().playSound(AudioPath::builtin("FORCEFLD")); // 阵门让开，用力场的声音，不是吊桥
+		return;
+	}
 	ENGINE->sound().playSound(soundBase::DRAWBRG);
 	auto partialState = static_cast<EWallState>(town->fortificationsLevel().wallsHealth);
 	wallPieceImages[EWallVisual::GATE] = ENGINE->renderHandler().loadImage(getWallPieceImageName(EWallVisual::GATE, partialState), EImageBlitMode::COLORKEY);
@@ -284,6 +376,12 @@ void BattleSiegeController::showPartialGate()
 
 void BattleSiegeController::applyGateState(const EGateState state)
 {
+	if (ward)
+	{
+		ward->setGate(state);
+		return;
+	}
+
 	auto stateId = EWallState::NONE;
 	if (state == EGateState::OPENED)
 		stateId = EWallState::DAMAGED;
@@ -298,6 +396,9 @@ void BattleSiegeController::applyGateState(const EGateState state)
 
 void BattleSiegeController::showAbsoluteObstacles(Canvas & canvas)
 {
+	if (ward)
+		return; // 禁制带每帧都在动，由 showWardGround 画
+
 	if (getWallPieceExistence(EWallVisual::MOAT))
 		showWallPiece(canvas, EWallVisual::MOAT);
 
@@ -330,6 +431,12 @@ const CStack * BattleSiegeController::getTurretStack(EWallVisual::EWallVisual wa
 
 void BattleSiegeController::collectRenderableObjects(BattleRenderer & renderer)
 {
+	if (ward)
+	{
+		ward->collect(renderer);
+		return;
+	}
+
 	for (int i = EWallVisual::WALL_FIRST; i <= EWallVisual::WALL_LAST; ++i)
 	{
 		auto wallPiece = EWallVisual::EWallVisual(i);
@@ -434,6 +541,12 @@ void BattleSiegeController::stackIsCatapulting(const CatapultAttack & ca)
 	{
 		int wallId = static_cast<int>(attackedPart) + EWallVisual::DESTRUCTIBLE_FIRST;
 		auto wallState = EWallState(owner.getBattle()->battleGetWallState(attackedPart));
+		if (ward)
+		{
+			ward->strike(attackedPart);
+			ward->setWall(attackedPart, wallState, true);
+			return;
+		}
 		// the gate's open/close transitions are driven by BattleUpdateGateState; sync only its destroyed sprite
 		// here so a broken gate updates on the breaking shot instead of after the whole catapult sequence
 		if (wallId == EWallVisual::GATE && wallState != EWallState::DESTROYED)
@@ -457,8 +570,16 @@ void BattleSiegeController::stackIsCatapulting(const CatapultAttack & ca)
 	else
 	{
 		//no attacker stack, assume spell-related (earthquake) - only hit animation
+		if (ward && ward->isCurtain(ca.attackedPart))
+		{
+			ENGINE->sound().playSound( AudioPath::builtin("WALLHIT") );
+			updateWallPiece(ca.attackedPart);
+			owner.fieldController->startShakeAnimation();
+			return;
+		}
 		std::vector<Point> positions;
-		positions.push_back(owner.stacksController->getStackPositionAtHex(ca.destinationTile, nullptr) + Point(99, 120));
+		const auto standing = ward ? ward->flatTarget(ca.attackedPart) : std::nullopt;
+		positions.push_back(standing ? *standing - Point(126, 105) : owner.stacksController->getStackPositionAtHex(ca.destinationTile, nullptr) + Point(99, 120));
 
 		ENGINE->sound().playSound( AudioPath::builtin("WALLHIT") );
 

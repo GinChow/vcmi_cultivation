@@ -18,6 +18,7 @@ class CStack;
 class Rect;
 
 class BattleHero;
+class BattleScene;
 class CAnimation;
 class Canvas;
 class IImage;
@@ -88,6 +89,11 @@ class BattleFieldController : public CIntObject
 	/// 这时战场先画进与战场同大的离屏画布，再整张贴到屏幕上（离屏画布也要在界面线程建）
 	std::unique_ptr<Canvas> fieldCanvas;
 	bool fieldCanvasOnGpu = false;
+
+	/// 2.5D 战场（2026-12-21）：有场景时战场控件铺满屏幕，画面过场景的相机，见 BattleScene
+	std::unique_ptr<BattleScene> scene;
+	/// 有场景时的整套画法：远景、地面、格子、影子、立牌、弹道，最后过光影贴到 target
+	void renderScene(Canvas & target);
 	/// 战场露在屏幕外（pos 有负坐标）时走离屏画布
 	bool needsFieldCanvas() const;
 	/// 把战场画到 target（屏幕层或 GPU 战场层，屏幕坐标），按需绕道离屏画布
@@ -187,6 +193,16 @@ class BattleFieldController : public CIntObject
 
 public:
 	BattleFieldController(BattleInterface & owner);
+	~BattleFieldController();
+
+	/// 这块战场配了 2.5D 场景就启用（见 BattleScene::create），战场控件改成铺满 area；没配时返回 false，照旧画平面战场
+	bool enableScene(const ImagePath & battlefield, const Rect & area);
+	/// 启用中的 2.5D 场景；平面战场返回空
+	const BattleScene * getScene() const { return scene.get(); }
+	/// 平面坐标里地面上的一点落在战场画面哪里；没有场景时原样返回
+	Point onGround(const Point & flat) const;
+	/// 站在第 footY 行的人身上的一点落在战场画面哪里；没有场景时原样返回
+	Point onUnit(const Point & flat, int footY) const;
 
 	void createHeroes();
 

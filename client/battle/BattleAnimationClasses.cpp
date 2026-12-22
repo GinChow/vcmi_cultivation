@@ -17,6 +17,7 @@
 #include "BattleProjectileController.h"
 #include "BattleSiegeController.h"
 #include "BattleStacksController.h"
+#include "BattleWard.h"
 #include "CreatureAnimation.h"
 
 #include "../CPlayerInterface.h"
@@ -743,13 +744,28 @@ void RangedAttackAnimation::initializeProjectile()
 		assert(0);
 	}
 
-	createProjectile(shotOrigin, shotTarget);
+	// 2.5D 场景：弹道在画面坐标里走，起点按射手脚下那一行、终点按目标脚下那一行换算
+	const int shooterFoot = stackAnimation(attackingStack)->pos.y + BattleStacksController::unitFootY;
+	const int targetFoot = owner.stacksController->getStackPositionAtHex(dest, defendingStack).y + BattleStacksController::unitFootY;
+	Point from = owner.fieldController->onUnit(shotOrigin, shooterFoot);
+	Point to = owner.fieldController->onUnit(shotTarget, targetFoot);
+	if(const auto * ward = owner.siegeController ? owner.siegeController->getWard() : nullptr)
+	{
+		// 护山大阵：阵塔、主阵眼的剑光从悬着的剑射出；砲石落到光幕上
+		if(attackingStack->initialPosition < 0)
+			from = ward->muzzle(BattleWard::turretPart(attackingStack->initialPosition));
+		if(!defendingStack)
+			to = ward->target(owner.getBattle()->battleHexToWallPart(dest)).value_or(to);
+	}
+	createProjectile(from, to);
 }
 
 void RangedAttackAnimation::emitProjectile()
 {
 	logAnim->debug("Ranged attack projectile emitted");
 	owner.projectilesController->emitStackProjectile(attackingStack);
+	if(auto * ward = owner.siegeController ? owner.siegeController->getWard() : nullptr; ward && attackingStack->initialPosition < 0)
+		ward->flash(BattleWard::turretPart(attackingStack->initialPosition));
 	projectileEmitted = true;
 }
 
@@ -864,6 +880,19 @@ void CatapultAnimation::tick(uint32_t msPassed)
 	AnimationPath effectFilename = AnimationPath::builtin((catapultDamage > 0) ? "SGEXPL" : "CSGRCK");
 
 	ENGINE->sound().playSound( soundFilename );
+	if(const auto * ward = owner.siegeController ? owner.siegeController->getWard() : nullptr)
+	{
+		const EWallPart part = owner.getBattle()->battleHexToWallPart(dest);
+		if(ward->isCurtain(part))
+		{
+			// 光幕没有碎石可溅：涟漪、裂纹、碎光由大阵自己画
+			if(onExplosion)
+				onExplosion();
+			return;
+		}
+		if(const auto at = ward->flatTarget(part))
+			shotTarget = *at - Point(126, 105);
+	}
 	auto explosion = new EffectAnimation(owner, effectFilename, shotTarget);
 	explosion->onMidpoint = onExplosion;
 	owner.stacksController->addNewAnim(explosion);
@@ -1048,6 +1077,12 @@ bool EffectAnimation::init()
 			else
 				be.pos.y = tilePos.y - first->height()/2;
 		}
+		// 2.5D 场景按落点那一行摆：知道格子就用格心，只给了位置就用图的底边；铺满屏幕的不过相机
+		be.footY.reset();
+		if(hasTile)
+			be.footY = owner.fieldController->hexPositionLocal(battlehexes[i]).center().y;
+		else if(!screenFill())
+			be.footY = be.pos.y + first->height();
 		owner.effectsController->battleEffects.push_back(be);
 	}
 	return true;
@@ -1164,7 +1199,9 @@ void HeroCastAnimation::initializeProjectile()
 	Point srccoord = hero->pos.center() - hero->parent->pos.topLeft();
 	Point destcoord = owner.stacksController->getStackPositionAtHex(tile, target); //position attacked by projectile
 
+	const int targetFoot = destcoord.y + BattleStacksController::unitFootY;
 	destcoord += Point(225, 225); // offset from hex top-left to the target creature's center, as in ranged attacks
+	destcoord = owner.fieldController->onUnit(destcoord, targetFoot);
 	owner.projectilesController->createSpellProjectile( nullptr, srccoord, destcoord, spell);
 }
 

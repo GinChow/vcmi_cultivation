@@ -34,8 +34,10 @@ set(vcmiclientcommon_SRCS
 	battle/BattleProjectileController.cpp
 	battle/BattleRenderer.cpp
 	battle/BattleResultWindow.cpp
+	battle/BattleScene.cpp
 	battle/BattleSiegeController.cpp
 	battle/BattleStacksController.cpp
+	battle/BattleWard.cpp
 	battle/BattleWindow.cpp
 	battle/InkRetreatWindow.cpp
 	battle/CreatureAnimation.cpp
@@ -272,9 +274,11 @@ set(vcmiclientcommon_HEADERS
 	battle/BattleProjectileController.h
 	battle/BattleRenderer.h
 	battle/BattleResultWindow.h
+	battle/BattleScene.h
 	battle/BattleSidePanel.h
 	battle/BattleSiegeController.h
 	battle/BattleStacksController.h
+	battle/BattleWard.h
 	battle/BattleWindow.h
 	battle/InkRetreatWindow.h
 	battle/CreatureAnimation.h

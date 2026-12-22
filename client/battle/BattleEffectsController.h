@@ -48,6 +48,7 @@ struct BattleEffect
 	std::shared_ptr<CAnimation> animation;
 	int effectID; //uniqueID equal ot ID of appropriate CSpellEffectAnim
 	BattleHex tile; //Indicates if effect which hex the effect is drawn on
+	std::optional<int> footY; ///< 2.5D 场景：特效落在平面第几行（按这一行的远近缩放、摆放）；空就是铺满屏幕的特效，按屏幕坐标画
 };
 
 /// Controls rendering of effects in battle, e.g. from spells, abilities and various other actions like morale

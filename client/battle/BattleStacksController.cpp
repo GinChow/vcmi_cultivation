@@ -18,6 +18,7 @@
 #include "BattleInterface.h"
 #include "BattleProjectileController.h"
 #include "BattleRenderer.h"
+#include "BattleScene.h"
 #include "BattleSiegeController.h"
 #include "BattleWindow.h"
 #include "CreatureAnimation.h"
@@ -178,9 +179,20 @@ BattleHex BattleStacksController::getStackCurrentPosition(const CStack * stack) 
 	return stack->getPosition();
 }
 
+std::vector<const CStack *> BattleStacksController::amountLiftedStacks()
+{
+	// 本方回合高亮的那几个（指到的兵、攻击会波及的兵、法术会落到的兵）+ 任何时候指针所在格上的兵或出手顺序里指到的头像。
+	// 判定按脚下那格（同右键说明）：我们的兵个子高，指着前排兵的上身，落到的往往是后排那格，正好就是被挡住的那块牌子
+	std::vector<const CStack *> result = mouseHoveredStacks;
+	if(const CStack * pointed = owner.fieldController->getHoveredStack())
+		result.push_back(pointed);
+	return result;
+}
+
 void BattleStacksController::collectRenderableObjects(BattleRenderer & renderer)
 {
 	auto stacks = owner.getBattle()->battleGetAllStacks(false);
+	const auto liftedAmounts = amountLiftedStacks();
 
 	for (auto stack : stacks)
 	{
@@ -200,11 +212,10 @@ void BattleStacksController::collectRenderableObjects(BattleRenderer & renderer)
 			renderer.insert(EBattleFieldLayer::GROUND_OBSTACLES, location, [this, stack](BattleRenderer::RendererRef canvas)
 			{
 				auto image = activeUnitMarker->getImage(static_cast<size_t>(activeUnitMarkerFrame), 0);
-				auto center = owner.fieldController->hexPositionLocal(stack->getPosition()).center();
-				if(stack->doubleWide())
-					center = (center + owner.fieldController->hexPositionLocal(stack->occupiedHex()).center()) / 2;
-				// 服务端地格尚未更新时，使用动画位移让光环跟随角色移动。
-				center += stackAnimation.at(stack->unitId())->pos.topLeft() - getStackPositionAtHex(stack->getPosition(), stack);
+				const Point center = unitGroundCenter(stack);
+				std::optional<CanvasImageTransformGuard> upright;
+				if(const auto * scene = owner.fieldController->getScene())
+					upright.emplace(canvas, scene->billboard(static_cast<float>(center.y)));
 				canvas.draw(image, center + Point(0, -4) - image->dimensions() / 2);
 			});
 		}
@@ -215,8 +226,9 @@ void BattleStacksController::collectRenderableObjects(BattleRenderer & renderer)
 
 		if (stackNeedsAmountBox(stack))
 		{
-			// 青金名牌压在所有单位之上画；脚下血条按 unitBars.onTop：压在最上，或跟原版数量框一样按所在行画（前排的人挡住后排的条）
-			const bool onTop = unitBars ? unitBarsOnTop : jadeTheme;
+			// 青金名牌压在所有单位之上画；脚下血条按 unitBars.onTop：压在最上，或跟原版数量框一样按所在行画（前排的人挡住后排的条）。
+			// 按行画时，指到的兵（见 amountLiftedStacks）的牌临时提到最上层，被前排挡住的人数指一下就看得见
+			const bool onTop = (unitBars ? unitBarsOnTop : jadeTheme) || vstd::contains(liftedAmounts, stack);
 			renderer.insert(EBattleFieldLayer::STACK_AMOUNTS, onTop ? BattleHex::HEX_AFTER_ALL : location, [this, stack]( BattleRenderer::RendererRef renderer ){
 				showStackAmountBox(renderer, stack);
 			});
@@ -382,10 +394,9 @@ void BattleStacksController::showUnitBars(Canvas & canvas, const CStack * stack)
 	};
 
 	// 锚在脚下：所占格（双格兵取两格之间）的中心往下 offsetY；走动、飞行时跟着动画位移（同出手光环）
-	Point center = owner.fieldController->hexPositionLocal(stack->getPosition()).center();
-	if(stack->doubleWide())
-		center = (center + owner.fieldController->hexPositionLocal(stack->occupiedHex()).center()) / 2;
-	center += stackAnimation.at(stack->unitId())->pos.topLeft() - getStackPositionAtHex(stack->getPosition(), stack);
+	// 2.5D 场景里牌子只跟着挪、不缩放，字始终清楚
+	const auto * scene = owner.fieldController->getScene();
+	const Point center = scene ? scene->badgeAnchor(unitGroundCenter(stack)) : unitGroundCenter(stack);
 
 	const int width = stack->doubleWide() ? number("doubleWidth", 64) : number("width", 42);
 	const int badgeHeight = number("badgeHeight", 12);
@@ -542,7 +553,7 @@ void BattleStacksController::showStackAmountBox(Canvas & canvas, const CStack * 
 	if(stack->unitSlot() == SlotID::COMMANDER_SLOT_PLACEHOLDER && !stack->isClone())
 	{
 		// 肉身使用常驻名牌和生命条，普通军队仍显示人数框。
-		const auto center = owner.fieldController->hexPositionLocal(stack->getPosition()).center();
+		const auto center = owner.fieldController->onGround(owner.fieldController->hexPositionLocal(stack->getPosition()).center());
 		// 修仙宗门玩法的肉身名牌写英雄名（同流派英雄共用一个肉身兵种）；旧战斗模拟器仍写兵种名（宗门与境界）
 		const auto * bodyHero = stack->getMyHero();
 		const auto name = bodyHero && CultivationLogic::rules(*bodyHero->cb)->enabled ? GAME->translator().translate(bodyHero->getNameTextID()) : stack->unitType()->getNameSingularTranslated();
@@ -596,14 +607,14 @@ void BattleStacksController::showStackAmountBox(Canvas & canvas, const CStack * 
 
 	if (moveInside)
 	{
-		boxPosition = owner.fieldController->hexPositionLocal(stackPos).center() + Point(-15, 1);
+		boxPosition = owner.fieldController->onGround(owner.fieldController->hexPositionLocal(stackPos).center()) + Point(-15, 1);
 	}
 	else
 	{
 		if (turnedRight)
-			boxPosition = owner.fieldController->hexPositionLocal(frontPos).center() + Point (-22, 1);
+			boxPosition = owner.fieldController->onGround(owner.fieldController->hexPositionLocal(frontPos).center()) + Point (-22, 1);
 		else
-			boxPosition = owner.fieldController->hexPositionLocal(frontPos).center() + Point(-8, -14);
+			boxPosition = owner.fieldController->onGround(owner.fieldController->hexPositionLocal(frontPos).center()) + Point(-8, -14);
 	}
 
 	Point textPosition = Point(amountBG->dimensions().x/2 + boxPosition.x, boxPosition.y + amountBG->dimensions().y/2);
@@ -626,8 +637,50 @@ void BattleStacksController::showStackAmountBox(Canvas & canvas, const CStack * 
 	canvas.drawText(textPosition, EFonts::FONT_TINY, BattleTheme::color("amountText", Colors::WHITE), ETextAlignment::CENTER, TextOperations::formatMetric(displayedCount, 4));
 }
 
+void BattleStacksController::showShadows(Canvas & canvas)
+{
+	const auto * scene = owner.fieldController->getScene();
+	if(!scene)
+		return;
+
+	for(const auto * stack : owner.getBattle()->battleGetAllStacks(false))
+	{
+		const auto found = stackAnimation.find(stack->unitId());
+		if(found == stackAnimation.end() || stack->isGhost() || found->second->isDeadOrDying())
+			continue;
+
+		CanvasImageTransformGuard cast(canvas, scene->shadow(static_cast<float>(found->second->pos.y + unitFootY)));
+		found->second->nextFrame(canvas, Colors::TRANSPARENCY, 255, facingRight(stack));
+	}
+}
+
+void BattleStacksController::showContactShadows(BattleScene & scene)
+{
+	for(const auto * stack : owner.getBattle()->battleGetAllStacks(false))
+	{
+		const auto found = stackAnimation.find(stack->unitId());
+		if(found == stackAnimation.end() || stack->isGhost() || found->second->isDeadOrDying())
+			continue;
+		scene.paintContact(unitGroundCenter(stack), stack->doubleWide() ? 84 : 46);
+	}
+}
+
+Point BattleStacksController::unitGroundCenter(const CStack * stack) const
+{
+	// 服务端地格尚未更新时，加上动画位移才跟得上角色移动
+	Point center = owner.fieldController->hexPositionLocal(stack->getPosition()).center();
+	if(stack->doubleWide())
+		center = (center + owner.fieldController->hexPositionLocal(stack->occupiedHex()).center()) / 2;
+	return center + stackAnimation.at(stack->unitId())->pos.topLeft() - getStackPositionAtHex(stack->getPosition(), stack);
+}
+
 void BattleStacksController::showStack(Canvas & canvas, const CStack * stack)
 {
+	// 2.5D 场景：单位是立在脚下那一行的牌子
+	std::optional<CanvasImageTransformGuard> upright;
+	if(const auto * scene = owner.fieldController->getScene())
+		upright.emplace(canvas, scene->billboard(static_cast<float>(stackAnimation[stack->unitId()]->pos.y + unitFootY)));
+
 	ColorRGBA effectColor = Colors::TRANSPARENCY;
 	uint8_t transparency = 255;
 	for(const auto & filter : stackFilterEffects)

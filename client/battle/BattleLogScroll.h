@@ -10,6 +10,7 @@
 #pragma once
 
 #include "../gui/CIntObject.h"
+#include "render/EFont.h"
 
 class BattleInterface;
 class BattleConsole;
@@ -24,7 +25,8 @@ class MetaString;
 /// 整案模式左上角的卷轴战报（2026-12-04，Claude Code；动画与几何同 battle-hud-jade 的 scroll_log.py）。
 /// 天杆 + 天头（包角牌“战报”、收展箭头、未读朱砂小印）+ 半透明宣纸画心（战报正文、滚动条）+ 地轴。
 /// 点天头或地轴收起 / 展开：收起时地轴往上卷、边卷边转（地轴图按卷起进度分帧），展开时略放过头再回弹；
-/// 收起后来的新战报在天头上记未读数。鼠标停在卷轴上画心变得更实，滚轮翻看旧战报，点画心打开整份战报。
+/// 收起后来的新战报在天头上记未读数。鼠标停在卷轴上画心变得更实，滚轮翻看旧战报，点画心打开整份战报
+/// （透明战报 passThrough 下画心的点击让给战场，改为点“战报”两字打开）。
 ///
 /// 宣纸透光：画心底下那块先换成底图的去色暖褐版（BattleDeskBackdrop::paintSepia），再盖半透明纸芯；
 /// 没有宽幅底图的战场不换底，纸芯按 fallbackAlpha 画得更实。
@@ -91,6 +93,14 @@ class BattleLogScroll : public CIntObject
 	std::optional<Point> sealAt;
 	std::optional<int> textW;   ///< 换行宽度（墨底右边有晕开的边，x1 要放宽，字不跟着放宽）
 	std::optional<int> scrollX; ///< 滚动条的 x
+	/// 透明战报（2026-12-19）：没有墨底，正文直接写在战场上，跟战场共用画面。
+	/// passThrough 为 true 时只有天头上 headHit 那一块拦点击和悬停，正文底下的格子照常能点、能悬停（滚轮在正文上仍翻战报）；
+	/// 点 titleHit（“战报”两字）打开整份战报，点天头别处收起 / 展开；textHalo 给正文、天头的字描一圈深色边，压在战场上也看得清
+	bool passThrough = false;
+	std::vector<Rect> headHit;   ///< [[x, y, w, h], …]，可以只给题签和收展键几小块，中间的字底下照样点得到格子
+	std::optional<Rect> titleHit;
+	std::optional<ColorRGBA> textHalo;
+	int haloRadius = 1;
 
 	// 状态
 	bool open = true;
@@ -115,6 +125,10 @@ class BattleLogScroll : public CIntObject
 	Rect rollerRect() const;
 	/// 卷轴战场外的部分：战场左边一条、上边一条
 	std::vector<Rect> outsideField() const;
+	/// 这一点落在天头能点的范围（headHit，没配就是整条天头）或地轴上
+	bool hitsHead(const Point & position) const;
+	/// 写一行字（leftCenter 是左端竖直居中的点）：配了 textHalo 先按 haloRadius 四周描一圈深色边；rich 为 true 时认 {#色|…} 分色标记
+	void drawLine(Canvas & to, const Point & leftCenter, EFonts font, const ColorRGBA & color, const std::string & text, bool rich) const;
 
 	void paint(Canvas & to) const;
 	void toggle();

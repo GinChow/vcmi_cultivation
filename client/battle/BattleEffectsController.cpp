@@ -14,6 +14,7 @@
 #include "BattleFieldController.h"
 #include "BattleInterface.h"
 #include "BattleRenderer.h"
+#include "BattleScene.h"
 #include "BattleStacksController.h"
 #include "BattleWindow.h"
 
@@ -158,7 +159,7 @@ void BattleEffectsController::collectRenderableObjects(BattleRenderer & renderer
 {
 	for (auto & elem : battleEffects)
 	{
-		renderer.insert( EBattleFieldLayer::EFFECTS, elem.tile, [&elem](BattleRenderer::RendererRef canvas)
+		renderer.insert( EBattleFieldLayer::EFFECTS, elem.tile, [this, &elem](BattleRenderer::RendererRef canvas)
 		{
 			int currentFrame = static_cast<int>(floor(elem.currentFrame));
 			currentFrame %= elem.animation->size();
@@ -166,6 +167,10 @@ void BattleEffectsController::collectRenderableObjects(BattleRenderer & renderer
 			auto img = elem.animation->getImage(currentFrame, static_cast<size_t>(elem.type));
 			img->setAlpha(255 * elem.transparencyFactor);
 
+			std::optional<CanvasImageTransformGuard> upright;
+			const auto * scene = owner.fieldController->getScene();
+			if(scene && elem.footY)
+				upright.emplace(canvas, scene->billboard(static_cast<float>(*elem.footY)));
 			canvas.draw(img, elem.pos);
 		});
 	}

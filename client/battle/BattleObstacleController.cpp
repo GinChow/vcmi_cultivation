@@ -15,6 +15,7 @@
 #include "BattleAnimationClasses.h"
 #include "BattleStacksController.h"
 #include "BattleRenderer.h"
+#include "BattleScene.h"
 #include "CreatureAnimation.h"
 
 #include "../CPlayerInterface.h"
@@ -32,6 +33,17 @@
 // how long a removed "usual" obstacle takes to fade out, in ms
 static constexpr uint32_t obstacleFadeDuration = 500;
 
+// 战场第一行格子的上沿和行距（逻辑像素），整张贴的障碍物按它算踩在哪一行
+static constexpr int firstRowTop = 86;
+static constexpr int rowHeight = 42;
+
+uint8_t BattleObstacleController::FadingObstacle::alpha() const
+{
+	if(!started)
+		return 255;
+	return static_cast<uint8_t>(std::clamp(1.f - static_cast<float>(elapsed) / obstacleFadeDuration, 0.f, 1.f) * 255);
+}
+
 BattleObstacleController::BattleObstacleController(BattleInterface & owner):
 	owner(owner),
 	timePassed(0.f)
@@ -48,6 +60,7 @@ BattleObstacleController::BattleObstacleController(BattleInterface & owner):
 void BattleObstacleController::loadObstacleImage(const CObstacleInstance & oi)
 {
 	AnimationPath animationName = oi.getAnimation();
+	appearances[oi.uniqueID] = appearanceOf(oi);
 
 	if (oi.obstacleType == CObstacleInstance::ABSOLUTE_OBSTACLE)
 	{
@@ -102,6 +115,7 @@ void BattleObstacleController::obstacleRemoved(const ObstacleChanges & oi)
 			fade.pos = obstaclePositions.count(oi.id) ? obstaclePositions[oi.id] : getObstaclePosition(obstacleImages[oi.id], obstacle);
 			fade.hex = BattleHex(static_cast<si16>(obstacle["position"].Integer()));
 			fade.id = oi.id;
+			fade.appearance = appearances[oi.id];
 			fade.started = !owner.hasQueuedStage(EAnimationEvents::HIT);
 			fadingObstacles.push_back(fade);
 
@@ -173,7 +187,10 @@ void BattleObstacleController::showAbsoluteObstacles(Canvas & canvas)
 	//Blit absolute obstacles
 	for(auto & obstacle : owner.getBattle()->battleGetAllObstacles())
 	{
-		if(obstacle->obstacleType == CObstacleInstance::ABSOLUTE_OBSTACLE)
+		if(livesOnGround(*obstacle))
+			continue;
+
+		if(obstacle->obstacleType == CObstacleInstance::ABSOLUTE_OBSTACLE && !standsUpright(*obstacle))
 		{
 			auto img = getObstacleImage(*obstacle);
 			if(img)
@@ -182,7 +199,7 @@ void BattleObstacleController::showAbsoluteObstacles(Canvas & canvas)
 
 		if (obstacle->obstacleType == CObstacleInstance::USUAL)
 		{
-			if (obstacle->getInfo().isForegroundObstacle)
+			if (obstacle->getInfo().isForegroundObstacle || standsUpright(*obstacle))
 				continue;
 
 			auto img = getObstacleImage(*obstacle);
@@ -195,41 +212,172 @@ void BattleObstacleController::showAbsoluteObstacles(Canvas & canvas)
 	}
 }
 
+BattleObstacleController::Appearance BattleObstacleController::appearanceOf(const CObstacleInstance & obstacle)
+{
+	Appearance result;
+	result.absolute = obstacle.obstacleType == CObstacleInstance::ABSOLUTE_OBSTACLE;
+	if(result.absolute || obstacle.obstacleType == CObstacleInstance::USUAL)
+		result.image = obstacle.getInfo().animation.getOriginalName();
+	return result;
+}
+
+bool BattleObstacleController::standsUpright(const Appearance & appearance) const
+{
+	const auto * scene = owner.fieldController->getScene();
+	if(!scene || appearance.image.empty())
+		return false;
+	return appearance.absolute ? scene->standsTall(appearance.image) : !scene->liesOnGround(appearance.image);
+}
+
+bool BattleObstacleController::standsUpright(const CObstacleInstance & obstacle) const
+{
+	return standsUpright(appearanceOf(obstacle));
+}
+
+bool BattleObstacleController::livesOnGround(const CObstacleInstance & obstacle) const
+{
+	const auto * scene = owner.fieldController->getScene();
+	const Appearance appearance = appearanceOf(obstacle);
+	return scene && !appearance.image.empty() && !standsUpright(appearance) && scene->hasMotion(appearance.image);
+}
+
+bool BattleObstacleController::fadesOnGround(const FadingObstacle & fade) const
+{
+	return owner.fieldController->getScene() && !fade.appearance.image.empty() && !standsUpright(fade.appearance);
+}
+
+bool BattleObstacleController::hasLivingGround() const
+{
+	const auto obstacles = owner.getBattle()->battleGetAllObstacles();
+	return std::any_of(obstacles.begin(), obstacles.end(), [this](const auto & obstacle) { return livesOnGround(*obstacle); })
+		|| std::any_of(fadingObstacles.begin(), fadingObstacles.end(), [this](const auto & fade) { return fadesOnGround(fade); });
+}
+
+void BattleObstacleController::showLivingGround(Canvas & canvas) const
+{
+	const auto * scene = owner.fieldController->getScene();
+	const auto paint = [scene, &canvas](const std::string & image, const Point & position, uint8_t alpha)
+	{
+		CanvasImageTransform lying;
+		lying.x0 = position.x;
+		lying.y0 = position.y;
+		scene->paintMotion(canvas, image, lying, position.x, alpha);
+	};
+
+	for(const auto & obstacle : owner.getBattle()->battleGetAllObstacles())
+	{
+		const auto position = obstaclePositions.find(obstacle->uniqueID);
+		if(position != obstaclePositions.end() && livesOnGround(*obstacle))
+			paint(obstacle->getInfo().animation.getOriginalName(), position->second, 255);
+	}
+
+	for(const auto & fade : fadingObstacles)
+	{
+		if(!fadesOnGround(fade))
+			continue;
+		if(scene->hasMotion(fade.appearance.image))
+		{
+			paint(fade.appearance.image, fade.pos, fade.alpha());
+			continue;
+		}
+		fade.image->setAlpha(fade.alpha());
+		canvas.draw(fade.image, fade.pos);
+	}
+}
+
+void BattleObstacleController::drawUpright(Canvas & canvas, const std::shared_ptr<IImage> & image, const Point & position, const Appearance & appearance, uint8_t alpha) const
+{
+	const auto * scene = owner.fieldController->getScene();
+	if(scene && !appearance.image.empty() && scene->hasMotion(appearance.image))
+	{
+		CanvasImageTransform to = scene->billboard(position.y + image->height());
+		to.x0 += to.xx * position.x;
+		to.y0 += to.yy * position.y;
+		scene->paintMotion(canvas, appearance.image, to, position.x, alpha);
+		return;
+	}
+
+	std::optional<CanvasImageTransformGuard> upright;
+	if(scene)
+		upright.emplace(canvas, scene->billboard(position.y + image->height()));
+	image->setAlpha(alpha);
+	canvas.draw(image, position);
+}
+
+void BattleObstacleController::showShadows(Canvas & canvas)
+{
+	const auto * scene = owner.fieldController->getScene();
+	if(!scene)
+		return;
+
+	for(const auto & obstacle : owner.getBattle()->battleGetAllObstacles())
+	{
+		if(!standsUpright(*obstacle))
+			continue;
+		auto image = getObstacleImage(*obstacle);
+		if(!image)
+			continue;
+		const Point position = getObstaclePosition(image, *obstacle);
+		const std::string name = appearanceOf(*obstacle).image;
+		if(scene->hasMotion(name))
+		{
+			CanvasImageTransform to = scene->shadow(position.y + image->height());
+			to.x0 += to.xx * position.x + to.xy * position.y;
+			to.y0 += to.yx * position.x + to.yy * position.y;
+			scene->paintMotionShadow(canvas, name, to, position.x);
+			continue;
+		}
+		CanvasImageTransformGuard cast(canvas, scene->shadow(position.y + image->height()));
+		canvas.draw(image, position);
+	}
+}
+
 void BattleObstacleController::collectRenderableObjects(BattleRenderer & renderer)
 {
 	for (auto obstacle : owner.getBattle()->battleGetAllObstacles())
 	{
-		if (obstacle->obstacleType == CObstacleInstance::ABSOLUTE_OBSTACLE)
+		if (obstacle->obstacleType == CObstacleInstance::ABSOLUTE_OBSTACLE && !standsUpright(*obstacle))
 			continue;
 
 		if (obstacle->obstacleType == CObstacleInstance::MOAT)
 			continue;
 
-		if (obstacle->obstacleType == CObstacleInstance::USUAL && !obstacle->getInfo().isForegroundObstacle)
+		if (obstacle->obstacleType == CObstacleInstance::USUAL && !obstacle->getInfo().isForegroundObstacle && !standsUpright(*obstacle))
 			continue;
 
 		// passable obstacles (quicksand, landmine, ...) share their hex with a standing
 		// creature and must draw below it; blocking obstacles stay above via row ordering
 		auto layer = obstacle->blocksTiles() ? EBattleFieldLayer::OBSTACLES : EBattleFieldLayer::GROUND_OBSTACLES;
 
-		renderer.insert(layer, obstacle->pos, [this, obstacle]( BattleRenderer::RendererRef canvas ){
+		// 整张贴的大件没有落点格，按它踩在哪一行排前后
+		BattleHex hex = obstacle->pos;
+		if(obstacle->obstacleType == CObstacleInstance::ABSOLUTE_OBSTACLE)
+			if(const auto image = getObstacleImage(*obstacle))
+				hex = BattleHex(GameConstants::BFIELD_WIDTH / 2, std::clamp((getObstaclePosition(image, *obstacle).y + image->height() - firstRowTop) / rowHeight, 0, GameConstants::BFIELD_HEIGHT - 1));
+
+		// 立着的普通障碍物：落点格可能在它下面一行（绳堆、树桩那类），按真正占住的最靠前一行排，才不会盖住站在前面的人
+		if(obstacle->obstacleType == CObstacleInstance::USUAL && standsUpright(*obstacle))
+		{
+			int row = -1;
+			for(const auto & tile : obstacle->getBlockedTiles())
+				row = std::max<int>(row, tile.getY());
+			if(row >= 0)
+				hex = BattleHex(hex.getX(), row);
+		}
+
+		renderer.insert(layer, hex, [this, obstacle]( BattleRenderer::RendererRef canvas ){
 			auto img = getObstacleImage(*obstacle);
 			if(img)
-			{
-				Point p = getObstaclePosition(img, *obstacle);
-				canvas.draw(img, p);
-			}
+				drawUpright(canvas, img, getObstaclePosition(img, *obstacle), appearanceOf(*obstacle), 255);
 		});
 	}
 
 	for(const auto & fade : fadingObstacles)
 	{
-		auto image = fade.image;
-		Point pos = fade.pos;
-		auto alpha = fade.started ? static_cast<uint8_t>(std::clamp(1.f - static_cast<float>(fade.elapsed) / obstacleFadeDuration, 0.f, 1.f) * 255) : 255;
-		renderer.insert(EBattleFieldLayer::OBSTACLES, fade.hex, [image, pos, alpha](BattleRenderer::RendererRef canvas){
-			image->setAlpha(alpha);
-			canvas.draw(image, pos);
+		if(fadesOnGround(fade))
+			continue; // 见 showLivingGround
+		renderer.insert(EBattleFieldLayer::OBSTACLES, fade.hex, [this, fade](BattleRenderer::RendererRef canvas){
+			drawUpright(canvas, fade.image, fade.pos, fade.appearance, fade.alpha());
 		});
 	}
 }
@@ -262,6 +410,9 @@ std::shared_ptr<IImage> BattleObstacleController::getObstacleImage(const CObstac
 
 Point BattleObstacleController::getObstaclePosition(std::shared_ptr<IImage> image, const CObstacleInstance & obstacle)
 {
+	if(obstacle.obstacleType == CObstacleInstance::ABSOLUTE_OBSTACLE)
+		return Point(obstacle.getInfo().width, obstacle.getInfo().height);
+
 	Rect r = owner.fieldController->hexPositionLocal(obstacle.pos);
 	return r.bottomLeft() - Point(0, obstacle.getAnimationYOffset(image->height()));
 }
