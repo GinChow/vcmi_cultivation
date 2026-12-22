@@ -40,6 +40,7 @@
 #include "../../lib/callback/Calendar.h"
 #include "../../lib/cultivation/CultivationLogic.h"
 #include "../../lib/cultivation/CultivationRules.h"
+#include "../../lib/cultivation/CultivationState.h"
 #include "../../lib/entities/artifact/ArtifactUtils.h"
 #include "../../lib/entities/artifact/CArtifact.h"
 #include "../../lib/entities/artifact/CArtifactInstance.h"
@@ -81,6 +82,27 @@ ImagePath townViewImage(const CGTownInstance * town)
 	const std::string dir = slash == std::string::npos ? std::string() : path.substr(0, slash + 1);
 	const ImagePath view = ImagePath::builtin(dir + "view-" + town->appearance->stringID);
 	return CResourceHandler::get()->existsResource(view.addPrefix("DATA/")) ? view : background;
+}
+
+/// 这座城算哪一派（流派印用）：和大地图上的山同一取法——CGTownInstance::updateAppearance、攻城战 BattleSiegeController::sceneName，
+/// 特色建筑等级最高的流派，打平再比城主研究到的境界，都没有就是第一派。山在建造、拆除、研究、易主时都会重挑，所以印和旁边的山总是同一派；
+/// 三处要一起改
+int townSchool(const CGTownInstance * town)
+{
+	const auto rules = CultivationLogic::rules(*town->cb);
+	const SectCultivationState * sect = town->getOwner().isValidPlayer() ? CultivationLogic::sect(*town->cb, town->getOwner()) : nullptr;
+	int best = 1;
+	std::pair<int, int> bestRank(0, 0);
+	for(int school = 1; rules->school(school); ++school)
+	{
+		const std::pair<int, int> rank(CultivationLogic::specialLevel(town, school), sect ? sect->researchedRealm(school) : 0);
+		if(rank > bestRank)
+		{
+			bestRank = rank;
+			best = school;
+		}
+	}
+	return best;
 }
 
 std::string inkText(const std::string & key)
@@ -486,15 +508,14 @@ void CInkKingdomWindow::buildTownRow(const CGTownInstance * town, const Point & 
 	const JsonNode & seal = rows["seal"];
 	std::string faction = town->getFaction()->getNameTranslated();
 	int sealIndex = town->getFactionID().getNum();
-	if(const auto rules = CultivationRules::get(GAME->interface()->cb->getSettings()); rules->enabled)
+	if(CultivationLogic::isCultivationTown(town))
 	{
-		const auto schools = CultivationLogic::specialSchools(town);
-		if(!schools.empty())
-			if(const auto * school = rules->school(*schools.begin()))
-			{
-				faction = school->name;
-				sealIndex = *schools.begin() + 1;
-			}
+		const int schoolId = townSchool(town);
+		if(const auto * school = CultivationLogic::rules(*town->cb)->school(schoolId))
+		{
+			faction = school->name;
+			sealIndex = schoolId + 1;
+		}
 	}
 	if(!faction.empty())
 	{
