@@ -30,6 +30,18 @@
 #include "../../lib/GameLibrary.h"
 #include "../../lib/IGameSettings.h"
 
+/// 水墨玩家页给回合限时预设留的回调个数（控件名 timerPreset<预设号>）
+static constexpr int TIMER_PRESET_KEYS = 16;
+
+/// 按大厅状态摆一枚拨钮。作客时都锁住：水墨版里开着、选中的照样亮着（蒙灰就分不出选了哪个），只是点不动
+static void showToggle(CToggleButton & button, bool selected, bool locked)
+{
+	const bool lit = locked && selected && !inkNewLayout(SEL->screenType).isNull();
+	button.setSelectedSilent(selected);
+	button.block(locked && !lit);
+	button.setInputEnabled(!lit);
+}
+
 static std::string timeToString(int time)
 {
 	std::stringstream ss;
@@ -88,6 +100,11 @@ OptionsTabBase::OptionsTabBase(const JsonPath & configPath)
 		auto lobby = (static_cast<CLobbyScreen *>(parent));
 		lobby->toggleTab(lobby->tabTurnOptions);
 	});
+
+	// 水墨玩家页底部：几档常用的回合限时各一枚键（按预设号），同时行动一个拨钮（开 = 全程同时，相遇后改轮流）
+	for(int i = 0; i < TIMER_PRESET_KEYS; ++i)
+		addCallback("pickTimerPreset" + std::to_string(i), [setTimerPresetCallback, i](int){ setTimerPresetCallback(i); });
+	addCallback("toggleSimturns", [setSimturnsPresetCallback](int on){ setSimturnsPresetCallback(on ? 1 : 0); });
 
 	addCallback("setTimerPreset", setTimerPresetCallback);
 	addCallback("setSimturnPreset", setSimturnsPresetCallback);
@@ -365,6 +382,17 @@ void OptionsTabBase::recreate(bool campaign)
 		return message.toString(&GAME->translator());
 	};
 
+	// 水墨玩家页底部的限时键、同时行动拨钮
+	const std::vector<TurnTimerInfo> presets = getTimerPresets();
+	for(int i = 0; i < std::min<int>(static_cast<int>(presets.size()), TIMER_PRESET_KEYS); ++i)
+		if(auto key = widget<CToggleButton>("timerPreset" + std::to_string(i)))
+		{
+			key->setAllowDeselection(false);
+			showToggle(*key, presets[i] == SEL->getStartInfo()->turnTimerInfo, GAME->server().isGuest());
+		}
+	if(auto simturns = widget<CToggleButton>("buttonSimturns"))
+		showToggle(*simturns, SEL->getStartInfo()->simturnsInfo.optionalTurns > 0 || SEL->getStartInfo()->simturnsInfo.requiredTurns > 0, GAME->server().isGuest());
+
 	//Simultaneous turns
 	if(auto turnSlider = widget<CSlider>("simturnsDurationMin"))
 		turnSlider->setValue(SEL->getStartInfo()->simturnsInfo.requiredTurns, false);
@@ -443,24 +471,17 @@ void OptionsTabBase::recreate(bool campaign)
 	}
 
 	if(auto buttonCheatAllowed = widget<CToggleButton>("buttonCheatAllowed"))
-	{
-		buttonCheatAllowed->setSelectedSilent(SEL->getStartInfo()->extraOptionsInfo.cheatsAllowed);
-		buttonCheatAllowed->block(GAME->server().isGuest());
-	}
+		showToggle(*buttonCheatAllowed, SEL->getStartInfo()->extraOptionsInfo.cheatsAllowed, GAME->server().isGuest());
 
 	if(auto buttonUnlimitedReplay = widget<CToggleButton>("buttonUnlimitedReplay"))
-	{
-		buttonUnlimitedReplay->setSelectedSilent(SEL->getStartInfo()->extraOptionsInfo.unlimitedReplay);
-		buttonUnlimitedReplay->block(GAME->server().isGuest());
-	}
+		showToggle(*buttonUnlimitedReplay, SEL->getStartInfo()->extraOptionsInfo.unlimitedReplay, GAME->server().isGuest());
 
 	if(auto buttonRecordGame = widget<CToggleButton>("buttonRecordGame"))
 	{
 		// flipping this for a savegame would discard or falsely extend its existing recording
 		const bool gameAlreadyStarted = SEL->getStartInfo()->mode == EStartMode::LOAD_GAME;
 
-		buttonRecordGame->setSelectedSilent(SEL->getStartInfo()->extraOptionsInfo.recordGame);
-		buttonRecordGame->block(GAME->server().isGuest() || gameAlreadyStarted);
+		showToggle(*buttonRecordGame, SEL->getStartInfo()->extraOptionsInfo.recordGame, GAME->server().isGuest() || gameAlreadyStarted);
 	}
 
 	if(auto buttonTurnOptions = widget<CButton>("buttonTurnOptions"))

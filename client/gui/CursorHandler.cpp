@@ -165,7 +165,11 @@ void CursorHandler::set(Cursor::Map index)
 		"mapTurn1Aviate",
 		"mapTurn2Aviate",
 		"mapTurn3Aviate",
-		"mapTurn4Aviate"
+		"mapTurn4Aviate",
+		"mapTurn1Pickup",
+		"mapTurn2Pickup",
+		"mapTurn3Pickup",
+		"mapTurn4Pickup"
 	};
 
 	set(mapCursorNames.at(static_cast<int>(index)));

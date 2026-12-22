@@ -15,6 +15,9 @@
 
 #include "../GameEngine.h"
 #include "../gui/WindowHandler.h"
+#include "../lobby/CSelectionBase.h"
+#include "../lobby/InkLobbyPopups.h"
+#include "../lobby/InkLobbyWidgets.h"
 #include "../widgets/CComponent.h"
 #include "../widgets/MiscWidgets.h"
 #include "../widgets/TextControls.h"
@@ -43,13 +46,24 @@
 #include "../../lib/texts/CGeneralTextHandler.h"
 #include "../../lib/texts/TextOperations.h"
 
+/// 场景详情的布局。模组写了 "paper": {"w", "h"} 时用墨纸底（水墨小窗），不要原版金边与底纹
+static JsonNode overviewConfig()
+{
+	return JsonNode(JsonPath::builtin("config/widgets/mapOverview.json"));
+}
+
 CMapOverview::CMapOverview(const std::string & mapName, const std::string & fileName, const std::string & date, const std::string & author, const std::string & version, const ResourcePath & resource, ESelectionScreen tabType)
-	: CWindowObject(BORDERED | RCLICK_POPUP), resource(resource), mapName(mapName), fileName(fileName), date(date), author(author), version(version), tabType(tabType)
+	: CWindowObject(overviewConfig()["paper"].isNull() ? BORDERED | RCLICK_POPUP : RCLICK_POPUP | SHADOW_DISABLED), resource(resource), mapName(mapName), fileName(fileName), date(date), author(author), version(version), tabType(tabType)
 {
 
 	OBJECT_CONSTRUCTION;
 
+	const JsonNode config = overviewConfig();
+	if(!config["paper"].isNull())
+		paper = std::make_shared<InkPaper>(Point(static_cast<int>(config["paper"]["w"].Integer()), static_cast<int>(config["paper"]["h"].Integer())));
 	widget = std::make_shared<CMapOverviewWidget>(*this);
+	if(paper)
+		pos = paper->pos;
 
 	updateShadow();
 
@@ -64,6 +78,12 @@ std::shared_ptr<CanvasImage> CMapOverviewWidget::createMinimapForLayer(std::uniq
 {
 	auto canvasImage = ENGINE->renderHandler().createImage(Point(map->width, map->height), CanvasScalingPolicy::IGNORE);
 	auto canvas = canvasImage->getCanvas();
+
+	if(!inkColors.isNull())
+	{
+		InkLobby::drawMapLayer(canvas, *map, layer, inkColors);
+		return canvasImage;
+	}
 
 	for (int y = 0; y < map->height; ++y)
 		for (int x = 0; x < map->width; ++x)
@@ -160,7 +180,9 @@ CMapOverviewWidget::CMapOverviewWidget(CMapOverview& parent):
 {
 	drawPlayerElements = p.tabType == ESelectionScreen::newGame;
 
-	const JsonNode config(JsonPath::builtin("config/widgets/mapOverview.json"));
+	const JsonNode config = overviewConfig();
+	if(!config["paper"].isNull())
+		inkColors = lobbyLayout()["inkNew"]["detail"]["preview"];
 
 	if(settings["lobby"]["mapPreview"].Bool() && p.tabType != ESelectionScreen::campaignList)
 	{

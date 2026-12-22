@@ -33,6 +33,7 @@ class CInteractableTownTooltip;
 class CLabel;
 class CMultiLineLabel;
 class LRClickableArea;
+class InkTurnBanner;
 
 /// 大地图信息栏布局：大地图布局 JSON 里 adventureInfobar 控件的 "layout"（纯客户端显示）。
 /// 缺的项一律取原版写死的值（按 192×192 原版信息栏），所以不写 "layout" 时与原版逐像素一致。
@@ -92,6 +93,7 @@ struct InfoBarLayout
 	Rect componentsArea;                     ///< 拾取提示的内容框，原版 (4,4,168,160)；有说明文字时图标排在文字下方
 	std::optional<Rect> componentsText;      ///< 写了时说明文字单独放这个框（竖直居中），图标占满 componentsArea
 	ColorRGBA componentsTextColor;           ///< 原版白
+	std::string componentsNameTint;          ///< 说明文字里英雄名、资源名、境界名用哪套颜色（见 NameTint），原版不另上色
 
 	static std::shared_ptr<const InfoBarLayout> fromJson(const JsonNode & config);
 };
@@ -108,10 +110,13 @@ private:
 	{
 	public:
 		void show(Canvas & to) override;
+		const InkTurnBanner * banner() const { return inkBanner.get(); }
 
 	protected:
 		std::shared_ptr<CPicture> background;
 		std::list<std::shared_ptr<CIntObject>> forceRefresh;
+		/// 墨笔样式的等候条 / 报时条；有它时这一状态不用底图，也只占它自己那一条地方
+		std::shared_ptr<InkTurnBanner> inkBanner;
 
 		/// 内容放在信息栏左上角 + layout.offset
 		explicit CVisibleInfo(const InfoBarLayout & layout);
@@ -147,7 +152,8 @@ private:
 
 		AnimationPath getNewDayName();
 	public:
-		explicit VisibleDateInfo(const InfoBarLayout & layout);
+		/// area：信息栏的尺寸
+		VisibleDateInfo(const InfoBarLayout & layout, const Point & area);
 	};
 
 	class VisibleEnemyTurnInfo : public CVisibleInfo
@@ -156,7 +162,8 @@ private:
 		std::shared_ptr<CShowableAnim> glass;
 		std::shared_ptr<CShowableAnim> sand;
 	public:
-		VisibleEnemyTurnInfo(PlayerColor player, const InfoBarLayout & layout);
+		/// moved：自己上次收手以来动过身的各家；area：信息栏的尺寸
+		VisibleEnemyTurnInfo(PlayerColor player, const std::set<PlayerColor> & moved, const InfoBarLayout & layout, const Point & area);
 	};
 
 	class VisibleGameStatusInfo : public CVisibleInfo
@@ -213,6 +220,8 @@ private:
 	std::shared_ptr<CVisibleInfo> visibleInfo;
 	std::optional<HeroInfoSource> visibleHeroInfoSource;
 	EState state;
+	std::optional<PlayerColor> waitingFor;  ///< 正在等哪一家行动；轮到自己时为空
+	std::set<PlayerColor> movedPlayers;     ///< 自己上次收手以来动过身的各家（含正在走的）
 	uint32_t timerCounter;
 	bool shouldPopAll = false;
 	SettingsListener listener;
@@ -233,6 +242,9 @@ private:
 	void clickReleased(const Point & cursorPosition, bool lastActivated) override;
 	void showPopupWindow(const Point & cursorPosition) override;
 	void hover(bool on) override;
+
+	/// 墨笔样式下还在等别家行动时，把等候条摆回来并返回 true（中途弹过提示、选中变了都要回到等候条）
+	bool showWaitBanner();
 
 	/// transient 布局下当前状态不露面
 	bool hiddenNow() const;
@@ -261,6 +273,12 @@ public:
 
 	/// print enemy turn progress
 	void startEnemyTurn(PlayerColor color);
+
+	/// 自己还在行动时别家也动了身（同时行动），只记下来
+	void notePlayerTurn(PlayerColor color);
+
+	/// 轮到自己了，不再等别家
+	void startOwnTurn();
 
 	/// reset to default view - selected object
 	void showSelection();

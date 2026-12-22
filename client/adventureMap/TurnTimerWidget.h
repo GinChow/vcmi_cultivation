@@ -21,6 +21,18 @@ class TransparentFilledRectangle;
 
 class PlayerColor;
 
+/// 自己的剩余时间走到 30、20、10 秒和最后五秒时各响一声
+class TurnTimeAlarm
+{
+	int lastSeconds = 0;
+
+public:
+	void update(int timeMs);
+
+	/// 毫秒写成“分:秒”
+	static std::string clockText(int timeMs);
+};
+
 class VerticalPercentBar : public CIntObject
 {
 	std::shared_ptr<TransparentFilledRectangle> back;
@@ -37,10 +49,8 @@ public:
 
 class TurnTimerWidget : public CIntObject
 {
-	int lastSoundCheckSeconds;
+	TurnTimeAlarm alarm;
 	bool isBattleMode;
-
-	const std::set<int> notificationThresholds = {1, 2, 3, 4, 5, 10, 20, 30};
 
 	std::map<PlayerColor, std::shared_ptr<CLabel>> playerLabelsMain;
 	std::map<PlayerColor, std::shared_ptr<CLabel>> playerLabelsBattle;
@@ -55,7 +65,6 @@ class TurnTimerWidget : public CIntObject
 	void show(Canvas & to) override;
 	void tick(uint32_t msPassed) override;
 	
-	void updateNotifications(PlayerColor player, int timeMs);
 	void updateTextLabel(PlayerColor player, const TurnTimerInfo & timer);
 
 public:

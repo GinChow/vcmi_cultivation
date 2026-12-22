@@ -12,6 +12,8 @@
 #include "RandomMapTab.h"
 #include "CSelectionBase.h"
 #include "CLobbyScreen.h"
+#include "InkLobbyPopups.h"
+#include "InkLobbyWidgets.h"
 #include "SelectionTab.h"
 
 #include "../CServerHandler.h"
@@ -27,6 +29,7 @@
 #include "../widgets/ObjectLists.h"
 #include "../widgets/Slider.h"
 #include "../widgets/TextControls.h"
+#include "../widgets/WidgetLayout.h"
 #include "../widgets/GraphicalPrimitiveCanvas.h"
 #include "../widgets/CTextInput.h"
 #include "../windows/GUIClasses.h"
@@ -58,6 +61,15 @@ static std::string getRoadWidgetName(const std::string & jsonKey)
 {
 	const auto separator = jsonKey.find(':');
 	return jsonKey.substr(separator == std::string::npos ? 0 : separator + 1);
+}
+
+static std::vector<const CRmgTemplate *> sortedTemplates()
+{
+	auto templates = LIBRARY->tplh->getTemplates();
+	std::ranges::sort(templates, [](const CRmgTemplate * a, const CRmgTemplate * b){
+		return a->getName() < b->getName();
+	});
+	return templates;
 }
 
 RandomMapTab::RandomMapTab():
@@ -145,9 +157,19 @@ RandomMapTab::RandomMapTab():
 		});
 	}
 	
-	const JsonNode config(JsonPath::builtin("config/widgets/randomMapTab.json"));
+	const JsonNode & ink = inkNewLayout(SEL->screenType);
+	const JsonNode config(ink.isNull() ? JsonPath::builtin("config/widgets/randomMapTab.json") : JsonPath::fromJson(ink["random"]["config"]));
 	build(config);
 	extendRoadButtonHitAreas();
+	if(!ink.isNull())
+	{
+		for(const auto & name : {"templateButton", "buttonShowRandomMaps"})
+			if(auto button = widget<CButton>(name))
+				button->setHoverable(true);
+		// 没有下拉框，点模板键直接开列表
+		if(auto button = widget<CButton>("templateButton"))
+			button->addCallback([this](){ openTemplateList(); });
+	}
 
 	if(auto w = widget<CButton>("buttonShowRandomMaps"))
 	{
@@ -164,18 +186,10 @@ RandomMapTab::RandomMapTab():
 	//set combo box callbacks
 	if(auto w = widget<ComboBox>("templateList"))
 	{
-		auto getTemplates = [](){
-			auto templates = LIBRARY->tplh->getTemplates();
-			std::ranges::sort(templates, [](const CRmgTemplate * a, const CRmgTemplate * b){
-				return a->getName() < b->getName();
-			});
-			return templates;
-		};
-
-		w->onConstructItems = [getTemplates](std::vector<const void *> & curItems){
+		w->onConstructItems = [](std::vector<const void *> & curItems){
 			curItems.push_back(nullptr); //default template
 			
-			for(auto & t : getTemplates())
+			for(auto & t : sortedTemplates())
 				curItems.push_back(t);
 		};
 		
@@ -191,42 +205,51 @@ RandomMapTab::RandomMapTab():
 			return std::string("");
 		};
 
-		w->addCallback([this, getTemplates]() // no real dropdown... - instead open dialog
+		w->addCallback([this]() // no real dropdown... - instead open dialog
 		{
-			std::vector<std::string> texts;
-			std::vector<std::string> popupTexts;
-			texts.push_back(readText(variables["randomTemplate"]));
-			popupTexts.push_back("");
-
-			auto selectedTemplate = mapGenOptions->getMapTemplate();
-			const auto& templates = getTemplates();
-			for(int i = 0; i < templates.size(); i++)
-			{
-				if(selectedTemplate)
-				{
-					if(templates[i]->getId() == selectedTemplate->getId())
-						templateIndex = i + 1;
-				}
-				else
-					templateIndex = 0;
-
-				texts.push_back(templates[i]->getName());
-				popupTexts.push_back("{" + templates[i]->getName() + "}" + (templates[i]->getDescription().empty() ? "" : "\n\n") + templates[i]->getDescriptionTranslated());
-			}
-
 			ENGINE->windows().popWindows(1);
-			auto window = std::make_shared<CObjectListWindow>(texts, nullptr, LIBRARY->generaltexth->translate("vcmi.lobby.templatesSelect.hover"), LIBRARY->generaltexth->translate("vcmi.lobby.templatesSelect.help"), [this](int index){
-				widget<ComboBox>("templateList")->setItem(index);
-			}, templateIndex, std::vector<std::shared_ptr<IImage>>(), true, true);
-			window->onPopup = [popupTexts](int index){
-				if(!popupTexts[index].empty())
-					CRClickPopup::createAndPush(popupTexts[index]);
-			};
-			ENGINE->windows().pushWindow(window);
+			openTemplateList();
 		});
 	}
 	
 	loadOptions();
+}
+
+void RandomMapTab::openTemplateList()
+{
+	std::vector<std::string> texts;
+	std::vector<std::string> popupTexts;
+	texts.push_back(readText(variables["randomTemplate"]));
+	popupTexts.push_back("");
+
+	auto selectedTemplate = mapGenOptions->getMapTemplate();
+	const auto templates = sortedTemplates();
+	templateIndex = 0;
+	for(int i = 0; i < templates.size(); i++)
+	{
+		if(selectedTemplate && templates[i]->getId() == selectedTemplate->getId())
+			templateIndex = i + 1;
+
+		texts.push_back(templates[i]->getName());
+		popupTexts.push_back("{" + templates[i]->getName() + "}" + (templates[i]->getDescription().empty() ? "" : "\n\n") + templates[i]->getDescriptionTranslated());
+	}
+
+	auto window = std::make_shared<CObjectListWindow>(texts, nullptr, LIBRARY->generaltexth->translate("vcmi.lobby.templatesSelect.hover"), LIBRARY->generaltexth->translate("vcmi.lobby.templatesSelect.help"), [this, templates](int index){
+		if(auto list = widget<ComboBox>("templateList"))
+			list->setItem(index);
+		else
+			setTemplate(index == 0 ? nullptr : templates.at(index - 1));
+	}, templateIndex, std::vector<std::shared_ptr<IImage>>(), true, true);
+	window->onPopup = [popupTexts](int index){
+		if(!popupTexts[index].empty())
+			CRClickPopup::createAndPush(popupTexts[index]);
+	};
+	ENGINE->windows().pushWindow(window);
+}
+
+ColorRGBA RandomMapTab::templateTextColor() const
+{
+	return WidgetLayout::color(variables["templateColor"], Colors::WHITE);
 }
 
 void RandomMapTab::extendRoadButtonHitAreas()
@@ -523,9 +546,9 @@ void RandomMapTab::setMapGenOptions(std::shared_ptr<CMapGenOptions> opts)
 	if(auto w = widget<CButton>("templateButton"))
 	{
 		if(tmpl)
-			w->setTextOverlay(tmpl->getName(), EFonts::FONT_SMALL, Colors::WHITE);
+			w->setTextOverlay(tmpl->getName(), EFonts::FONT_SMALL, templateTextColor());
 		else
-			w->setTextOverlay(readText(variables["randomTemplate"]), EFonts::FONT_SMALL, Colors::WHITE);
+			w->setTextOverlay(readText(variables["randomTemplate"]), EFonts::FONT_SMALL, templateTextColor());
 	}
 	for(const auto & r : LIBRARY->roadTypeHandler->objects)
 	{
@@ -545,17 +568,17 @@ void RandomMapTab::setTemplate(const CRmgTemplate * tmpl)
 	if(auto w = widget<CButton>("templateButton"))
 	{
 		if(tmpl)
-			w->setTextOverlay(tmpl->getName(), EFonts::FONT_SMALL, Colors::WHITE);
+			w->setTextOverlay(tmpl->getName(), EFonts::FONT_SMALL, templateTextColor());
 		else
-			w->setTextOverlay(readText(variables["randomTemplate"]), EFonts::FONT_SMALL, Colors::WHITE);
+			w->setTextOverlay(readText(variables["randomTemplate"]), EFonts::FONT_SMALL, templateTextColor());
 	}
 
 	if(auto w = widget<ComboBox>("templateList"))
 	{
 		if(tmpl)
-			w->setTextOverlay(tmpl->getName(), EFonts::FONT_SMALL, Colors::WHITE);
+			w->setTextOverlay(tmpl->getName(), EFonts::FONT_SMALL, templateTextColor());
 		else
-			w->setTextOverlay(readText(variables["randomTemplate"]), EFonts::FONT_SMALL, Colors::WHITE);
+			w->setTextOverlay(readText(variables["randomTemplate"]), EFonts::FONT_SMALL, templateTextColor());
 	}
 
 	updateMapInfoByHost();
@@ -798,10 +821,89 @@ void RandomMapTab::loadOptions()
 	// TODO: Save & load difficulty?
 }
 
+void SetSizeWindow::checkSize(const CRmgTemplate * mapTemplate)
+{
+	if(numInputs.size() < 3)
+		return;
+	const int3 mapSize {
+		std::stoi(numInputs[0]->getText()),
+		std::stoi(numInputs[1]->getText()),
+		std::stoi(numInputs[2]->getText())
+	};
+
+	const bool isSizeLegal = mapTemplate ? mapTemplate->matchesSize(mapSize) : (mapSize.x * mapSize.y >= 36*36);
+
+	buttonOk->block(!isSizeLegal);
+
+	const auto labelColors = isSizeLegal ? (inkParts.empty() ? Colors::WHITE : WidgetLayout::color(InkLobby::popupStyle()["label"]["color"], Colors::WHITE)) : Colors::RED;
+
+	for (const auto & label : sizeLabels)
+		label->setColor(labelColors);
+}
+
+void SetSizeWindow::addInput(const Rect & area, int value, int limit, const CRmgTemplate * mapTemplate)
+{
+	numInputs.push_back(std::make_shared<CTextInput>(area, EFonts::FONT_SMALL, ETextAlignment::CENTER, false));
+	numInputs.back()->setFilterNumber(0, limit);
+	numInputs.back()->setText(std::to_string(value));
+	numInputs.back()->setCallback([this, mapTemplate](const std::string &){ checkSize(mapTemplate); });
+}
+
+void SetSizeWindow::buildInk(const CRmgTemplate * mapTemplate, const int3 & initSize, const std::string & sizeRange, const std::function<void()> & onOk, const std::function<void()> & onLayers)
+{
+	constexpr int MARGIN = 20;
+	constexpr int FIELDS_Y = 112;
+	constexpr int FIELD_STEP = 108;
+	const Rect field(0, 0, 96, 24);
+
+	pos.w = MARGIN * 2 + FIELD_STEP * 2 + field.w;
+	pos.h = 236;
+	const auto line = WidgetLayout::color(InkLobby::popupStyle()["line"]["color"], Colors::WHITE);
+	inkParts.push_back(std::make_shared<InkPaper>(pos.dimensions()));
+	inkParts.push_back(InkLobby::popupLabel("title", Point(MARGIN, 14), ETextAlignment::TOPLEFT, InkLobby::text("customSize.title")));
+	const std::string templateName = mapTemplate ? InkLobby::format("customSize.template", {mapTemplate->getName()}) : InkLobby::text("customSize.anyTemplate");
+	inkParts.push_back(InkLobby::popupLabel("label", Point(MARGIN, 52), ETextAlignment::TOPLEFT, templateName, pos.w - MARGIN * 2));
+	sizeLabels.push_back(InkLobby::popupLabel("label", Point(MARGIN, 68), ETextAlignment::TOPLEFT, sizeRange, pos.w - MARGIN * 2));
+	for(int i = 0; i < 3; ++i)
+	{
+		const Rect area(Point(MARGIN + i * FIELD_STEP, FIELDS_Y), field.dimensions());
+		titles.push_back(InkLobby::popupLabel("label", Point(area.center().x, area.y - 11), ETextAlignment::CENTER, InkLobby::text("customSize." + std::to_string(i))));
+		rectangles.push_back(std::make_shared<TransparentFilledRectangle>(area, ColorRGBA(0, 0, 0, 115), line));
+		addInput(area.resize(-3), i == 0 ? initSize.x : i == 1 ? initSize.y : initSize.z, i < 2 ? 999 : 9, mapTemplate);
+	}
+	buttonMapLayers = InkLobby::popupButton("layers", Point(MARGIN + FIELD_STEP * 2, FIELDS_Y + 30), onLayers, EShortcut::NONE);
+	buttonCancel = InkLobby::popupButton("cancel", Point(MARGIN, pos.h - 50), [this](){ close(); }, EShortcut::GLOBAL_CANCEL);
+	buttonOk = InkLobby::popupButton("confirm", Point(pos.w - MARGIN - 120, pos.h - 50), onOk, EShortcut::GLOBAL_ACCEPT);
+	checkSize(mapTemplate);
+	center();
+}
+
 SetSizeWindow::SetSizeWindow(RandomMapTab & randomMapTab, int3 initSize, const CRmgTemplate * mapTemplate, std::function<void(int3)> cb)
-	: CWindowObject(BORDERED)
+	: CWindowObject(InkLobby::windowOptions(BORDERED))
 {
 	OBJECT_CONSTRUCTION;
+
+	const auto onOk = [this, cb](){
+		close();
+		if(cb)
+			cb(int3(std::max(1, std::stoi(numInputs[0]->getText())), std::max(1, std::stoi(numInputs[1]->getText())), std::max(1, std::stoi(numInputs[2]->getText()))));
+	};
+	const auto onLayers = [this, &randomMapTab](){
+		int levels = std::max(1, std::stoi(numInputs[2]->getText()));
+		ENGINE->windows().createAndPushWindow<MapLayerSelection>(randomMapTab, levels);
+	};
+
+	int3 minSize = mapTemplate ? mapTemplate->getMapSizes().first : int3{36,36,1};
+	int3 maxSize = mapTemplate ? mapTemplate->getMapSizes().second : int3{999,999,9};
+
+	if(!InkLobby::popupStyle().isNull())
+	{
+		std::vector<std::string> range;
+		for(const int value : {minSize.x, minSize.y, minSize.z, maxSize.x, maxSize.y, maxSize.z})
+			range.push_back(std::to_string(value));
+		buildInk(mapTemplate, initSize, InkLobby::format("customSize.range", range), onOk, onLayers);
+		return;
+	}
 
 	pos.w = 300;
 	pos.h = 200;
@@ -812,14 +914,7 @@ SetSizeWindow::SetSizeWindow(RandomMapTab & randomMapTab, int3 initSize, const C
 	backgroundTexture = std::make_shared<FilledTexturePlayerColored>(Rect(0, 0, pos.w, pos.h));
 	backgroundTexture->setPlayerColor(PlayerColor(1));
 	buttonCancel = std::make_shared<CButton>(Point(160, 160), AnimationPath::builtin("MuBcanc"), CButton::tooltip(), [this](){ close();}, EShortcut::GLOBAL_CANCEL);
-	buttonOk = std::make_shared<CButton>(Point(70, 160), AnimationPath::builtin("MuBchck"), CButton::tooltip(), [this, cb](){
-		close();
-		if(cb)
-			cb(int3(std::max(1, std::stoi(numInputs[0]->getText())), std::max(1, std::stoi(numInputs[1]->getText())), std::max(1, std::stoi(numInputs[2]->getText()))));
-	}, EShortcut::GLOBAL_ACCEPT);
-
-	int3 minSize = mapTemplate ? mapTemplate->getMapSizes().first : int3{36,36,1};
-	int3 maxSize = mapTemplate ? mapTemplate->getMapSizes().second : int3{999,999,9};
+	buttonOk = std::make_shared<CButton>(Point(70, 160), AnimationPath::builtin("MuBchck"), CButton::tooltip(), onOk, EShortcut::GLOBAL_ACCEPT);
 
 	MetaString minSizeString;
 	MetaString maxSizeString;
@@ -846,23 +941,6 @@ SetSizeWindow::SetSizeWindow(RandomMapTab & randomMapTab, int3 initSize, const C
 	sizeLabels.push_back(std::make_shared<CLabel>(10, 60, FONT_SMALL, ETextAlignment::CENTERLEFT, Colors::WHITE, minSizeString.toString(&GAME->translator())));
 	sizeLabels.push_back(std::make_shared<CLabel>(10, 80, FONT_SMALL, ETextAlignment::CENTERLEFT, Colors::WHITE, maxSizeString.toString(&GAME->translator())));
 
-	const auto checkTemplateSize = [this, mapTemplate](const std::string &){
-		int3 mapSize {
-			std::stoi(numInputs[0]->getText()),
-			std::stoi(numInputs[1]->getText()),
-			std::stoi(numInputs[2]->getText())
-		};
-
-		bool isSizeLegal = mapTemplate ? mapTemplate->matchesSize(mapSize) : (mapSize.x * mapSize.y >= 36*36);
-
-		buttonOk->block(!isSizeLegal);
-
-		auto labelColors = isSizeLegal ? Colors::WHITE : Colors::RED;
-
-		for (const auto & label : sizeLabels)
-			label->setColor(labelColors);
-	};
-
 	titles.push_back(std::make_shared<CLabel>(150, 15, FONT_BIG, ETextAlignment::CENTER, Colors::YELLOW, LIBRARY->generaltexth->translate("vcmi.lobby.customRmgSize.title")));
 
 	for(int i = 0; i < 3; i++)
@@ -871,23 +949,52 @@ SetSizeWindow::SetSizeWindow(RandomMapTab & randomMapTab, int3 initSize, const C
 		rectangles.push_back(std::make_shared<TransparentFilledRectangle>(Rect(r.topLeft() - Point(0,18), r.dimensions()), ColorRGBA(0, 0, 0, 64), ColorRGBA(64, 64, 64, 64), 1));
 		rectangles.push_back(std::make_shared<TransparentFilledRectangle>(r, ColorRGBA(0, 0, 0, 128), ColorRGBA(64, 64, 64, 64), 1));
 		titles.push_back(std::make_shared<CLabel>(50 + i * 100, 100, FONT_SMALL, ETextAlignment::CENTER, Colors::WHITE, LIBRARY->generaltexth->translate("vcmi.lobby.customRmgSize." + std::to_string(i))));
-		numInputs.push_back(std::make_shared<CTextInput>(r, EFonts::FONT_SMALL, ETextAlignment::CENTER, false));
-		numInputs.back()->setFilterNumber(0, i < 2 ? 999 : 9);
-		numInputs.back()->setCallback(checkTemplateSize);
+		addInput(r, i == 0 ? initSize.x : i == 1 ? initSize.y : initSize.z, i < 2 ? 999 : 9, mapTemplate);
 	}
-	numInputs[0]->setText(std::to_string(initSize.x));
-	numInputs[1]->setText(std::to_string(initSize.y));
-	numInputs[2]->setText(std::to_string(initSize.z));
 
-	buttonMapLayers = std::make_shared<CButton>(Point(10, 135), AnimationPath::builtin("GSPBUT2"), CButton::tooltip(), [levelInput = numInputs[2], &randomMapTab](){
-		int levels = std::max(1, std::stoi(levelInput->getText()));
-		ENGINE->windows().createAndPushWindow<MapLayerSelection>(randomMapTab, levels);
-	});
+	buttonMapLayers = std::make_shared<CButton>(Point(10, 135), AnimationPath::builtin("GSPBUT2"), CButton::tooltip(), onLayers);
 	buttonMapLayers->setTextOverlay(LIBRARY->generaltexth->translate("vcmi.lobby.customRmgSize.2"), EFonts::FONT_SMALL, Colors::WHITE);
+	checkSize(mapTemplate);
+}
+
+void MapLayerSelection::shiftLayer(int level, int direction)
+{
+	const auto & layerTypes = LIBRARY->mapLayerHandler->objects;
+	const int count = static_cast<int>(layerTypes.size());
+	selectedLayers[level] = MapLayerId((selectedLayers[level].getNum() + count + direction) % count);
+	layerLabels[level]->setText(layerTypes[selectedLayers[level].getNum()]->getNameTranslated());
+}
+
+void MapLayerSelection::buildInk(const std::function<void()> & onOk)
+{
+	constexpr int MARGIN = 20;
+	constexpr int ROWS_Y = 58;
+	constexpr int ROW_STEP = 32;
+	constexpr int ARROW = 22;
+	const int levels = static_cast<int>(selectedLayers.size());
+	pos.w = 290;
+	pos.h = ROWS_Y + levels * ROW_STEP + 62;
+
+	inkParts.push_back(std::make_shared<InkPaper>(pos.dimensions()));
+	inkParts.push_back(InkLobby::popupLabel("title", Point(MARGIN, 14), ETextAlignment::TOPLEFT, InkLobby::text("layers.title")));
+	for(int i = 0; i < levels; ++i)
+	{
+		const int y = ROWS_Y + i * ROW_STEP;
+		const int left = MARGIN + 70;
+		const int right = pos.w - MARGIN - ARROW;
+		inkParts.push_back(std::make_shared<TransparentFilledRectangle>(Rect(MARGIN - 6, y, pos.w - MARGIN * 2 + 12, ROW_STEP - 6), ColorRGBA(255, 255, 255, 10)));
+		levelLabels.push_back(InkLobby::popupLabel("label", Point(MARGIN + 4, y + ROW_STEP / 2 - 3), ETextAlignment::CENTERLEFT, InkLobby::format("layers.one", {WidgetLayout::chineseNumber(i + 1)})));
+		layerLabels.push_back(InkLobby::popupLabel("name", Point((left + ARROW + right) / 2, y + ROW_STEP / 2 - 3), ETextAlignment::CENTER, LIBRARY->mapLayerHandler->objects[selectedLayers[i].getNum()]->getNameTranslated()));
+		prevButtons.push_back(InkLobby::popupButton("prev", Point(left, y + 2), [this, i](){ shiftLayer(i, -1); redraw(); }, EShortcut::NONE));
+		nextButtons.push_back(InkLobby::popupButton("next", Point(right, y + 2), [this, i](){ shiftLayer(i, 1); redraw(); }, EShortcut::NONE));
+	}
+	buttonCancel = InkLobby::popupButton("cancel", Point(MARGIN, pos.h - 50), [this](){ close(); }, EShortcut::GLOBAL_CANCEL);
+	buttonOk = InkLobby::popupButton("confirm", Point(pos.w - MARGIN - 120, pos.h - 50), onOk, EShortcut::GLOBAL_ACCEPT);
+	center();
 }
 
 MapLayerSelection::MapLayerSelection(RandomMapTab & randomMapTab, int initialLevels)
-	: CWindowObject(BORDERED)
+	: CWindowObject(InkLobby::windowOptions(BORDERED))
 {
 	OBJECT_CONSTRUCTION;
 
@@ -901,7 +1008,16 @@ MapLayerSelection::MapLayerSelection(RandomMapTab & randomMapTab, int initialLev
 	for(int i = static_cast<int>(selectedLayers.size()); i < levels; i++)
 		selectedLayers.push_back(CMapGenOptions::getDefaultLayerForLevel(i));
 	const auto & layerTypes = LIBRARY->mapLayerHandler->objects;
-	int layerTypeCount = static_cast<int>(layerTypes.size());
+
+	const auto onOk = [this, &randomMapTab](){
+		randomMapTab.obtainMapGenOptions().setLevelMapLayers(selectedLayers);
+		close();
+	};
+	if(!InkLobby::popupStyle().isNull())
+	{
+		buildInk(onOk);
+		return;
+	}
 
 	constexpr int winW = 220;
 	constexpr int centerX = winW / 2;
@@ -925,10 +1041,7 @@ MapLayerSelection::MapLayerSelection(RandomMapTab & randomMapTab, int initialLev
 		LIBRARY->generaltexth->translate("vcmi.lobby.customRmgSize.2")));
 
 	buttonCancel = std::make_shared<CButton>(Point(centerX + 10, pos.h - 40), AnimationPath::builtin("MuBcanc"), CButton::tooltip(), [this](){ close(); }, EShortcut::GLOBAL_CANCEL);
-	buttonOk = std::make_shared<CButton>(Point(centerX - 80, pos.h - 40), AnimationPath::builtin("MuBchck"), CButton::tooltip(), [this, &randomMapTab](){
-		randomMapTab.obtainMapGenOptions().setLevelMapLayers(selectedLayers);
-		close();
-	}, EShortcut::GLOBAL_ACCEPT);
+	buttonOk = std::make_shared<CButton>(Point(centerX - 80, pos.h - 40), AnimationPath::builtin("MuBchck"), CButton::tooltip(), onOk, EShortcut::GLOBAL_ACCEPT);
 
 	for(int i = 0; i < levels; i++)
 	{
@@ -940,13 +1053,7 @@ MapLayerSelection::MapLayerSelection(RandomMapTab & randomMapTab, int initialLev
 		layerLabels.push_back(std::make_shared<CLabel>(layerLabelX, yPos + 8, FONT_SMALL, ETextAlignment::CENTER, Colors::WHITE,
 			layerTypes[selectedLayers[i].getNum()]->getNameTranslated()));
 
-		prevButtons.push_back(std::make_shared<CButton>(Point(btnPrevX, yPos), AnimationPath::builtin("SCNRBLF.DEF"), CButton::tooltip(), [this, i, layerTypeCount](){
-			selectedLayers[i] = MapLayerId((selectedLayers[i].getNum() + layerTypeCount - 1) % layerTypeCount);
-			layerLabels[i]->setText(LIBRARY->mapLayerHandler->objects[selectedLayers[i].getNum()]->getNameTranslated());
-		}));
-		nextButtons.push_back(std::make_shared<CButton>(Point(btnNextX, yPos), AnimationPath::builtin("SCNRBRT.DEF"), CButton::tooltip(), [this, i, layerTypeCount](){
-			selectedLayers[i] = MapLayerId((selectedLayers[i].getNum() + 1) % layerTypeCount);
-			layerLabels[i]->setText(LIBRARY->mapLayerHandler->objects[selectedLayers[i].getNum()]->getNameTranslated());
-		}));
+		prevButtons.push_back(std::make_shared<CButton>(Point(btnPrevX, yPos), AnimationPath::builtin("SCNRBLF.DEF"), CButton::tooltip(), [this, i](){ shiftLayer(i, -1); }));
+		nextButtons.push_back(std::make_shared<CButton>(Point(btnNextX, yPos), AnimationPath::builtin("SCNRBRT.DEF"), CButton::tooltip(), [this, i](){ shiftLayer(i, 1); }));
 	}
 }

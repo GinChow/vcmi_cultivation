@@ -262,6 +262,8 @@ void CPlayerInterface::playerStartsTurn(PlayerColor player)
 
 		if (makingTurn == false)
 			adventureInt->onEnemyTurnStarted(player, isHuman);
+		else
+			adventureInt->onParallelTurnStarted(player);
 	}
 }
 

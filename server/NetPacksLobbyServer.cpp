@@ -422,13 +422,14 @@ void ApplyOnServerNetPackVisitor::visitLobbyPvPAction(LobbyPvPAction & pack)
 	switch(pack.action) {
 		case LobbyPvPAction::COIN:
 			txt.appendTextID("vcmi.lobby.pvp.coin.hover");
-			txt.appendRawString(" - " + std::to_string(CRandomGenerator::getDefault().nextInt(1)));
+			txt.appendRawString(" - ");
+			txt.appendTextID(CRandomGenerator::getDefault().nextInt(1) ? "vcmi.lobby.pvp.coin.heads" : "vcmi.lobby.pvp.coin.tails");
 			srv.announceTxt(txt);
 			break;
 		case LobbyPvPAction::RANDOM_TOWN:
 			if(!allowedTowns.size())
 				break;
-			txt.appendTextID("core.overview.3");
+			txt.appendTextID("vcmi.lobby.pvp.randomTown.hover");
 			txt.appendRawString(" - ");
 			txt.appendTextID(LIBRARY->townh->getById(randomFaction1[0])->getNameTextID());
 			srv.announceTxt(txt);
@@ -436,7 +437,7 @@ void ApplyOnServerNetPackVisitor::visitLobbyPvPAction(LobbyPvPAction & pack)
 		case LobbyPvPAction::RANDOM_TOWN_VS:
 			if(!allowedTowns.size())
 				break;
-			txt.appendTextID("core.overview.3");
+			txt.appendTextID("vcmi.lobby.pvp.randomTown.hover");
 			txt.appendRawString(" - ");
 			txt.appendTextID(LIBRARY->townh->getById(randomFaction1[0])->getNameTextID());
 			txt.appendRawString(" ");

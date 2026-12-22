@@ -38,7 +38,6 @@ class CInfoBar;
 class CMinimap;
 class MapAudioPlayer;
 class MapFloatingTexts;
-class TurnTimerWidget;
 enum class EAdventureState;
 
 struct MapDrawingInfo;
@@ -83,7 +82,7 @@ private:
 	std::shared_ptr<MapAudioPlayer> mapAudio;
 	std::shared_ptr<AdventureMapWidget> widget;
 	std::shared_ptr<AdventureMapShortcuts> shortcuts;
-	std::shared_ptr<TurnTimerWidget> watches;
+	std::shared_ptr<CIntObject> watches;
 
 	/// 英雄头顶的拾取飘字（2026-12-04）
 	std::unique_ptr<MapFloatingTexts> floatingTexts;
@@ -171,6 +170,9 @@ public:
 
 	/// Called by PlayerInterface when AI or remote human player starts his turn
 	void onEnemyTurnStarted(PlayerColor playerID, bool isHuman);
+
+	/// Called when another player starts his turn while local player is still making his own (simultaneous turns)
+	void onParallelTurnStarted(PlayerColor playerID);
 
 	/// Called by PlayerInterface when local human player starts his turn
 	void onPlayerTurnStarted(PlayerColor playerID);

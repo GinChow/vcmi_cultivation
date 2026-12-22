@@ -3690,9 +3690,9 @@ void CObjectListWindow::CItem::buildInk(const std::string & _text, int imgIndex)
 		inkParts.push_back(WidgetLayout::label(ink["sub"], Point(), FONT_TINY, ETextAlignment::TOPLEFT, Colors::WHITE, garrison.toString(&GAME->translator())));
 	}
 
-	// 离当前修士的步数（走得到才写）
-	const CGHeroInstance * hero = GAME->interface()->localState->getCurrentHero();
-	if(object && hero)
+	// 离当前修士的步数（走得到才写）。开局大厅里也用这张单子（纯战斗挑战场），那时还没有对局接口
+	const CGHeroInstance * hero = object ? GAME->interface()->localState->getCurrentHero() : nullptr;
+	if(hero)
 	{
 		CGPath path;
 		const auto paths = GAME->interface()->getPathsInfo(hero);

@@ -287,6 +287,7 @@ void HeroMovementController::endMove(const CGHeroInstance * hero)
 	stopMovementSound();
 	adventureInt->onHeroChanged(hero);
 	ENGINE->cursor().show();
+	ENGINE->fakeMouseMove(); // 路线走完或中断了，指针按新的路线重新判断
 }
 
 AudioPath HeroMovementController::getMovementSoundFor(const CGHeroInstance * hero, int3 posPrev, int3 posNext, EPathNodeAction moveType)

@@ -30,14 +30,17 @@ class CTextInputWithConfirm;
 
 class FilledTexturePlayerColored;
 class TransparentFilledRectangle;
+class InkCard;
 
 /// The options tab which is shown at the map selection phase.
 class OptionsTab : public OptionsTabBase
 {
 	struct PlayerOptionsEntry;
+	struct InkPlayerEntry;
 	
 	ui8 humanPlayers;
 	std::map<PlayerColor, std::shared_ptr<PlayerOptionsEntry>> entries;
+	std::map<PlayerColor, std::shared_ptr<InkPlayerEntry>> inkEntries;
 	
 public:
 	
@@ -61,6 +64,13 @@ public:
 		std::vector<std::shared_ptr<TransparentFilledRectangle>> textinputbackgrounds;
 		std::map<PlayerColor, std::map<EGameResID, std::shared_ptr<CTextInput>>> textinputs;
 		std::vector<std::shared_ptr<CButton>> buttons;
+		std::vector<std::shared_ptr<CIntObject>> inkParts;
+
+		/// 一格数字框：资源增减，或进项、兵卒增长的百分比（column 大于等于 INCOME 时）
+		void addInput(const PlayerColor & player, int column, const Rect & area, ETextAlignment alignment);
+		void apply();
+		/// 水墨版（概念图 44d）：各家一行，行头色条与名字
+		void buildInk();
 
 		void notFocusedClick() override;
 	public:
@@ -86,7 +96,15 @@ private:
 		std::string getTitle(); /// title in popup box
 		std::string getSubtitle(); /// popup box subtitle
 		std::string getDescription(); /// popup box description, not always present
+
+		/// 水墨大厅：按 node（玩家行里这一列的布局）在 area 里画宗门图、修士头像或奖励图
+		void addInkIcon(std::vector<std::shared_ptr<CIntObject>> & parts, const JsonNode & node, const Rect & area);
+		/// 水墨大厅：往说明卡上写这一项（右键浮窗与名册右边共用）
+		void fillInkCard(InkCard & card);
 	};
+
+	/// 水墨大厅：打开选宗门、选修士、选奖励的名册
+	static void openInkPicker(const PlayerColor & color, SelType type);
 
 	class CPlayerOptionTooltipBox : public CWindowObject, public CPlayerSettingsHelper
 	{
@@ -183,8 +201,11 @@ private:
 	{
 		std::shared_ptr<CAnimImage> image;
 		std::shared_ptr<CLabel> subtitle;
+		std::vector<std::shared_ptr<CIntObject>> inkParts;
 
 		SelectedBox(Point position, PlayerSettings & playerSettings, SelType type);
+		/// 水墨玩家页：node 是这一列的布局（图标、名字、随机图、空图……），坐标相对玩家行
+		SelectedBox(const JsonNode & node, PlayerSettings & playerSettings, SelType type);
 		void showPopupWindow(const Point & cursorPosition) override;
 		void clickReleased(const Point & cursorPosition) override;
 		void scrollBy(int distance) override;
@@ -223,4 +244,25 @@ private:
 
 		void updateName();
 	};
+
+	/// 水墨开局大厅的一家（概念图 10b）：左侧色条（点它换人执掌）、名字身份让步、宗门 / 修士 / 奖励三列带左右箭头
+	struct InkPlayerEntry : public CIntObject
+	{
+		InkPlayerEntry(const JsonNode & layout, const Point & position, const PlayerSettings & settings, const OptionsTab & parentTab);
+
+	private:
+		const OptionsTab & parentTab;
+		std::unique_ptr<PlayerSettings> playerSettings;
+		std::vector<std::shared_ptr<CIntObject>> parts;
+		std::shared_ptr<CTextInputWithConfirm> nameEdit;
+
+		void addColumn(const JsonNode & layout, const std::string & key, SelType type, bool changeable, int helpIndex);
+		void updateName();
+	};
+
+	static void showHandicapPopup(const PlayerSettings & settings);
+	static bool hasHandicap(const PlayerSettings & settings);
+	/// 水墨大厅：让步逐项写成“灵木 +20”“进项 80%”；行上只有一项时写全，多项写几项
+	static std::vector<std::string> handicapItems(const PlayerSettings & settings);
+	static std::string handicapSummary(const PlayerSettings & settings);
 };

@@ -29,6 +29,7 @@
 #include "../widgets/Slider.h"
 #include "CMessage.h"
 #include "InkInfoCards.h"
+#include "NameTint.h"
 
 #include "../../lib/CConfigHandler.h"
 #include "../../lib/callback/CCallback.h"
@@ -59,7 +60,7 @@ CSelWindow::CSelWindow( const std::string & Text, PlayerColor player, int charpe
 		buttons[i]->addCallback(std::bind(&CInfoWindow::close, this)); //each button will close the window apart from call-defined actions
 	}
 
-	const std::string body = liftHeader(Text);
+	const std::string body = NameTint::apply(style.nameTint, liftHeader(Text));
 	text = std::make_shared<CTextBox>(body, Rect(0, 0, 250, 100), 0, FONT_MEDIUM, ETextAlignment::CENTER, Colors::WHITE);
 
 	if(buttons.size() > 1 && questionID.getNum() >= 0) //cancel button functionality
@@ -135,7 +136,7 @@ CInfoWindow::CInfoWindow(const std::string & Text, PlayerColor player, const TCo
 			shown.front()->dropSubtitle();
 	}
 
-	const std::string body = sideLayout ? Text : liftHeader(Text);
+	const std::string body = NameTint::apply(style.nameTint, sideLayout ? Text : liftHeader(Text));
 	text = std::make_shared<CTextBox>(body, Rect(0, 0, 250, 100), 0, FONT_MEDIUM, sideLayout ? ETextAlignment::TOPLEFT : ETextAlignment::CENTER, Colors::WHITE);
 	if(!text->slider)
 	{

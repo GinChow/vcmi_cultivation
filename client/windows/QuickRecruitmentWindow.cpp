@@ -41,7 +41,7 @@
 #include "InkTownWidgets.h"
 #include "CCreatureWindow.h"
 
-/// 快速招募的布局（townWindows.json 的 "quickRecruit"）："scroll": true 时用信息弹窗的边框和底纹（城镇里是 townInfoWindow.json），
+/// 快速招募的布局（townWindows.json 的 "quickRecruit"）："scroll": true 时用信息弹窗的边框和底纹（infoWindow.json），
 /// 不画原版玩家色金边；"buy"、"cancel"、"max" 换按钮图；"colors" 换卡片上的字色；"costTextColor" 价格字色；"sliderSkin" 卡片滑条
 const JsonNode & quickRecruitLayout()
 {

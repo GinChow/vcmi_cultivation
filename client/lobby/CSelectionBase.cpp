@@ -16,6 +16,10 @@
 #include "RandomMapTab.h"
 #include "SelectionTab.h"
 #include "InkSaveInfo.h"
+#include "BattleOnlyModeTab.h"
+#include "InkLobbyPopups.h"
+#include "InkLobbyChat.h"
+#include "InkLobbyWidgets.h"
 #include "InkSaveWidgets.h"
 
 #include "../CPlayerInterface.h"
@@ -59,6 +63,7 @@
 #include "../../lib/GameLibrary.h"
 #include "../../lib/callback/CCallback.h"
 #include "../../lib/json/JsonNode.h"
+#include "../../lib/json/JsonUtils.h"
 
 const JsonNode & lobbyLayout()
 {
@@ -76,6 +81,35 @@ const JsonNode & inkLobbyLayout(ESelectionScreen type)
 	if(type == ESelectionScreen::loadGame && GAME->server().loadMode == ELoadMode::MULTI && !GAME->server().hotseatMode)
 		return none;
 	return ink;
+}
+
+const JsonNode & inkNewLayout(ESelectionScreen type)
+{
+	static const JsonNode none;
+	const JsonNode & ink = lobbyLayout()["inkNew"];
+	if(!ink["background"].isString() || ENGINE->isRoeData())
+		return none;
+	if(type == ESelectionScreen::newGame)
+		return ink;
+	if(type != ESelectionScreen::loadGame || !isNetworkLobby() || !ink["load"].isStruct())
+		return none;
+	static const JsonNode load = [&ink]()
+	{
+		JsonNode result = ink;
+		JsonUtils::mergeCopy(result, ink["load"]);
+		return result;
+	}();
+	return load;
+}
+
+bool isNetworkLobby()
+{
+	return GAME->server().loadMode == ELoadMode::MULTI && !GAME->server().hotseatMode;
+}
+
+bool isLobbyGuest()
+{
+	return isNetworkLobby() && GAME->server().isGuest();
 }
 
 ISelectionScreenInfo::ISelectionScreenInfo(ESelectionScreen ScreenType)
@@ -127,6 +161,12 @@ CSelectionBase::CSelectionBase(ESelectionScreen type)
 		setBackground(ImagePath::fromJson(ink["background"][screenType == ESelectionScreen::saveGame ? "save" : "load"]));
 		pos = background->center();
 	}
+	else if(const JsonNode & inkNew = inkNewLayout(screenType); !inkNew.isNull())
+	{
+		// 水墨开局大厅：整屏底图（标题、右栏底画在图上），各页自带一张不透明的页图
+		setBackground(ImagePath::fromJson(inkNew["background"]));
+		pos = background->center();
+	}
 	else
 	{
 
@@ -157,7 +197,10 @@ CSelectionBase::CSelectionBase(ESelectionScreen type)
 const JsonNode & CSelectionBase::buttonLayout(const std::string & name) const
 {
 	const JsonNode & ink = inkLobbyLayout(screenType);
-	return ink.isNull() ? lobbyLayout()["buttons"][name] : ink["buttons"][name];
+	if(!ink.isNull())
+		return ink["buttons"][name];
+	const JsonNode & inkNew = inkNewLayout(screenType);
+	return inkNew.isNull() ? lobbyLayout()["buttons"][name] : inkNew["buttons"][name];
 }
 
 void CSelectionBase::keyPressed(EShortcut key)
@@ -287,6 +330,67 @@ InfoCard::InfoCard()
 		pos = parent->pos;
 		inkDetail = std::make_shared<InkSaveDetail>(ink["detail"]);
 	}
+	else if(const JsonNode & inkNew = inkNewLayout(SEL->screenType); !inkNew.isNull())
+	{
+		// 水墨开局大厅：同上，右栏改画场景信息；难度键换成墨盘，由大厅窗口照旧接回调
+		for(auto * child : children)
+			child->disable();
+		background->disable();
+		pos = parent->pos;
+		inkScenario = std::make_shared<InkScenarioDetail>(inkNew["detail"]);
+		inkScenario->onFlagsPopup = [](){ showInkTeams(); };
+		iconDifficulty = inkScenario->difficulty;
+		setRedrawParent(false);
+		if(isNetworkLobby())
+		{
+			// 联网大厅先露“叙话”：等人、有人入座都写在那里，选了什么舆图也写在那一页顶上
+			inkChat = std::make_shared<InkLobbyChat>(inkNew["network"]);
+			inkScenario->disable();
+			showChat = true;
+		}
+	}
+}
+
+void InfoCard::showInkScenario()
+{
+	const auto * screen = dynamic_cast<const CSelectionBase *>(SEL);
+	const bool battle = screen && screen->tabBattleOnlyMode && screen->curTab == screen->tabBattleOnlyMode;
+	if(battle)
+		inkScenario->showBattle(battleField, battleFieldImage, SEL->getCurrentDifficulty());
+	else
+		inkScenario->showScenario(SEL->getMapInfo(), SEL->getStartInfo(), SEL->getCurrentDifficulty());
+	// 还没连上时大厅里一个人都没有，等第一次状态到了再写
+	if(inkChat && !GAME->server().playerNames.empty())
+		updateInkChat(battle);
+}
+
+void InfoCard::updateInkChat(bool battle)
+{
+	constexpr int DUEL = 2;
+	const CMapInfo * info = SEL->getMapInfo();
+	if(battle)
+		inkChat->update(InkLobby::text("battle.name"), InkLobby::format("battle.field", {battleField}), DUEL);
+	else if(!info || !info->mapHeader)
+		inkChat->update(InkLobby::text(isLobbyGuest() ? "network.noMap" : (SEL->screenType == ESelectionScreen::loadGame ? "noSave" : "noMap")), "", DUEL);
+	else
+		inkChat->update(InkLobby::scenarioName(*info), InkLobby::chatSpec(*info, SEL->getCurrentDifficulty()),
+			std::ranges::count_if(info->mapHeader->players, [](const PlayerInfo & player){ return player.canHumanPlay; }));
+}
+
+bool InfoCard::addInkMessage(const std::string & sender, const std::string & text, const std::string & time)
+{
+	if(!inkChat)
+		return false;
+	inkChat->addMessage(sender, text, time);
+	return true;
+}
+
+void InfoCard::setBattleField(const std::string & name, const ImagePath & image)
+{
+	battleField = name;
+	battleFieldImage = image;
+	if(inkScenario)
+		showInkScenario();
 }
 
 void InfoCard::showInkDetail()
@@ -329,6 +433,11 @@ void InfoCard::changeSelection()
 	if(inkDetail)
 	{
 		showInkDetail();
+		return;
+	}
+	if(inkScenario)
+	{
+		showInkScenario();
 		return;
 	}
 	auto mapInfo = SEL->getMapInfo();
@@ -402,6 +511,11 @@ void InfoCard::clearSelection()
 		inkDetail->show(nullptr, noMeta, nullptr, "");
 		return;
 	}
+	if(inkScenario)
+	{
+		showInkScenario();
+		return;
+	}
 	labelSaveDate->setText("");
 	mapName->setText("");
 	mapDescription->setText("");
@@ -425,8 +539,21 @@ void InfoCard::toggleChat()
 
 void InfoCard::setChat(bool activateChat)
 {
-	if(showChat == activateChat || inkDetail)
+	if(showChat == activateChat || inkDetail || (inkScenario && !inkChat))
 		return;
+
+	if(inkChat)
+	{
+		showChat = activateChat;
+		if(!activateChat)
+			inkChat->leaveInput();
+		inkScenario->setEnabled(!activateChat);
+		inkChat->setEnabled(activateChat);
+		if(activateChat)
+			inkChat->focusInput();
+		ENGINE->windows().totalRedraw();
+		return;
+	}
 
 	if(activateChat)
 	{
@@ -696,6 +823,22 @@ void CFlagBox::recreate()
 			flagsEnemies.push_back(flag);
 		}
 	}
+}
+
+void InfoCard::showInkTeams()
+{
+	if(!SEL->getMapInfo())
+		return;
+	// 地图上能坐人的各家按队分开；只有一家的队也单列
+	std::map<TeamID, std::vector<PlayerColor>> byTeam;
+	for(PlayerColor player(0); player < PlayerColor::PLAYER_LIMIT; ++player)
+		if(SEL->getPlayerInfo(player).canHumanPlay || SEL->getPlayerInfo(player).canComputerPlay)
+			byTeam[SEL->getPlayerInfo(player).team].push_back(player);
+
+	std::vector<std::pair<std::string, std::vector<PlayerColor>>> teams;
+	for(const auto & [team, players] : byTeam)
+		teams.emplace_back(InkLobby::format("teams.one", {WidgetLayout::chineseNumber(static_cast<int>(teams.size()) + 1)}), players);
+	ENGINE->windows().createAndPushWindow<InkCardPopup>(230, [&teams](InkCard & card){ card.showTeams(InkLobby::text("teams.title"), teams); });
 }
 
 void CFlagBox::showPopupWindow(const Point & cursorPosition)

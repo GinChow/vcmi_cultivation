@@ -67,7 +67,6 @@ TurnTimerWidget::TurnTimerWidget(const Point & position)
 
 TurnTimerWidget::TurnTimerWidget(const Point & position, PlayerColor player)
 	: CIntObject(TIME)
-	, lastSoundCheckSeconds(0)
 	, isBattleMode(player.isValidPlayer())
 {
 	OBJECT_CONSTRUCTION;
@@ -139,20 +138,18 @@ void TurnTimerWidget::show(Canvas & to)
 	showAll(to);
 }
 
-void TurnTimerWidget::updateNotifications(PlayerColor player, int timeMs)
+void TurnTimeAlarm::update(int timeMs)
 {
-	if(player != GAME->interface()->playerID)
-		return;
+	static const std::set<int> notificationThresholds = {1, 2, 3, 4, 5, 10, 20, 30};
 
-	int newTimeSeconds = timeMs / 1000;
-
-	if (newTimeSeconds != lastSoundCheckSeconds && notificationThresholds.count(newTimeSeconds))
+	const int newSeconds = timeMs / 1000;
+	if(newSeconds != lastSeconds && notificationThresholds.count(newSeconds))
 		ENGINE->sound().playSound(AudioPath::builtin("WE5"));
 
-	lastSoundCheckSeconds = newTimeSeconds;
+	lastSeconds = newSeconds;
 }
 
-static std::string msToString(int timeMs)
+std::string TurnTimeAlarm::clockText(int timeMs)
 {
 	int timeSeconds = timeMs / 1000;
 	std::ostringstream oss;
@@ -167,7 +164,7 @@ void TurnTimerWidget::updateTextLabel(PlayerColor player, const TurnTimerInfo & 
 
 	if (isBattleMode)
 	{
-		mainLabel->setText(msToString(timer.baseTimer + timer.turnTimer));
+		mainLabel->setText(TurnTimeAlarm::clockText(timer.baseTimer + timer.turnTimer));
 
 		if (timerSettings.battleTimer != 0)
 		{
@@ -175,9 +172,9 @@ void TurnTimerWidget::updateTextLabel(PlayerColor player, const TurnTimerInfo & 
 			if (timer.battleTimer != 0)
 			{
 				if (timerSettings.accumulatingUnitTimer)
-					battleLabel->setText("+" + msToString(timer.battleTimer + timer.unitTimer));
+					battleLabel->setText("+" + TurnTimeAlarm::clockText(timer.battleTimer + timer.unitTimer));
 				else
-					battleLabel->setText("+" + msToString(timer.battleTimer));
+					battleLabel->setText("+" + TurnTimeAlarm::clockText(timer.battleTimer));
 			}
 			else
 				battleLabel->setText("");
@@ -187,7 +184,7 @@ void TurnTimerWidget::updateTextLabel(PlayerColor player, const TurnTimerInfo & 
 		{
 			auto unitLabel = playerLabelsUnit[player];
 			if (timer.unitTimer != 0)
-				unitLabel->setText("+" + msToString(timer.unitTimer));
+				unitLabel->setText("+" + TurnTimeAlarm::clockText(timer.unitTimer));
 			else
 				unitLabel->setText("");
 		}
@@ -195,9 +192,9 @@ void TurnTimerWidget::updateTextLabel(PlayerColor player, const TurnTimerInfo & 
 	else
 	{
 		if (!timerSettings.accumulatingTurnTimer && timerSettings.baseTimer != 0)
-			mainLabel->setText(msToString(timer.baseTimer) + "+" + msToString(timer.turnTimer));
+			mainLabel->setText(TurnTimeAlarm::clockText(timer.baseTimer) + "+" + TurnTimeAlarm::clockText(timer.turnTimer));
 		else
-			mainLabel->setText(msToString(timer.baseTimer + timer.turnTimer));
+			mainLabel->setText(TurnTimeAlarm::clockText(timer.baseTimer + timer.turnTimer));
 		playerBarsMovement[player]->setPercent(timer.remainingMovementPointsPercent);
 
 		ColorRGBA barColor = Colors::TRANSPARENCY;
@@ -218,7 +215,8 @@ void TurnTimerWidget::updateTextLabel(PlayerColor player, const TurnTimerInfo & 
 void TurnTimerWidget::updateTimer(PlayerColor player, uint32_t msPassed)
 {
 	const auto & gamestateTimer = GAME->interface()->cb->getPlayerTurnTime(player);
-	updateNotifications(player, gamestateTimer.valueMs());
+	if(player == GAME->interface()->playerID)
+		alarm.update(gamestateTimer.valueMs());
 	updateTextLabel(player, gamestateTimer);
 }
 

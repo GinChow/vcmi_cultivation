@@ -11,6 +11,8 @@
 
 #include "../gui/CIntObject.h"
 
+class InkChatOverlay;
+
 class CInGameConsole : public CIntObject
 {
 private:
@@ -38,7 +40,11 @@ private:
 	std::weak_ptr<IStatusBar> currentStatusBar;
 	std::string enteredText;
 
-	/// 大地图上正在输入时为真：输入行由控制台自己画在地图区左下角，不借用右栏状态栏（战斗里仍写进战斗日志栏）
+	/// 模组给了墨笔样式时的消息与输入行；为空时是原版的绿字
+	std::unique_ptr<InkChatOverlay> ink;
+
+	/// 正在输入、而且输入行由控制台自己画时为真：大地图上画在地图区左下角，不借用右栏状态栏；
+	/// 战斗里有墨笔样式时也自己画，否则仍写进战斗日志栏
 	bool ownInputLine = false;
 
 	/// Returns true if console is active and player is currently entering text
@@ -46,7 +52,9 @@ private:
 
 	/// 控制台此刻铺在大地图上（大地图激活时把 pos 设成自己的整屏区域，战斗里是战场区域）
 	bool onAdventureMap() const;
-	/// 大地图地图区左下角的输入行位置（逻辑坐标）
+	/// 自己画的输入行在哪里（逻辑坐标）
+	Rect ownInputArea() const;
+	/// 没有墨笔样式时，大地图地图区左下角的输入行位置
 	Rect adventureInputArea() const;
 	/// 开始 / 结束接收文字：大地图上自己开文本输入（输入法候选框跟着输入行），别处交给当前状态栏
 	void beginInputTarget();
@@ -73,4 +81,5 @@ public:
 	void refreshEnteredText();
 
 	CInGameConsole();
+	~CInGameConsole();
 };

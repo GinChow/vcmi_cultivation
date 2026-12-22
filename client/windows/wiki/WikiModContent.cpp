@@ -11,6 +11,7 @@
 #include "WikiModContent.h"
 #include "WikiCommon.h"
 
+#include "../../lobby/InkLobbyPopups.h"
 #include "../../widgets/CViewport.h"
 #include "../../widgets/Images.h"
 #include "../../widgets/TextControls.h"
@@ -21,7 +22,6 @@
 #include "render/IRenderHandler.h"
 #include "../InfoWindows.h"
 #include "../CCreatureWindow.h"
-#include "../CHeroOverview.h"
 
 #include "../../../lib/GameLibrary.h"
 #include "../../../lib/CCreatureHandler.h"
@@ -256,7 +256,7 @@ std::vector<std::shared_ptr<CIntObject>> buildModContent(
 					iIconW, iRowH,
 					h->getNameTranslated(),
 					WikiCategory::HERO, h->getJsonKey(), "",
-					[hId](){ ENGINE->windows().createAndPushWindow<CHeroOverview>(hId); });
+					[hId](){ InkLobby::showHeroPopup(hId); });
 			}
 			curY += GAP;
 		}

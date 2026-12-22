@@ -11,7 +11,10 @@ set(vcmiclientcommon_SRCS
 	adventureMap/CList.cpp
 	adventureMap/CMinimap.cpp
 	adventureMap/CResDataBar.cpp
+	adventureMap/InkChatOverlay.cpp
 	adventureMap/InkHud.cpp
+	adventureMap/InkTurnBanner.cpp
+	adventureMap/InkTurnTimer.cpp
 	adventureMap/MapAudioPlayer.cpp
 	adventureMap/TurnTimerWidget.cpp
 
@@ -58,6 +61,9 @@ set(vcmiclientcommon_SRCS
 	lobby/CSavingScreen.cpp
 	lobby/InkSaveInfo.cpp
 	lobby/InkSaveWidgets.cpp
+	lobby/InkLobbyChat.cpp
+	lobby/InkLobbyPopups.cpp
+	lobby/InkLobbyWidgets.cpp
 	lobby/CScenarioInfoScreen.cpp
 	lobby/CSelectionBase.cpp
 	lobby/TurnOptionsTab.cpp
@@ -195,6 +201,7 @@ set(vcmiclientcommon_SRCS
 	windows/CreaturePurchaseCard.cpp
 	windows/GUIClasses.cpp
 	windows/InfoWindows.cpp
+	windows/NameTint.cpp
 	windows/QuickRecruitmentWindow.cpp
 	windows/CHeroBackpackWindow.cpp
 	windows/CWindowWithArtifacts.cpp
@@ -242,7 +249,10 @@ set(vcmiclientcommon_HEADERS
 	adventureMap/CList.h
 	adventureMap/CMinimap.h
 	adventureMap/CResDataBar.h
+	adventureMap/InkChatOverlay.h
 	adventureMap/InkHud.h
+	adventureMap/InkTurnBanner.h
+	adventureMap/InkTurnTimer.h
 	adventureMap/MapAudioPlayer.h
 	adventureMap/TurnTimerWidget.h
 
@@ -293,6 +303,9 @@ set(vcmiclientcommon_HEADERS
 	lobby/CSavingScreen.h
 	lobby/InkSaveInfo.h
 	lobby/InkSaveWidgets.h
+	lobby/InkLobbyChat.h
+	lobby/InkLobbyPopups.h
+	lobby/InkLobbyWidgets.h
 	lobby/CScenarioInfoScreen.h
 	lobby/CSelectionBase.h
 	lobby/TurnOptionsTab.h
@@ -445,6 +458,7 @@ set(vcmiclientcommon_HEADERS
 	windows/CreaturePurchaseCard.h
 	windows/GUIClasses.h
 	windows/InfoWindows.h
+	windows/NameTint.h
 	windows/QuickRecruitmentWindow.h
 	windows/CHeroBackpackWindow.h
 	windows/CWindowWithArtifacts.h

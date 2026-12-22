@@ -1070,11 +1070,9 @@ void CultivationProcessor::spawnGrowthGroups()
 		growthCreatures.insert(versions.begin(), versions.end());
 
 	// 现有的群：认领地图上成长妖兽版本的怪物（读档后的群按今天补记刷出日）
-	std::vector<const CGCreature *> monsters;
 	std::map<ObjectInstanceID, int> live;
 	for(const auto * monster : map.getObjects<CGCreature>())
 	{
-		monsters.push_back(monster);
 		if(!growthCreatures.count(monster->getCreatureID()))
 			continue;
 		auto it = growthGroupDays.find(monster->id);
@@ -1108,10 +1106,9 @@ void CultivationProcessor::spawnGrowthGroups()
 			fixedObjects.push_back(object->visitablePos());
 	std::vector<int3> groupPositions;
 	std::vector<int3> otherMonsters;
-	for(const auto * monster : monsters)
+	// 重新取一遍：上一步删掉的群，对象已经释放，删之前存的指针不能再用
+	for(const auto * monster : map.getObjects<CGCreature>())
 	{
-		if(!gameHandler->gameInfo().getObj(monster->id, false))
-			continue;
 		if(growthGroupDays.count(monster->id))
 			groupPositions.push_back(monster->visitablePos());
 		else

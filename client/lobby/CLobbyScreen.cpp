@@ -16,17 +16,20 @@
 #include "OptionsTab.h"
 #include "RandomMapTab.h"
 #include "SelectionTab.h"
+#include "InkLobbyWidgets.h"
 #include "BattleOnlyModeTab.h"
 
 #include "../CServerHandler.h"
 #include "../GameEngine.h"
 #include "../GameChatHandler.h"
 #include "../GameInstance.h"
+#include "../gui/WindowHandler.h"
 #include "../gui/Shortcut.h"
 #include "../widgets/Buttons.h"
 #include "../widgets/WidgetLayout.h"
 #include "../widgets/GraphicalPrimitiveCanvas.h"
 #include "../widgets/Images.h"
+#include "../widgets/TextControls.h"
 #include "../windows/InfoWindows.h"
 #include "render/Colors.h"
 #include "../globalLobby/GlobalLobbyClient.h"
@@ -44,6 +47,7 @@ CLobbyScreen::CLobbyScreen(ESelectionScreen screenType, bool hideScreen)
 	: CSelectionBase(screenType), bonusSel(nullptr)
 {
 	OBJECT_CONSTRUCTION;
+	const bool inkNew = !inkNewLayout(screenType).isNull();
 	tabSel = std::make_shared<SelectionTab>(screenType);
 	curTab = tabSel;
 
@@ -65,7 +69,8 @@ CLobbyScreen::CLobbyScreen(ESelectionScreen screenType, bool hideScreen)
 		});
 
 		buttonOptions = std::make_shared<CButton>(Point(411, 510), AnimationPath::builtin("GSPBUTT.DEF"), LIBRARY->generaltexth->zelp[46], std::bind(&CLobbyScreen::toggleTab, this, tabOpt), EShortcut::LOBBY_ADDITIONAL_OPTIONS);
-		if(settings["general"]["enableUiEnhancements"].Bool())
+		// 水墨开局大厅五个页签固定都有，不随界面增强开关变
+		if(inkNew || settings["general"]["enableUiEnhancements"].Bool())
 		{
 			if(screenType == ESelectionScreen::newGame && !ENGINE->isDemoData())
 				buttonBattleMode = std::make_shared<CButton>(Point(619, 80), AnimationPath::builtin("GSPButton2Arrow"), CButton::tooltip("", LIBRARY->generaltexth->translate("vcmi.lobby.battleOnlyMode.help")), [this](){
@@ -75,7 +80,7 @@ CLobbyScreen::CLobbyScreen(ESelectionScreen screenType, bool hideScreen)
 			buttonExtraOptions = std::make_shared<CButton>(Point(619, 510), AnimationPath::builtin("GSPButton2Arrow"), LIBRARY->generaltexth->zelp[46], std::bind(&CLobbyScreen::toggleTab, this, tabExtraOptions), EShortcut::LOBBY_EXTRA_OPTIONS);
 		}
 	};
-	if(screenType != ESelectionScreen::campaignList && isMultiplayerNetworkLobby() && !ENGINE->isRoeData())
+	if(!inkNew && screenType != ESelectionScreen::campaignList && isMultiplayerNetworkLobby() && !ENGINE->isRoeData())
 	{
 		buttonChat = std::make_shared<CButton>(Point(619, 105), AnimationPath::builtin("GSPBUT2.DEF"), LIBRARY->generaltexth->zelp[48], std::bind(&CLobbyScreen::toggleChat, this), EShortcut::LOBBY_TOGGLE_CHAT);
 		buttonChat->setTextOverlay(card->showChat ? LIBRARY->generaltexth->allTexts[531] : LIBRARY->generaltexth->allTexts[532], FONT_SMALL, Colors::WHITE);
@@ -155,11 +160,13 @@ CLobbyScreen::CLobbyScreen(ESelectionScreen screenType, bool hideScreen)
 			if(button)
 				button->disable();
 	}
+	if(inkNew)
+		buildInkFrame();
 
 	// Make sure scenario selection is centered
 	// 布局写了 "contentOffset" 时不论界面增强开没开都按它平移（底图按固定位置画）；没写时保持原版
 	const JsonNode & offsetLayout = lobbyLayout()["contentOffset"];
-	if(!ink && (offsetLayout.isStruct() || settings["general"]["enableUiEnhancements"].Bool()))
+	if(!ink && !inkNew && (offsetLayout.isStruct() || settings["general"]["enableUiEnhancements"].Bool()))
 	{
 		if((screenType == ESelectionScreen::newGame || screenType == ESelectionScreen::loadGame) && !ENGINE->isDemoData())
 		{
@@ -183,6 +190,132 @@ CLobbyScreen::CLobbyScreen(ESelectionScreen screenType, bool hideScreen)
 	onRemoteClientLobbyStateChanged();
 }
 
+void CLobbyScreen::buildInkFrame()
+{
+	const JsonNode & layout = inkNewLayout(screenType);
+	for(const auto & [name, button] : std::map<std::string, std::shared_ptr<CButton>>{
+		{"select", buttonSelect}, {"options", buttonOptions}, {"randomMap", buttonRMG}, {"extraOptions", buttonExtraOptions}, {"battleMode", buttonBattleMode}})
+		WidgetLayout::applyButton(button, layout["nav"][name]);
+
+	const JsonNode & arrow = layout["backArrow"];
+	inkBackArrow = std::make_shared<CButton>(WidgetLayout::point(arrow, Point()), AnimationPath::fromJson(arrow["image"]), LIBRARY->generaltexth->zelp[105], [this]()
+	{
+		buttonBack->clickPressed(buttonBack->pos.center());
+		buttonBack->clickReleased(buttonBack->pos.center());
+	});
+	inkSubtitle = WidgetLayout::label(layout["subtitle"], Point(), FONT_SMALL, ETextAlignment::TOPLEFT, Colors::WHITE);
+	inkSubtitle->setAutoRedraw(false);
+
+	if(card->hasInkChat())
+	{
+		const JsonNode & tabs = layout["network"]["tabs"];
+		inkScenarioTab = std::make_shared<CButton>(WidgetLayout::point(tabs["scenario"], Point()), AnimationPath::fromJson(tabs["scenario"]["image"]),
+			CButton::tooltipLocalized("vcmi.inkLobby.network.scenario"), [this](){ showInkCard(false); });
+		inkChatTab = std::make_shared<CButton>(WidgetLayout::point(tabs["chat"], Point()), AnimationPath::fromJson(tabs["chat"]["image"]),
+			CButton::tooltipLocalized("vcmi.inkLobby.network.chat"), [this](){ showInkCard(true); });
+		updateInkCardTabs();
+	}
+
+	for(const auto & button : {buttonSelect, buttonOptions, buttonRMG, buttonExtraOptions, buttonBattleMode, buttonStart, buttonBack, inkBackArrow, inkScenarioTab, inkChatTab})
+		if(button)
+			button->setHoverable(true);
+	updateInkFrame();
+}
+
+std::string CLobbyScreen::inkModeName()
+{
+	if(isNetworkLobby())
+		return InkLobby::text(isLobbyGuest() ? "mode.guest" : "mode.host");
+	return InkLobby::text(GAME->server().loadMode == ELoadMode::MULTI ? "mode.hotseat" : "mode.single");
+}
+
+void CLobbyScreen::showInkCard(bool chat)
+{
+	if(chat)
+		inkUnread = false;
+	card->setChat(chat);
+	updateInkCardTabs();
+	ENGINE->windows().totalRedraw();
+}
+
+void CLobbyScreen::updateInkCardTabs()
+{
+	if(!inkChatTab)
+		return;
+	const JsonNode & tabs = inkNewLayout(screenType)["network"]["tabs"];
+	inkScenarioTab->setImage(AnimationPath::fromJson(tabs["scenario"][card->showChat ? "image" : "selectedImage"]));
+	inkChatTab->setImage(AnimationPath::fromJson(tabs["chat"][card->showChat ? "selectedImage" : (inkUnread ? "unreadImage" : "image")]));
+}
+
+void CLobbyScreen::addChatMessage(const std::string & sender, const std::string & text, const std::string & time)
+{
+	if(card->addInkMessage(sender, text, time))
+	{
+		if(card->showChat)
+			return;
+		// 正看着场景时不把人拽走，只在页签上亮一粒朱点
+		inkUnread = true;
+		updateInkCardTabs();
+		ENGINE->windows().totalRedraw();
+		return;
+	}
+
+	MetaString formatted = MetaString::createFromRawString("[%s] %s: %s");
+	formatted.replaceRawString(time);
+	formatted.replaceRawString(sender);
+	formatted.replaceRawString(text);
+	card->chat->addNewMessage(formatted.toString(&GAME->translator()));
+	if(!card->showChat)
+		toggleChat();
+}
+
+void CLobbyScreen::keyPressed(EShortcut key)
+{
+	if(key == EShortcut::LOBBY_TOGGLE_CHAT && inkChatTab)
+		showInkCard(!card->showChat);
+	else
+		CSelectionBase::keyPressed(key);
+}
+
+void CLobbyScreen::updateInkFrame()
+{
+	const JsonNode & layout = inkNewLayout(screenType);
+	if(layout.isNull())
+		return;
+
+	const std::vector<std::tuple<std::string, std::shared_ptr<CButton>, std::shared_ptr<CIntObject>>> pages = {
+		{"select", buttonSelect, tabSel}, {"options", buttonOptions, tabOpt}, {"randomMap", buttonRMG, tabRand},
+		{"extraOptions", buttonExtraOptions, tabExtraOptions}, {"battleMode", buttonBattleMode, tabBattleOnlyMode}};
+	// 作客时页跟着东家翻：别的页签点不动，正开着的那页照样亮着；除了自己那一行、自己那一方，页上都只能看
+	const bool guest = isLobbyGuest();
+	static const std::set<std::string> guestPages = {"options", "battleMode"};
+	for(const auto & [name, button, tab] : pages)
+	{
+		const bool current = tab && tab == curTab;
+		if(button)
+		{
+			button->setImage(AnimationPath::fromJson(layout["nav"][name][current ? "selectedImage" : "image"]));
+			if(isNetworkLobby())
+				button->block(guest && !current);
+		}
+		if(current)
+		{
+			const std::string page = InkLobby::text(screenType == ESelectionScreen::loadGame && name == "select" ? "tab.save" : "tab." + name);
+			inkSubtitle->setText(InkLobby::format(guest && !guestPages.count(name) ? "subtitle.hostOnly" : "subtitle", {inkModeName(), page}));
+		}
+	}
+	if(isNetworkLobby())
+		for(const std::shared_ptr<CIntObject> & tab : std::initializer_list<std::shared_ptr<CIntObject>>{tabSel, tabRand, tabExtraOptions})
+			if(tab)
+				tab->setInputEnabled(!guest);
+
+	const bool battle = tabBattleOnlyMode && curTab == tabBattleOnlyMode;
+	const JsonNode & start = layout["buttons"][screenType == ESelectionScreen::loadGame ? "startLoadGame" : "startNewGame"];
+	buttonStart->setImage(AnimationPath::fromJson(guest ? layout["network"]["guestStart"] : start[battle ? "battleImage" : "image"]));
+	card->changeSelection();
+	ENGINE->windows().totalRedraw();
+}
+
 CLobbyScreen::~CLobbyScreen()
 {
 	// TODO: For now we always destroy whole lobby when leaving bonus selection screen
@@ -192,7 +325,7 @@ CLobbyScreen::~CLobbyScreen()
 
 bool CLobbyScreen::isMultiplayerNetworkLobby() const
 {
-	return GAME->server().loadMode == ELoadMode::MULTI && !GAME->server().hotseatMode;
+	return isNetworkLobby();
 }
 
 bool CLobbyScreen::isMultiplayerHost() const
@@ -213,7 +346,7 @@ bool CLobbyScreen::canStartLobbyGame() const
 
 bool CLobbyScreen::isLanOrOnlineMultiplayerHost() const
 {
-	return buttonChat && isMultiplayerHost() && (GAME->server().serverMode == EServerMode::LOCAL || GAME->server().serverMode == EServerMode::LOBBY_HOST);
+	return (buttonChat || inkChatTab) && isMultiplayerHost() && (GAME->server().serverMode == EServerMode::LOCAL || GAME->server().serverMode == EServerMode::LOBBY_HOST);
 }
 
 void CLobbyScreen::updateCompatibilityNotice(size_t requiredHumanPlayers)
@@ -242,7 +375,7 @@ void CLobbyScreen::updateCompatibilityNotice(size_t requiredHumanPlayers)
 
 void CLobbyScreen::updateHostLobbyChatState()
 {
-	if(!isLanOrOnlineMultiplayerHost())
+	if(!buttonChat || !isLanOrOnlineMultiplayerHost())
 		return;
 
 	buttonChat->setTextOverlay(card->showChat ? LIBRARY->generaltexth->allTexts[531] : LIBRARY->generaltexth->allTexts[532], FONT_SMALL, Colors::WHITE);
@@ -281,6 +414,19 @@ void CLobbyScreen::onRemoteClientLobbyStateChanged()
 
 void CLobbyScreen::toggleTab(std::shared_ptr<CIntObject> tab)
 {
+	const bool inkNew = !inkNewLayout(screenType).isNull();
+	if(inkNew && tab == curTab)
+	{
+		// 整屏页没有“收起”这回事；正翻看生成过的旧图时，再点“选择场景”回到全部场景
+		if(tab == tabSel && tabSel->showRandom)
+		{
+			tabSel->showRandom = false;
+			tabSel->setCurrentFolder("");
+			tabSel->filter(0, true);
+		}
+		return;
+	}
+
 	if(tab == curTab)
 		GAME->server().sendGuiAction(LobbyGuiAction::NO_TAB);
 	else if(tab == tabOpt)
@@ -308,6 +454,8 @@ void CLobbyScreen::toggleTab(std::shared_ptr<CIntObject> tab)
 	}
 
 	CSelectionBase::toggleTab(tab);
+	if(inkNew)
+		updateInkFrame();
 }
 
 void CLobbyScreen::start(bool campaign)
@@ -370,7 +518,7 @@ void CLobbyScreen::toggleMode(bool host)
 	}
 
 	// 布局的按钮图自带字时（"buttons"."bakedLabels"）不再叠原版说明字
-	const bool bakedLabels = lobbyLayout()["buttons"]["bakedLabels"].Bool();
+	const bool bakedLabels = lobbyLayout()["buttons"]["bakedLabels"].Bool() || !inkNewLayout(screenType).isNull();
 	auto buttonColor = host ? Colors::WHITE : Colors::ORANGE;
 	if(!bakedLabels)
 	{
@@ -405,6 +553,7 @@ void CLobbyScreen::toggleMode(bool host)
 	}
 
 	updateStartButtonState();
+	updateInkFrame();
 }
 
 void CLobbyScreen::toggleChat()
@@ -441,7 +590,7 @@ void CLobbyScreen::updateAfterStateChange()
 		tabBattleOnlyMode->setEnabled(false);
 
 		// Make sure scenario selection is centered
-		if(settings["general"]["enableUiEnhancements"].Bool())
+		if(inkNewLayout(screenType).isNull() && settings["general"]["enableUiEnhancements"].Bool())
 		{
 			if((screenType == ESelectionScreen::newGame || screenType == ESelectionScreen::loadGame) && !ENGINE->isDemoData())
 				tabBattleOnlyMode->moveBy(Point(19, 0));
@@ -477,8 +626,15 @@ void CLobbyScreen::updateAfterStateChange()
 		updateStartButtonState();
 		card->changeSelection();
 	}
+	else if(!inkNewLayout(screenType).isNull())
+	{
+		card->changeSelection(); // 难度、在座名单要跟着变
+		if(isNetworkLobby())
+			tabBattleOnlyMode->refreshSides();
+	}
 
-	if (card->iconDifficulty)
+	// 水墨右栏的难度键由它自己按状态摆（见 InkScenarioDetail::addDifficulty）
+	if(card->iconDifficulty && inkNewLayout(screenType).isNull())
 	{
 		if (screenType == ESelectionScreen::loadGame)
 		{

@@ -18,6 +18,7 @@
 #include "CInfoBar.h"
 #include "MapAudioPlayer.h"
 #include "MapFloatingTexts.h"
+#include "InkTurnTimer.h"
 #include "TurnTimerWidget.h"
 #include "AdventureMapWidget.h"
 #include "AdventureMapShortcuts.h"
@@ -79,7 +80,12 @@ AdventureMapInterface::AdventureMapInterface():
 	widget->getMapView()->onViewMapActivated();
 
 	if(GAME->interface()->cb->getStartInfo()->turnTimerInfo.turnTimer != 0)
-		watches = std::make_shared<TurnTimerWidget>(Point(24, 24));
+	{
+		if(inkTimerLayout().isStruct())
+			watches = std::make_shared<InkTurnTimerPanel>();
+		else
+			watches = std::make_shared<TurnTimerWidget>(Point(24, 24));
+	}
 	
 	addUsedEvents(KEYBOARD | TIME);
 }
@@ -88,7 +94,7 @@ AdventureMapInterface::~AdventureMapInterface() = default;
 
 bool AdventureMapInterface::isHudAt(const Point & position) const
 {
-	return widget && widget->blocksMapAt(position);
+	return (widget && widget->blocksMapAt(position)) || (watches && watches->pos.isInside(position));
 }
 
 void AdventureMapInterface::onMapViewMoved(const Rect & visibleArea, int mapLevel)
@@ -508,6 +514,11 @@ void AdventureMapInterface::onEnemyTurnStarted(PlayerColor playerID, bool isHuma
 	enemyTurnsCompletedThisRound++;
 }
 
+void AdventureMapInterface::onParallelTurnStarted(PlayerColor playerID)
+{
+	widget->getInfoBar()->notePlayerTurn(playerID);
+}
+
 EAdventureState AdventureMapInterface::getState() const
 {
 	return shortcuts->getState();
@@ -549,6 +560,7 @@ void AdventureMapInterface::onPlayerTurnStarted(PlayerColor playerID)
 	if(playerID == GAME->interface()->playerID || settings["session"]["spectate"].Bool())
 	{
 		widget->getMinimap()->setAIRadar(false);
+		widget->getInfoBar()->startOwnTurn();
 		widget->getInfoBar()->showSelection();
 
 		enemyTurnsCompletedThisRound = 0;
@@ -644,6 +656,39 @@ const CGObjectInstance* AdventureMapInterface::getActiveObject(const int3 &mapPo
 	return MapObjectDrawOrder::findTopObject(*GAME->map().getMap(), bobjs, mapPos);
 }
 
+/// 这一格是不是英雄已画出路线的终点：再点一下就动身
+static bool isPathDestination(const CGHeroInstance * hero, const int3 & tile, const EPathfindingLayer & layer)
+{
+	const auto & localState = GAME->interface()->localState;
+
+	return localState->hasPath(hero)
+		&& localState->getPath(hero).endPos() == tile
+		&& (layer == EPathfindingLayer::AUTO || localState->getPath(hero).endLayer() == layer);
+}
+
+/// 走过去捡起来就从地图上消失的物件：用“拾取”指针，和进门访问的建筑区分开（2026-12-16）
+static bool isPickup(const CGObjectInstance * object)
+{
+	if(!object)
+		return false;
+
+	switch(object->ID.toEnum())
+	{
+	case Obj::ARTIFACT:
+	case Obj::CAMPFIRE:
+	case Obj::FLOTSAM:
+	case Obj::OCEAN_BOTTLE:
+	case Obj::PANDORAS_BOX:
+	case Obj::RESOURCE:
+	case Obj::SEA_CHEST:
+	case Obj::SPELL_SCROLL:
+	case Obj::TREASURE_CHEST:
+		return true;
+	default:
+		return false;
+	}
+}
+
 void AdventureMapInterface::onTileLeftClicked(const int3 &targetPosition)
 {
 	if(!shortcuts->optionMapViewActive())
@@ -717,10 +762,7 @@ void AdventureMapInterface::onTileLeftClicked(const int3 &targetPosition)
 				onHeroChanged(currentHero);				
 			}
 
-			if(GAME->interface()->localState->hasPath(currentHero) &&
-				GAME->interface()->localState->getPath(currentHero).endPos() == destinationTile &&
-					(destinationLayer == EPathfindingLayer::AUTO || GAME->interface()->localState->getPath(currentHero).endLayer() == destinationLayer) &&
-				!ENGINE->isKeyboardShiftDown())//we'll be moving
+			if(isPathDestination(currentHero, destinationTile, destinationLayer) && !ENGINE->isKeyboardShiftDown())//we'll be moving
 			{
 				assert(!GAME->map().hasOngoingAnimations());
 				if(!GAME->map().hasOngoingAnimations() && GAME->interface()->localState->getPath(currentHero).nextNode().turns == 0)
@@ -738,6 +780,7 @@ void AdventureMapInterface::onTileLeftClicked(const int3 &targetPosition)
 				{
 					GAME->interface()->localState->setPath(currentHero, destinationTile, destinationLayer);
 					onHeroChanged(currentHero);
+					ENGINE->fakeMouseMove(); // 鼠标没动也要马上把指针换成靴子
 				}
 			}
 		}
@@ -864,6 +907,7 @@ void AdventureMapInterface::onTileHovered(const int3 &targetPosition)
 		std::array<Cursor::Map, 4> cursorDisembark = { Cursor::Map::T1_DISEMBARK,  Cursor::Map::T2_DISEMBARK,  Cursor::Map::T3_DISEMBARK,  Cursor::Map::T4_DISEMBARK,  };
 		std::array<Cursor::Map, 4> cursorExchange  = { Cursor::Map::T1_EXCHANGE,   Cursor::Map::T2_EXCHANGE,   Cursor::Map::T3_EXCHANGE,   Cursor::Map::T4_EXCHANGE,   };
 		std::array<Cursor::Map, 4> cursorVisit     = { Cursor::Map::T1_VISIT,      Cursor::Map::T2_VISIT,      Cursor::Map::T3_VISIT,      Cursor::Map::T4_VISIT,      };
+		std::array<Cursor::Map, 4> cursorPickup    = { Cursor::Map::T1_PICKUP,     Cursor::Map::T2_PICKUP,     Cursor::Map::T3_PICKUP,     Cursor::Map::T4_PICKUP,     };
 		std::array<Cursor::Map, 4> cursorSailVisit = { Cursor::Map::T1_SAIL_VISIT, Cursor::Map::T2_SAIL_VISIT, Cursor::Map::T3_SAIL_VISIT, Cursor::Map::T4_SAIL_VISIT, };
 		std::array<Cursor::Map, 4> cursorAviate    = { Cursor::Map::T1_AVIATE,     Cursor::Map::T2_AVIATE,     Cursor::Map::T3_AVIATE,     Cursor::Map::T4_AVIATE,     };
 
@@ -907,7 +951,11 @@ void AdventureMapInterface::onTileHovered(const int3 &targetPosition)
 		{
 		case EPathNodeAction::NORMAL:
 		case EPathNodeAction::TELEPORT_NORMAL:
-			if(pathNode->layer == EPathfindingLayer::LAND)
+			// 空地上默认是普通指针，点定目的地、路线画出来以后，移到终点才换成靴子（舟、御剑同理），表示再点一下就动身
+			// （2026-12-16 用户定；原版是走得到的空地全显示移动图标）。关掉路线显示时单击直接动身，仍一直显示
+			if(settings["adventure"]["showMovePath"].Bool() && !isPathDestination(hero, pathNode->coord, destinationLayer))
+				ENGINE->cursor().set(Cursor::Map::POINTER);
+			else if(pathNode->layer == EPathfindingLayer::LAND)
 				ENGINE->cursor().set(cursorMove[turns]);
 			else if (pathNode->layer == EPathfindingLayer::AVIATE)
 				ENGINE->cursor().set(cursorAviate[turns]);
@@ -925,6 +973,8 @@ void AdventureMapInterface::onTileHovered(const int3 &targetPosition)
 				else
 					ENGINE->cursor().set(cursorExchange[turns]);
 			}
+			else if(isPickup(objAtTile))
+				ENGINE->cursor().set(cursorPickup[turns]);
 			else if(pathNode->layer == EPathfindingLayer::LAND)
 				ENGINE->cursor().set(cursorVisit[turns]);
 			else if (pathNode->layer == EPathfindingLayer::SAIL &&

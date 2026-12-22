@@ -31,6 +31,7 @@ class CMapOverviewWidget : public InterfaceObjectConfigurable
 	CMapOverview& p;
 
 	bool drawPlayerElements;
+	JsonNode inkColors; ///< 水墨版的地形与各家颜色；空为原版小地图色
 	std::vector<std::shared_ptr<CanvasImage>> minimaps;
 
 	std::shared_ptr<CanvasImage> createMinimapForLayer(std::unique_ptr<CMap> & map, int layer) const;
@@ -45,6 +46,7 @@ public:
 
 class CMapOverview : public CWindowObject
 {
+	std::shared_ptr<CIntObject> paper; ///< 水墨版的墨纸底（布局写了 "paper" 时）
 	std::shared_ptr<CMapOverviewWidget> widget;
 
 public:

@@ -29,6 +29,7 @@
 #include "render/IRenderHandler.h"
 #include "render/IScreenHandler.h"
 #include "AdventureMapInterface.h"
+#include "InkChatOverlay.h"
 #include "../windows/CMessage.h"
 
 #include "../../lib/CConfigHandler.h"
@@ -57,9 +58,12 @@ namespace
 CInGameConsole::CInGameConsole()
 	: CIntObject(KEYBOARD | TIME | TEXTINPUT)
 	, prevEntDisp(-1)
+	, ink(InkChatOverlay::create(defaultTimeout))
 {
 	setRedrawParent(true);
 }
+
+CInGameConsole::~CInGameConsole() = default;
 
 void CInGameConsole::showAll(Canvas & to)
 {
@@ -70,6 +74,12 @@ void CInGameConsole::show(Canvas & to)
 {
 	if (GAME->interface()->cingconsole != this)
 		return;
+
+	if(ink)
+	{
+		ink->show(to, onAdventureMap(), ownInputLine ? enteredText : "");
+		return;
+	}
 
 	if(onAdventureMap())
 	{
@@ -102,7 +112,7 @@ void CInGameConsole::show(Canvas & to)
 
 void CInGameConsole::deactivate()
 {
-	// 大地图上的输入行没挂在状态栏上，状态栏失活时不会替它收尾：大地图被窗口盖住（随之让控制台失活）时在这里放弃输入
+	// 自己画的输入行没挂在状态栏上，状态栏失活时不会替它收尾：大地图或战斗被窗口盖住（随之让控制台失活）时在这里放弃输入
 	if(ownInputLine && isEnteringText())
 		endEnteringText(false);
 
@@ -112,6 +122,11 @@ void CInGameConsole::deactivate()
 bool CInGameConsole::onAdventureMap() const
 {
 	return adventureInt && pos.topLeft() == adventureInt->pos.topLeft() && pos.dimensions() == adventureInt->pos.dimensions();
+}
+
+Rect CInGameConsole::ownInputArea() const
+{
+	return ink ? ink->inputArea(onAdventureMap()) : adventureInputArea();
 }
 
 Rect CInGameConsole::adventureInputArea() const
@@ -153,10 +168,10 @@ void CInGameConsole::drawInputLine(Canvas & to, const Rect & area) const
 
 void CInGameConsole::beginInputTarget()
 {
-	if(onAdventureMap())
+	if(ink || onAdventureMap())
 	{
 		ownInputLine = true;
-		ENGINE->input().startTextInput(adventureInputArea());
+		ENGINE->input().startTextInput(ownInputArea());
 		ENGINE->windows().totalRedraw();
 		return;
 	}
@@ -187,6 +202,13 @@ void CInGameConsole::endInputTarget()
 
 void CInGameConsole::tick(uint32_t msPassed)
 {
+	if(ink)
+	{
+		if(ink->tick(msPassed, isEnteringText()))
+			ENGINE->windows().totalRedraw();
+		return;
+	}
+
 	// Check whether text input is active - we want to keep recent messages visible during this period
 	if(isEnteringText())
 		return;
@@ -210,6 +232,12 @@ void CInGameConsole::tick(uint32_t msPassed)
 
 void CInGameConsole::addMessageSilent(const std::string & timeFormatted, const std::string & senderName, const std::string & messageText)
 {
+	if(ink)
+	{
+		ink->add(timeFormatted, senderName, messageText);
+		return;
+	}
+
 	MetaString formatted = MetaString::createFromRawString("[%s] %s: %s");
 	formatted.replaceRawString(timeFormatted);
 	formatted.replaceRawString(senderName);
@@ -371,6 +399,8 @@ void CInGameConsole::showRecentChatHistory()
 	auto const & history = GAME->server().getGameChat().getChatHistory();
 
 	texts.clear();
+	if(ink)
+		ink->clear();
 
 	int entriesToShow = std::min<int>(maxDisplayedTexts, history.size());
 	int firstEntryToShow = history.size() - entriesToShow;

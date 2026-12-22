@@ -1126,9 +1126,16 @@ void CServerHandler::onDisconnected(const std::shared_ptr<INetworkConnection> & 
 	}
 	else
 	{
+		// 大厅上头可能还开着小窗（签池、选兵卒、场景详情）：先收掉，不然下面只关得掉小窗，留下一座断了线的大厅
+		auto * lobby = dynamic_cast<CLobbyScreen *>(SEL);
+		while(lobby && ENGINE->windows().count() > 0 && !ENGINE->windows().isTopWindow(lobby))
+			ENGINE->windows().popWindows(1);
+
 		LobbyClientDisconnected lcd;
 		lcd.clientId = logicConnection->connectionID;
 		applyPackOnLobbyScreen(lcd);
+		if(lobby)
+			showServerError(LIBRARY->generaltexth->translate("vcmi.server.errors.lobbyClosed"));
 	}
 
 	networkConnection.reset();

@@ -25,7 +25,6 @@
 #include "../widgets/Slider.h"
 #include "../widgets/TextControls.h"
 #include "InfoWindows.h"
-#include "CCastleInterface.h"
 
 #include "../../lib/texts/TextOperations.h"
 #include "../../lib/filesystem/Filesystem.h"
@@ -47,9 +46,8 @@ constexpr int HEADER_SIDE_MARGIN = 14;
 
 static std::array<std::shared_ptr<CAnimation>, PlayerColor::PLAYER_LIMIT_I> dialogBorders;
 static std::array<std::vector<std::shared_ptr<IImage>>, PlayerColor::PLAYER_LIMIT_I> piecesOfBox;
-/// 信息弹窗外观：默认（大地图）与城镇各一份，第一次用到时读；dispose 时释放（边框图要在渲染器关掉前放掉）
-static std::optional<InfoWindowStyle> defaultStyleCache;
-static std::optional<InfoWindowStyle> townStyleCache;
+/// 信息弹窗外观：说明窗与右键浮窗各一份，第一次用到时读；dispose 时释放（边框图要在渲染器关掉前放掉）
+static std::optional<InfoWindowStyle> dialogStyleCache;
 static std::optional<InfoWindowStyle> popupStyleCache;
 /// 按文件名读的外观（namedStyle），同样 dispose 时释放
 static std::map<std::string, InfoWindowStyle> namedStyleCache;
@@ -90,6 +88,7 @@ InfoWindowStyle loadInfoWindowStyle(const std::string & file)
 	style.borderOverlap = config["borderOverlap"].Integer();
 	style.textColor = readStyleColor(config["textColor"], style.textColor);
 	style.highlightColor = readStyleColor(config["highlightColor"], style.highlightColor);
+	style.nameTint = config["nameTint"].String();
 	style.backgroundBleed = config["backgroundBleed"].Integer();
 	style.backgroundStretch = config["backgroundStretch"].Bool();
 	style.sidePopup = config["sidePopup"].Bool();
@@ -168,18 +167,11 @@ int InfoWindowStyle::screenMargin(bool withHeader) const
 	return result;
 }
 
-const InfoWindowStyle & CMessage::infoWindowStyle()
+const InfoWindowStyle & CMessage::dialogStyle()
 {
-	if(!defaultStyleCache)
-		defaultStyleCache = loadInfoWindowStyle("config/widgets/infoWindow.json");
-	return *defaultStyleCache;
-}
-
-const InfoWindowStyle & CMessage::townInfoWindowStyle()
-{
-	if(!townStyleCache)
-		townStyleCache = loadInfoWindowStyle("config/widgets/townInfoWindow.json");
-	return *townStyleCache;
+	if(!dialogStyleCache)
+		dialogStyleCache = loadInfoWindowStyle("config/widgets/infoWindow.json");
+	return *dialogStyleCache;
 }
 
 const InfoWindowStyle & CMessage::namedStyle(const std::string & file)
@@ -195,13 +187,6 @@ const InfoWindowStyle & CMessage::popupStyle()
 	if(!popupStyleCache)
 		popupStyleCache = loadInfoWindowStyle("config/widgets/popupWindow.json");
 	return popupStyleCache->custom ? *popupStyleCache : dialogStyle();
-}
-
-const InfoWindowStyle & CMessage::dialogStyle()
-{
-	if(townInfoWindowStyle().custom && !ENGINE->windows().findWindows<CCastleInterface>().empty())
-		return townInfoWindowStyle();
-	return infoWindowStyle();
 }
 
 void CMessage::init()
@@ -229,20 +214,38 @@ void CMessage::dispose()
 	// each image is also cached here in its own right, not only inside its animation above
 	for(auto & item : piecesOfBox)
 		item.clear();
-	defaultStyleCache.reset();
-	townStyleCache.reset();
+	dialogStyleCache.reset();
 	popupStyleCache.reset();
 	namedStyleCache.clear();
 }
 
 namespace
 {
+/// text 里 offset 字节处是不是一个可以逐字断行的字：汉字、假名、全角标点。谚文按空格断词，不算在内
+bool isIdeographAt(std::string_view text, size_t offset)
+{
+	if(offset >= text.size())
+		return false;
+	const ui8 lead = static_cast<ui8>(text[offset]);
+	return (lead >= 0xE3 && lead <= 0xE9) || lead == 0xEF || lead == 0xF0;
+}
+
+/// text 里 offset 处的空格是不是夹在数字和量词中间（“1 回合”“2 格”），这种空格不断行
+bool isUnitSpace(std::string_view text, size_t offset)
+{
+	return offset > 0 && offset < text.size() && text[offset] == ' '
+		&& std::isdigit(static_cast<unsigned char>(text[offset - 1])) && isIdeographAt(text, offset + 1);
+}
+
 /// 逐字断行（中日韩没有空格可断）时，printable 里 offset 字节处这道字缝能不能断：
-/// 不拆开一串数字 / 拉丁字母（“1360”不会断成“13”“60”），行首不放句读等收尾标点和名字里的间隔号
+/// 不拆开一串数字 / 拉丁字母（“1360”不会断成“13”“60”），不拆开数字和量词，行首不放句读等收尾标点和名字里的间隔号
 bool canBreakBetweenSymbols(const std::string & printable, size_t offset)
 {
 	if(offset == 0 || offset >= printable.size())
 		return true;
+
+	if(isUnitSpace(printable, offset) || isUnitSpace(printable, offset - 1))
+		return false;
 
 	size_t previous = offset - 1;
 	while(previous > 0 && (static_cast<ui8>(printable[previous]) & 0xC0) == 0x80)
@@ -264,6 +267,18 @@ bool canBreakBetweenSymbols(const std::string & printable, size_t offset)
 	// 正负号跟着后面的数字走（“+20%”不会断成“+”“20%”）
 	const bool signedNumber = (before == "+" || before == "-") && after.size() == 1 && std::isdigit(static_cast<unsigned char>(after[0]));
 	return !signedNumber && !(isAsciiWordSymbol(before) && isAsciiWordSymbol(after));
+}
+
+/// 中文里夹着空格（“需灵石 1400”）时，printable 里 offset 字节处是不是一道两边都不挨空格、至少一边是汉字的可断字缝
+bool canBreakAtIdeograph(const std::string & printable, size_t offset)
+{
+	if(offset == 0 || offset >= printable.size() || printable[offset] == ' ' || printable[offset - 1] == ' ')
+		return false;
+
+	size_t previous = offset - 1;
+	while(previous > 0 && (static_cast<ui8>(printable[previous]) & 0xC0) == 0x80)
+		previous--;
+	return (isIdeographAt(printable, previous) || isIdeographAt(printable, offset)) && canBreakBetweenSymbols(printable, offset);
 }
 }
 
@@ -311,7 +326,7 @@ std::vector<std::string> CMessage::breakText(std::string text, size_t maxLineWid
 				step.symbolSize = TextOperations::getUnicodeCharacterSize(text[currPos]);
 
 				// candidate for line break
-				if(ui8(text[currPos]) <= ui8(' '))
+				if(ui8(text[currPos]) <= ui8(' ') && !isUnitSpace(text, currPos))
 				{
 					step.wordBreak = currPos;
 					step.wordBreakOpened = step.opened;
@@ -391,7 +406,18 @@ std::vector<std::string> CMessage::breakText(std::string text, size_t maxLineWid
 		// if string consists from a single word (or this is Chinese/Korean) - erase only last symbol to bring line back to allowed length
 		if(tooLong && (text[currPos] != 0x0a))
 		{
-			if(last.wordBreak != std::string::npos)
+			// 最后一个空格后面若还有能断的汉字字缝就断在那里：中文夹数字时退回空格断，行会短一大截，数字还和前后的字拆开
+			size_t ideographStep = last.wordBreak != std::string::npos ? lineEnd - 1 : 0;
+			while(ideographStep > 0 && steps[ideographStep].textPos > last.wordBreak && !canBreakAtIdeograph(printableString, steps[ideographStep].printableSize))
+				ideographStep--;
+
+			if(ideographStep > 0 && steps[ideographStep].textPos > last.wordBreak)
+			{
+				currPos = steps[ideographStep].textPos;
+				opened = steps[ideographStep].opened;
+				color = steps[ideographStep].color;
+			}
+			else if(last.wordBreak != std::string::npos)
 			{
 				currPos = last.wordBreak;
 				opened = last.wordBreakOpened;
@@ -640,7 +666,7 @@ void drawBoxPieces(const std::vector<std::shared_ptr<IImage>> & box, Canvas & to
 
 void CMessage::drawInfoWindowBorder(PlayerColor playerColor, Canvas & to, int x, int y, int w, int h)
 {
-	drawInfoWindowBorder(infoWindowStyle(), playerColor, to, x, y, w, h);
+	drawInfoWindowBorder(dialogStyle(), playerColor, to, x, y, w, h);
 }
 
 void CMessage::drawInfoWindowBorder(const InfoWindowStyle & style, PlayerColor playerColor, Canvas & to, int x, int y, int w, int h)

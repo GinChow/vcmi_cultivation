@@ -52,6 +52,9 @@ private:
 	bool isCustomSizeButtonId(int btnId) const;
 	void onToggleMapSize(int btnId);
 	void extendRoadButtonHitAreas();
+	/// 弹出生成模板列表，选定后换模板
+	void openTemplateList();
+	ColorRGBA templateTextColor() const;
 
 	std::shared_ptr<CMapInfo> mapInfo;
 	std::shared_ptr<CMapGenOptions> mapGenOptions;
@@ -102,6 +105,13 @@ class SetSizeWindow: public CWindowObject
 
 	std::vector<std::shared_ptr<CTextInput>> numInputs;
 	std::vector<std::shared_ptr<TransparentFilledRectangle>> rectangles;
+	std::vector<std::shared_ptr<CIntObject>> inkParts;
+
+	/// 尺寸合不合模板的规矩；不合时确认键点不动
+	void checkSize(const CRmgTemplate * mapTemplate);
+	void addInput(const Rect & area, int value, int limit, const CRmgTemplate * mapTemplate);
+	/// 水墨版的纸、标题与按钮；三格数字框之外的都在这里
+	void buildInk(const CRmgTemplate * mapTemplate, const int3 & initSize, const std::string & sizeRange, const std::function<void()> & onOk, const std::function<void()> & onLayers);
 public:
 	SetSizeWindow(RandomMapTab & randomMapTab, int3 initSize, const CRmgTemplate * mapTemplate, std::function<void(int3)> cb);
 };
@@ -117,6 +127,10 @@ class MapLayerSelection : public CWindowObject
 	std::vector<std::shared_ptr<CButton>> prevButtons;
 	std::vector<std::shared_ptr<CButton>> nextButtons;
 	std::vector<MapLayerId> selectedLayers;
+	std::vector<std::shared_ptr<CIntObject>> inkParts;
+
+	void buildInk(const std::function<void()> & onOk);
+	void shiftLayer(int level, int direction);
 public:
 	MapLayerSelection(RandomMapTab & randomMapTab, int initialLevels);
 };

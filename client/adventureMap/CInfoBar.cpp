@@ -12,6 +12,7 @@
 #include "CInfoBar.h"
 
 #include "AdventureMapInterface.h"
+#include "InkTurnBanner.h"
 
 #include "../windows/wiki/WikiWindow.h"
 #include "../windows/wiki/CInkWikiWindow.h"
@@ -21,6 +22,7 @@
 #include "../widgets/TextControls.h"
 #include "../widgets/MiscWidgets.h"
 #include "../windows/InfoWindows.h"
+#include "../windows/NameTint.h"
 #include "../CPlayerInterface.h"
 #include "../PlayerLocalState.h"
 #include "../GameEngine.h"
@@ -179,6 +181,7 @@ std::shared_ptr<const InfoBarLayout> InfoBarLayout::fromJson(const JsonNode & co
 	if(components["text"].isStruct())
 		result->componentsText = WidgetLayout::rect(components["text"], result->componentsArea);
 	result->componentsTextColor = WidgetLayout::color(components["textColor"], result->componentsTextColor);
+	result->componentsNameTint = components["nameTint"].String();
 
 	return result;
 }
@@ -251,10 +254,16 @@ CInfoBar::VisibleTownInfo::VisibleTownInfo(const CGTownInstance * town, const In
 		townTooltip = std::make_shared<CTownTooltip>(Point(0,0), town, layout.town);
 }
 
-CInfoBar::VisibleDateInfo::VisibleDateInfo(const InfoBarLayout & layout)
+CInfoBar::VisibleDateInfo::VisibleDateInfo(const InfoBarLayout & layout, const Point & area)
 	: CVisibleInfo(layout)
 {
 	OBJECT_CONSTRUCTION;
+	if(!inkTurnLayout().isNull())
+	{
+		inkBanner = std::make_shared<InkDayBanner>(area);
+		return;
+	}
+
 	createBackground(layout.dateBackground);
 
 	if(layout.dateAnimation)
@@ -297,10 +306,16 @@ AnimationPath CInfoBar::VisibleDateInfo::getNewDayName()
 	}
 }
 
-CInfoBar::VisibleEnemyTurnInfo::VisibleEnemyTurnInfo(PlayerColor player, const InfoBarLayout & layout)
+CInfoBar::VisibleEnemyTurnInfo::VisibleEnemyTurnInfo(PlayerColor player, const std::set<PlayerColor> & moved, const InfoBarLayout & layout, const Point & area)
 	: CVisibleInfo(layout)
 {
 	OBJECT_CONSTRUCTION;
+	if(!inkTurnLayout().isNull())
+	{
+		inkBanner = std::make_shared<InkWaitBanner>(area, player, moved);
+		return;
+	}
+
 	createBackground(layout.enemyTurnBackground);
 	banner = std::make_shared<CAnimImage>(AnimationPath::builtin("CREST58"), player.getNum(), 0, layout.enemyBanner.x, layout.enemyBanner.y);
 	sand = std::make_shared<CShowableAnim>(layout.enemySand.x, layout.enemySand.y, AnimationPath::builtin("HOURSAND"), 0, 100); // H3 uses around 100 ms per frame
@@ -411,7 +426,7 @@ CInfoBar::VisibleComponentInfo::VisibleComponentInfo(const std::vector<Component
 	}
 
 	if(!message.empty())
-		text = std::make_shared<CMultiLineLabel>(textRect, font, ETextAlignment::CENTER, layout.componentsTextColor, message);
+		text = std::make_shared<CMultiLineLabel>(textRect, font, ETextAlignment::CENTER, layout.componentsTextColor, NameTint::apply(layout.componentsNameTint, message));
 }
 
 void CInfoBar::playNewDaySound()
@@ -446,6 +461,9 @@ void CInfoBar::reset()
 void CInfoBar::showSelection()
 {
 	OBJECT_CONSTRUCTION;
+	if(showWaitBanner())
+		return;
+
 	if(GAME->interface()->localState->getCurrentHero())
 	{
 		showHeroSelection(GAME->interface()->localState->getCurrentHero());
@@ -496,12 +514,16 @@ void CInfoBar::clickReleased(const Point & cursorPosition, bool lastActivated)
 
 void CInfoBar::showPopupWindow(const Point & cursorPosition)
 {
+	// 等候条、报时条自己就写明了，不再弹原版“状态窗”的说明
+	if(visibleInfo->banner())
+		return;
+
 	CRClickPopup::createAndPush(LIBRARY->generaltexth->allTexts[109]);
 }
 
 void CInfoBar::hover(bool on)
 {
-	if(on)
+	if(on && !visibleInfo->banner())
 		ENGINE->statusbar()->write(LIBRARY->generaltexth->zelp[292].first);
 	else
 		ENGINE->statusbar()->clear();
@@ -541,7 +563,11 @@ void CInfoBar::showAll(Canvas & to)
 
 bool CInfoBar::receiveEvent(const Point & position, int eventType) const
 {
-	return !hiddenNow() && CIntObject::receiveEvent(position, eventType);
+	if(hiddenNow())
+		return false;
+	if(const InkTurnBanner * banner = visibleInfo->banner())
+		return banner->pos.isInside(position);
+	return CIntObject::receiveEvent(position, eventType);
 }
 
 void CInfoBar::OnInfoBarCreatureManagementChanged()
@@ -560,7 +586,7 @@ void CInfoBar::showDate()
 	OBJECT_CONSTRUCTION;
 	playNewDaySound();
 	state = EState::DATE;
-	visibleInfo = std::make_shared<VisibleDateInfo>(*layout);
+	visibleInfo = std::make_shared<VisibleDateInfo>(*layout, pos.dimensions());
 	setTimer(3000); // confirmed to match H3
 	redraw();
 }
@@ -725,14 +751,39 @@ bool CInfoBar::showingComponents()
 void CInfoBar::startEnemyTurn(PlayerColor color)
 {
 	OBJECT_CONSTRUCTION;
+	waitingFor = color;
+	movedPlayers.insert(color);
 	state = EState::AITURN;
-	visibleInfo = std::make_shared<VisibleEnemyTurnInfo>(color, *layout);
+	visibleInfo = std::make_shared<VisibleEnemyTurnInfo>(color, movedPlayers, *layout, pos.dimensions());
 	redraw();
+}
+
+void CInfoBar::notePlayerTurn(PlayerColor color)
+{
+	movedPlayers.insert(color);
+}
+
+void CInfoBar::startOwnTurn()
+{
+	waitingFor.reset();
+	// 同时行动时别家可能先一步动了身，还在走的要留着
+	vstd::erase_if(movedPlayers, [](const PlayerColor & player){ return !GAME->interface()->cb->isPlayerMakingTurn(player); });
+}
+
+bool CInfoBar::showWaitBanner()
+{
+	if(!waitingFor || inkTurnLayout().isNull())
+		return false;
+	startEnemyTurn(*waitingFor);
+	return true;
 }
 
 void CInfoBar::showHeroSelection(const CGHeroInstance * hero)
 {
 	OBJECT_CONSTRUCTION;
+	if(showWaitBanner())
+		return;
+
 	if(!hero)
 	{
 		reset();
@@ -762,6 +813,9 @@ void CInfoBar::showHeroSelection(const CGHeroInstance * hero)
 void CInfoBar::showTownSelection(const CGTownInstance * town)
 {
 	OBJECT_CONSTRUCTION;
+	if(showWaitBanner())
+		return;
+
 	if(!town)
 	{
 		reset();

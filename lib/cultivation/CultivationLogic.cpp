@@ -794,20 +794,23 @@ std::string CultivationLogic::realmName(int realm)
 MetaString CultivationLogic::seclusionOfferText(const CGHeroInstance * hero, const CGTownInstance * town)
 {
 	// 闭关突破%s：需灵石 %d%s，闭关 %d 回合，期间不能出城。提前出关，本次投入作废。是否开始？
+	// 按意思分行，费用每行两样，免得数字和名目被拆到两行
 	auto r = rules(*hero->cb);
 	const ResourceSet cost = breakthroughCost(hero, town);
 	MetaString text;
 	text.appendTextID(hero->getNameTextID());
-	text.appendRawString("闭关突破" + realmName(heroRealm(*r, hero) + 1) + "：需灵石 " + std::to_string(cost[EGameResID::GOLD]));
+	text.appendRawString("闭关突破" + realmName(heroRealm(*r, hero) + 1) + "：\n需灵石 " + std::to_string(cost[EGameResID::GOLD]));
+	int listed = 1;
 	for(GameResID res : LIBRARY->resourceTypeHandler->getAllObjects())
 	{
 		if(res == EGameResID::GOLD || cost[res] <= 0)
 			continue;
-		text.appendRawString("、");
+		text.appendRawString(listed % 2 == 0 ? "、\n" : "、");
 		text.appendName(res);
 		text.appendRawString(" " + std::to_string(cost[res]));
+		++listed;
 	}
-	text.appendRawString("，闭关 " + std::to_string(breakthroughTurns(*r, hero)) + " 回合，期间不能出城。提前出关，本次投入作废。是否开始？");
+	text.appendRawString("，\n闭关 " + std::to_string(breakthroughTurns(*r, hero)) + " 回合，期间不能出城。\n提前出关，本次投入作废。\n\n是否开始？");
 	return text;
 }
 

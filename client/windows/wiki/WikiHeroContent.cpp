@@ -11,6 +11,7 @@
 #include "WikiHeroContent.h"
 #include "WikiCommon.h"
 
+#include "../../lobby/InkLobbyPopups.h"
 #include "../../widgets/CViewport.h"
 #include "../../widgets/Images.h"
 #include "../../widgets/TextControls.h"
@@ -19,7 +20,6 @@
 #include "render/Colors.h"
 #include "../../GameEngine.h"
 #include "../../gui/WindowHandler.h"
-#include "../CHeroOverview.h"
 #include "../CCreatureWindow.h"
 
 #include "../../../lib/GameLibrary.h"
@@ -135,7 +135,7 @@ std::vector<std::shared_ptr<CIntObject>> buildHeroContent(
 			widgets.push_back(std::make_shared<WikiClickable>(
 				Rect(MARGIN, curY, portraitW, portraitH),
 				nullptr,
-				[hId](){ ENGINE->windows().createAndPushWindow<CHeroOverview>(hId); },
+				[hId](){ InkLobby::showHeroPopup(hId); },
 				blueStyle));
 		}
 

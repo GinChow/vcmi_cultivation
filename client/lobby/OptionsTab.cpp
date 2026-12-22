@@ -11,10 +11,13 @@
 #include "OptionsTab.h"
 
 #include "CSelectionBase.h"
+#include "InkLobbyPopups.h"
+#include "InkLobbyWidgets.h"
 
 #include "../CServerHandler.h"
 #include "../GameEngine.h"
 #include "../GameInstance.h"
+#include "../adventureMap/InkHud.h"
 #include "../gui/Shortcut.h"
 #include "../gui/WindowHandler.h"
 #include "render/Graphics.h"
@@ -53,6 +56,8 @@
 
 static JsonPath optionsTabConfigLocation()
 {
+	if(const JsonNode & ink = inkNewLayout(SEL->screenType); !ink.isNull())
+		return JsonPath::fromJson(ink["players"]["config"]);
 	if(settings["general"]["enableUiEnhancements"].Bool())
 		return JsonPath::builtin("config/widgets/playerOptionsTab.json");
 	else
@@ -68,6 +73,7 @@ OptionsTab::OptionsTab()
 void OptionsTab::recreate()
 {
 	entries.clear();
+	inkEntries.clear();
 	humanPlayers = 0;
 
 	for (auto tooltipWindow : ENGINE->windows().findWindows<CPlayerOptionTooltipBox>())
@@ -80,6 +86,29 @@ void OptionsTab::recreate()
 		selectionWindow->reopen();
 
 	OBJECT_CONSTRUCTION;
+	if(const JsonNode & ink = inkNewLayout(SEL->screenType); !ink.isNull())
+	{
+		if(auto hint = widget<CLabel>("labelHint"))
+		{
+			const std::string state = SEL->screenType == ESelectionScreen::loadGame ? (isLobbyGuest() ? ".loadGuest" : ".load") : (isLobbyGuest() ? ".guest" : "");
+			hint->setText(InkLobby::text("players.hint" + state));
+		}
+
+		// 四家以内用大行，五到八家用小行
+		const auto & players = SEL->getStartInfo()->playerInfos;
+		const JsonNode & rows = ink["players"]["rows"][static_cast<int>(players.size()) <= ink["players"]["maxLargeRows"].Integer() ? "large" : "small"];
+		Point position = WidgetLayout::point(rows, Point());
+		for(const auto & [color, player] : players)
+		{
+			if(player.isControlledByHuman())
+				humanPlayers++;
+			inkEntries[color] = std::make_shared<InkPlayerEntry>(rows, position, player, *this);
+			position.y += static_cast<int>(rows["step"].Integer());
+		}
+		OptionsTabBase::recreate();
+		redraw();
+		return;
+	}
 	for(auto & pInfo : SEL->getStartInfo()->playerInfos)
 	{
 		if(pInfo.second.isControlledByHuman())
@@ -828,12 +857,84 @@ void OptionsTab::SelectionWindow::showPopupWindow(const Point & cursorPosition)
 	setElement(elem, false);
 }
 
+namespace
+{
+/// 让步窗里资源以外的两列：进项、兵卒增长的百分比
+enum HandicapColumn : int32_t
+{
+	INCOME = 1000,
+	GROWTH = 2000,
+};
+
+// TODO: configurable resources
+const std::vector<int> HANDICAP_COLUMNS = {EGameResID::GOLD, EGameResID::WOOD, EGameResID::MERCURY, EGameResID::ORE, EGameResID::SULFUR, EGameResID::CRYSTAL, EGameResID::GEMS, INCOME, GROWTH};
+}
+
+void OptionsTab::HandicapWindow::addInput(const PlayerColor & player, int column, const Rect & area, ETextAlignment alignment)
+{
+	const bool isIncome = column == HandicapColumn::INCOME;
+	const bool isGrowth = column == HandicapColumn::GROWTH;
+	const auto resource = static_cast<EGameResID>(column);
+	const Handicap & handicap = SEL->getStartInfo()->getIthPlayersSettings(player).handicap;
+
+	const auto input = std::make_shared<CTextInput>(area, FONT_SMALL, alignment, true);
+	textinputs[player][resource] = input;
+	input->setText(std::to_string(isIncome ? handicap.percentIncome : (isGrowth ? handicap.percentGrowth : handicap.startBonus[resource])));
+	input->setFilterCustom([resource, isIncome, isGrowth](std::string & text, const std::string & oldText){
+		// text input processing: add/remove sign when pressing "-"; remove non digits; cut length; fill empty field with 0
+		bool negative = std::count_if(text.begin(), text.end(), [](char c){ return c == '-'; }) == 1 && !isIncome && !isGrowth;
+		text.erase(std::remove_if(text.begin(), text.end(), [](char c) { return !isdigit(c); }), text.end());
+		int maxLength = isIncome || isGrowth ? 3 : (resource == EGameResID::GOLD ? 6 : 5);
+		text = text.substr(0, maxLength);
+		text = text.empty() ? "0" : (negative ? "-" : "") + std::to_string(stoi(text));
+	}, true);
+	input->setPopupCallback([isIncome, isGrowth](){
+		// Help for the textinputs
+		if(isIncome)
+			CRClickPopup::createAndPush(LIBRARY->generaltexth->translate("vcmi.lobby.handicap.income"));
+		else if(isGrowth)
+			CRClickPopup::createAndPush(LIBRARY->generaltexth->translate("vcmi.lobby.handicap.growth"));
+		else
+			CRClickPopup::createAndPush(LIBRARY->generaltexth->translate("vcmi.lobby.handicap.resource"));
+	});
+}
+
+void OptionsTab::HandicapWindow::apply()
+{
+	for (const auto& player : textinputs)
+	{
+		TResources resources = TResources();
+		int income = 100;
+		int growth = 100;
+		for (const auto& resource : player.second)
+		{
+			const int column = static_cast<int>(resource.first);
+			const int value = std::stoi(resource.second->getText());
+			if(column == HandicapColumn::INCOME)
+				income = value;
+			else if(column == HandicapColumn::GROWTH)
+				growth = value;
+			else
+				resources[resource.first] = value;
+		}
+		GAME->server().setPlayerHandicap(player.first, Handicap{resources, income, growth});
+	}
+	close();
+}
+
 OptionsTab::HandicapWindow::HandicapWindow()
-	: CWindowObject(BORDERED)
+	: CWindowObject(InkLobby::windowOptions(BORDERED))
 {
 	OBJECT_CONSTRUCTION;
 
 	addUsedEvents(LCLICK);
+
+	if(!InkLobby::popupStyle().isNull())
+	{
+		buildInk();
+		center();
+		return;
+	}
 
 	pos = Rect(0, 0, 660, 100 + SEL->getStartInfo()->playerInfos.size() * 30);
 
@@ -842,26 +943,16 @@ OptionsTab::HandicapWindow::HandicapWindow()
 
 	labels.push_back(std::make_shared<CLabel>(pos.w / 2 + 8, 15, FONT_BIG, ETextAlignment::CENTER, Colors::YELLOW, LIBRARY->generaltexth->translate("vcmi.lobby.handicap")));
 
-	enum Columns : int32_t
-	{
-		INCOME = 1000,
-		GROWTH = 2000,
-	};
-	// TODO: configurable resources
-	auto columns = std::vector<int>{EGameResID::GOLD, EGameResID::WOOD, EGameResID::MERCURY, EGameResID::ORE, EGameResID::SULFUR, EGameResID::CRYSTAL, EGameResID::GEMS, Columns::INCOME, Columns::GROWTH};
-
 	int i = 0;
 	for(auto & pInfo : SEL->getStartInfo()->playerInfos)
 	{
 		PlayerColor player = pInfo.first;
 		anim.push_back(std::make_shared<CAnimImage>(AnimationPath::builtin("ITGFLAGS"), player.getNum(), 0, 7, 57 + i * 30));
-		for(int j = 0; j < columns.size(); j++)
+		for(int j = 0; j < HANDICAP_COLUMNS.size(); j++)
 		{
-			bool isIncome = int(columns[j]) == Columns::INCOME;
-			bool isGrowth = int(columns[j]) == Columns::GROWTH;
-			EGameResID resource = columns[j];
-
-			const PlayerSettings &ps = SEL->getStartInfo()->getIthPlayersSettings(player);
+			const int column = HANDICAP_COLUMNS[j];
+			const bool isIncome = column == HandicapColumn::INCOME;
+			const bool isGrowth = column == HandicapColumn::GROWTH;
 
 			int xPos = 30 + j * 70;
 			xPos += j > 0 ? 10 : 0; // Gold field is larger
@@ -873,61 +964,92 @@ OptionsTab::HandicapWindow::HandicapWindow()
 				else if(isGrowth)
 					labels.push_back(std::make_shared<CLabel>(xPos, 38, FONT_TINY, ETextAlignment::TOPLEFT, Colors::WHITE, LIBRARY->generaltexth->translate("core.genrltxt.194")));
 				else
-					anim.push_back(std::make_shared<CAnimImage>(AnimationPath::builtin("SMALRES"), GameResID(resource).getNum(), 0, 15 + xPos + (j == 0 ? 10 : 0), 35));
+					anim.push_back(std::make_shared<CAnimImage>(AnimationPath::builtin("SMALRES"), GameResID(column).getNum(), 0, 15 + xPos + (j == 0 ? 10 : 0), 35));
 			}
 
 			auto area = Rect(xPos, 60 + i * 30, j == 0 ? 60 : 50, 16);
 			textinputbackgrounds.push_back(std::make_shared<TransparentFilledRectangle>(area.resize(3), ColorRGBA(0,0,0,128), ColorRGBA(64,64,64,64)));
-			textinputs[player][resource] = std::make_shared<CTextInput>(area, FONT_SMALL, ETextAlignment::CENTERLEFT, true);
-			textinputs[player][resource]->setText(std::to_string(isIncome ? ps.handicap.percentIncome : (isGrowth ? ps.handicap.percentGrowth : ps.handicap.startBonus[resource])));
-			textinputs[player][resource]->setFilterCustom([resource, isIncome, isGrowth](std::string & text, const std::string & oldText){
-				// text input processing: add/remove sign when pressing "-"; remove non digits; cut length; fill empty field with 0
-				bool negative = std::count_if(text.begin(), text.end(), [](char c){ return c == '-'; }) == 1 && !isIncome && !isGrowth;
-				text.erase(std::remove_if(text.begin(), text.end(), [](char c) { return !isdigit(c); }), text.end());
-				int maxLength = isIncome || isGrowth ? 3 : (resource == EGameResID::GOLD ? 6 : 5);
-				text = text.substr(0, maxLength);
-				text = text.empty() ? "0" : (negative ? "-" : "") + std::to_string(stoi(text));
-			}, true);
-			textinputs[player][resource]->setPopupCallback([isIncome, isGrowth](){
-				// Help for the textinputs
-				if(isIncome)
-					CRClickPopup::createAndPush(LIBRARY->generaltexth->translate("vcmi.lobby.handicap.income"));
-				else if(isGrowth)
-					CRClickPopup::createAndPush(LIBRARY->generaltexth->translate("vcmi.lobby.handicap.growth"));
-				else
-					CRClickPopup::createAndPush(LIBRARY->generaltexth->translate("vcmi.lobby.handicap.resource"));
-			});
+			addInput(player, column, area, ETextAlignment::CENTERLEFT);
 			if(isIncome || isGrowth)
 				labels.push_back(std::make_shared<CLabel>(area.topRight().x, area.center().y, FONT_SMALL, ETextAlignment::CENTERRIGHT, Colors::WHITE, "%"));
 		}
 		i++;
 	}
-	
-	buttons.push_back(std::make_shared<CButton>(Point(pos.w / 2 - 32, 60 + SEL->getStartInfo()->playerInfos.size() * 30), AnimationPath::builtin("MuBchck"), CButton::tooltip(), [this](){
-		for (const auto& player : textinputs)
-		{
-			TResources resources = TResources();
-			int income = 100;
-			int growth = 100;
-			for (const auto& resource : player.second)
-			{
-				bool isIncome = int(resource.first) == Columns::INCOME;
-				bool isGrowth = int(resource.first) == Columns::GROWTH;
-				if(isIncome)
-					income = std::stoi(resource.second->getText());
-				else if(isGrowth)
-					growth = std::stoi(resource.second->getText());
-				else
-					resources[resource.first] = std::stoi(resource.second->getText());
-			}
-			GAME->server().setPlayerHandicap(player.first, Handicap{resources, income, growth});
-		}
-	    		
-		close();
-	}, EShortcut::GLOBAL_RETURN));
+
+	buttons.push_back(std::make_shared<CButton>(Point(pos.w / 2 - 32, 60 + SEL->getStartInfo()->playerInfos.size() * 30), AnimationPath::builtin("MuBchck"), CButton::tooltip(), [this](){ apply(); }, EShortcut::GLOBAL_RETURN));
 
 	updateShadow();
 	center();
+}
+
+void OptionsTab::HandicapWindow::buildInk()
+{
+	constexpr int MARGIN = 20;
+	constexpr int HEADER_Y = 76;
+	constexpr int ROWS_Y = 96;
+	constexpr int ROW_STEP = 34;
+	constexpr int ROW_HEIGHT = 28;
+	constexpr int NAME_WIDTH = 120;
+	constexpr int FIELD_WIDTH = 56;
+	constexpr int FIELD_STEP = 63;
+	constexpr int ICON = 18;
+
+	const JsonNode & style = InkLobby::popupStyle();
+	const auto & players = SEL->getStartInfo()->playerInfos;
+	const auto color = [&style](const std::string & key){ return WidgetLayout::color(style[key]["color"], Colors::WHITE); };
+	const int fieldsX = MARGIN + NAME_WIDTH;
+	pos.w = fieldsX + static_cast<int>(HANDICAP_COLUMNS.size()) * FIELD_STEP - (FIELD_STEP - FIELD_WIDTH) + MARGIN;
+	pos.h = ROWS_Y + static_cast<int>(players.size()) * ROW_STEP + 92;
+
+	inkParts.push_back(std::make_shared<InkPaper>(pos.dimensions()));
+	const auto title = InkLobby::popupLabel("title", Point(MARGIN, 14), ETextAlignment::TOPLEFT, InkLobby::text("handicap.title"));
+	inkParts.push_back(title);
+	inkParts.push_back(InkLobby::popupLabel("label", Point(MARGIN + static_cast<int>(title->getWidth()) + 14, 25), ETextAlignment::TOPLEFT, InkLobby::text("handicap.subtitle")));
+	inkParts.push_back(InkLobby::popupLabel("label", Point(MARGIN, HEADER_Y), ETextAlignment::CENTERLEFT, InkLobby::text("handicap.player")));
+
+	for(int j = 0; j < static_cast<int>(HANDICAP_COLUMNS.size()); ++j)
+	{
+		const int column = HANDICAP_COLUMNS[j];
+		const Point at(fieldsX + j * FIELD_STEP + FIELD_WIDTH / 2, HEADER_Y);
+		if(column == HandicapColumn::INCOME || column == HandicapColumn::GROWTH)
+			inkParts.push_back(InkLobby::popupLabel("label", at, ETextAlignment::CENTER, InkLobby::text(column == HandicapColumn::INCOME ? "handicap.income" : "handicap.growth")));
+		else if(auto image = ENGINE->renderHandler().loadImage(AnimationPath::builtin("RESOURCE"), column, 0, EImageBlitMode::COLORKEY))
+			inkParts.push_back(std::make_shared<CCoverImage>(image, Rect(at - Point(ICON / 2, ICON / 2), Point(ICON, ICON))));
+	}
+
+	int y = ROWS_Y;
+	for(const auto & [player, settings] : players)
+	{
+		inkParts.push_back(std::make_shared<TransparentFilledRectangle>(Rect(MARGIN - 6, y, pos.w - MARGIN * 2 + 12, ROW_HEIGHT), ColorRGBA(255, 255, 255, 10)));
+		inkParts.push_back(std::make_shared<TransparentFilledRectangle>(Rect(MARGIN - 6, y, 4, ROW_HEIGHT), InkLobby::playerColor(player)));
+		const std::string name = settings.name.empty() ? InkLobby::text(settings.isControlledByHuman() ? "player.human" : "player.ai") : settings.name;
+		inkParts.push_back(InkLobby::popupLabel("name", Point(MARGIN + 6, y + ROW_HEIGHT / 2), ETextAlignment::CENTERLEFT, name, NAME_WIDTH - 12));
+		for(int j = 0; j < static_cast<int>(HANDICAP_COLUMNS.size()); ++j)
+		{
+			const int column = HANDICAP_COLUMNS[j];
+			const bool percent = column == HandicapColumn::INCOME || column == HandicapColumn::GROWTH;
+			const Rect field(fieldsX + j * FIELD_STEP, y + 3, FIELD_WIDTH, ROW_HEIGHT - 6);
+			textinputbackgrounds.push_back(std::make_shared<TransparentFilledRectangle>(field, ColorRGBA(0, 0, 0, 115), color("line")));
+			addInput(player, column, Rect(field.x + 4, field.y + 2, field.w - (percent ? 20 : 8), field.h - 4), ETextAlignment::CENTER);
+			if(percent)
+				labels.push_back(InkLobby::popupLabel("label", Point(field.x + field.w - 5, field.center().y), ETextAlignment::CENTERRIGHT, "%"));
+		}
+		y += ROW_STEP;
+	}
+
+	inkParts.push_back(InkLobby::popupLabel("hint", Point(MARGIN, y + 14), ETextAlignment::CENTERLEFT, InkLobby::text("handicap.note")));
+	const int buttonsY = pos.h - 50;
+	buttons.push_back(InkLobby::popupButton("close", Point(pos.w - 38, 8), [this](){ close(); }, EShortcut::NONE));
+	buttons.push_back(InkLobby::popupButton("clear", Point(MARGIN, buttonsY), [this](){
+		for(const auto & player : textinputs)
+			for(const auto & [column, input] : player.second)
+				input->setText(static_cast<int>(column) >= HandicapColumn::INCOME ? "100" : "0");
+	}, EShortcut::NONE));
+	buttons.push_back(InkLobby::popupButton("cancel", Point(pos.w - MARGIN - 250, buttonsY), [this](){ close(); }, EShortcut::GLOBAL_CANCEL));
+	buttons.push_back(InkLobby::popupButton("confirm", Point(pos.w - MARGIN - 120, buttonsY), [this](){ apply(); }, EShortcut::GLOBAL_RETURN));
+	for(const auto & player : textinputs)
+		for(const auto & [column, input] : player.second)
+			input->removeFocus();
 }
 
 void OptionsTab::HandicapWindow::notFocusedClick()
@@ -950,9 +1072,196 @@ OptionsTab::SelectedBox::SelectedBox(Point position, PlayerSettings & playerSett
 	setPanningStep(pos.w);
 }
 
+OptionsTab::SelectedBox::SelectedBox(const JsonNode & node, PlayerSettings & playerSettings, SelType type)
+	: Scrollable(LCLICK | SHOW_POPUP, Point(), Orientation::HORIZONTAL)
+	, CPlayerSettingsHelper(playerSettings, type)
+{
+	OBJECT_CONSTRUCTION;
+	setRedrawParent(true);
+	const Rect area = WidgetLayout::rect(node["icon"], Rect());
+	addInkIcon(inkParts, node, area);
+	subtitle = WidgetLayout::label(node["name"], Point(), FONT_TINY, ETextAlignment::CENTER, Colors::WHITE, getName());
+	inkParts.push_back(subtitle);
+
+	pos = Rect(pos.topLeft() + area.topLeft(), area.dimensions());
+	setPanningStep(pos.w);
+}
+
+void OptionsTab::CPlayerSettingsHelper::addInkIcon(std::vector<std::shared_ptr<CIntObject>> & parts, const JsonNode & node, const Rect & area)
+{
+	const auto addImage = [&parts, &area](const JsonNode & path)
+	{
+		if(auto image = ENGINE->renderHandler().loadImage(ImagePath::fromJson(path), EImageBlitMode::COLORKEY))
+			parts.push_back(std::make_shared<CCoverImage>(image, area));
+	};
+
+	switch(selectionType)
+	{
+	case TOWN:
+		if(!playerSettings.castle.isValid())
+			return addImage(node[playerSettings.castle == FactionID::RANDOM ? "random" : "none"]);
+		if(auto image = ENGINE->renderHandler().loadImage(getImageName(true), static_cast<int>(getImageIndex(true)), 0, EImageBlitMode::COLORKEY))
+			parts.push_back(std::make_shared<CCoverImage>(image, area));
+		if(node["frame"].isString())
+			addImage(node["frame"]);
+		return;
+	case HERO:
+	{
+		if(!playerSettings.hero.isValid())
+			return addImage(node[playerSettings.hero == HeroTypeID::RANDOM ? "random" : "none"]);
+		const CHero * hero = (playerSettings.heroPortrait.isValid() ? playerSettings.heroPortrait : playerSettings.hero).toHeroType();
+		if(node["faceDir"].isString())
+			return InkLobby::addFace(parts, node, hero, area.topLeft());
+		if(auto image = ENGINE->renderHandler().loadImage(AnimationPath::builtin("PortraitsLarge"), hero->imageIndex, 0, EImageBlitMode::COLORKEY))
+			parts.push_back(std::make_shared<CCoverImage>(image, area));
+		return;
+	}
+	case BONUS:
+		switch(playerSettings.bonus)
+		{
+		case PlayerStartingBonus::ARTIFACT:
+			return addImage(node["artifact"]);
+		case PlayerStartingBonus::GOLD:
+			return addImage(node["gold"]);
+		case PlayerStartingBonus::RESOURCE:
+		{
+			const int resource = (*LIBRARY->townh)[playerSettings.getCastleValidated()]->town->primaryRes.getNum();
+			const auto & images = node["resources"].Vector();
+			// “木与矿”这类合在一起的写成灵木
+			return addImage(images.at(resource >= 0 && resource < static_cast<int>(images.size()) ? resource : 0));
+		}
+		default:
+			return addImage(node["random"]);
+		}
+	}
+}
+
+void OptionsTab::CPlayerSettingsHelper::fillInkCard(InkCard & card)
+{
+	if(selectionType == HERO && playerSettings.hero.isValid() && playerSettings.heroNameTextId.empty())
+		return card.showHero(*playerSettings.hero.toHeroType());
+	if(selectionType == TOWN && playerSettings.castle.isValid())
+		return card.showFaction(*playerSettings.castle.toFaction());
+
+	const JsonNode & icons = InkLobby::popupStyle()["icons"][selectionType == TOWN ? "town" : selectionType == HERO ? "hero" : "bonus"];
+	const auto icon = [this, &icons](InkCard::Parts & parts, const Rect & area){ addInkIcon(parts, icons, area); };
+	if(selectionType == HERO)
+		return card.showNote(icon, playerSettings.hero.isValid() ? getName() : InkLobby::text("pick.random"), std::string(), InkLobby::text("pick.random.hero"));
+	if(selectionType == TOWN)
+		return card.showNote(icon, InkLobby::text("pick.random"), std::string(), InkLobby::text("pick.random.town"));
+	switch(playerSettings.bonus)
+	{
+	case PlayerStartingBonus::ARTIFACT:
+		return card.showNote(icon, getName(), std::string(), InkLobby::text("pick.bonus.artifact"));
+	case PlayerStartingBonus::GOLD:
+		return card.showNote(icon, getName(), getSubtitle(), InkLobby::text("pick.bonus.gold"));
+	case PlayerStartingBonus::RESOURCE:
+		return card.showNote(icon, getName(), getSubtitle(), getDescription());
+	default:
+		return card.showNote(icon, InkLobby::text("pick.random"), std::string(), InkLobby::text("pick.random.bonus"));
+	}
+}
+
+void OptionsTab::openInkPicker(const PlayerColor & color, SelType type)
+{
+	const PlayerSettings & current = SEL->getStartInfo()->playerInfos.at(color);
+	const PlayerInfo & info = SEL->getPlayerInfo(color);
+	const auto & header = *SEL->getMapInfo()->mapHeader;
+	const JsonNode & style = InkLobby::popupStyle();
+	const std::string key = type == TOWN ? "town" : type == HERO ? "hero" : "bonus";
+
+	std::vector<InkChoice> choices;
+	std::vector<int> values;
+	int selected = 0;
+	const auto add = [&](const PlayerSettings & settings, int value, bool isCurrent, const std::string & name, const std::string & blocked)
+	{
+		// 格子和说明卡要用到很久以后，各留一份这一项的设定
+		const auto kept = std::make_shared<PlayerSettings>(settings);
+		InkChoice choice;
+		choice.blocked = blocked;
+		choice.name = name.empty() ? CPlayerSettingsHelper(*kept, type).getName() : name;
+		choice.icon = [kept, type, &style, key](InkCard::Parts & parts, const Rect & area){ CPlayerSettingsHelper(*kept, type).addInkIcon(parts, style["icons"][key], area); };
+		choice.card = [kept, type](InkCard & card){ CPlayerSettingsHelper(*kept, type).fillInkCard(card); };
+		if(isCurrent)
+			selected = static_cast<int>(choices.size());
+		choices.push_back(choice);
+		values.push_back(value);
+	};
+
+	const std::string randomName = InkLobby::text("pick.random");
+	LobbyChangePlayerOption::EWhat what = LobbyChangePlayerOption::TOWN_ID;
+	switch(type)
+	{
+	case TOWN:
+	{
+		PlayerSettings settings;
+		settings.castle = FactionID::RANDOM;
+		add(settings, settings.castle.getNum(), !current.castle.isValid(), randomName, "");
+		for(const auto & faction : info.allowedFactions)
+		{
+			settings.castle = faction;
+			add(settings, faction.getNum(), faction == current.castle, "", "");
+		}
+		break;
+	}
+	case HERO:
+	{
+		what = LobbyChangePlayerOption::HERO_ID;
+		PlayerSettings settings;
+		settings.castle = current.castle;
+		settings.hero = HeroTypeID::RANDOM;
+		add(settings, settings.hero.getNum(), !current.hero.isValid(), randomName, "");
+
+		std::set<HeroTypeID> taken;
+		for(const auto & [other, player] : SEL->getStartInfo()->playerInfos)
+			if(other != color && player.hero.isValid())
+				taken.insert(player.hero);
+		std::set<HeroTypeID> reserved;
+		for(const auto & disposed : header.disposedHeroes)
+			if(!disposed.players.count(color))
+				reserved.insert(disposed.heroId);
+		for(const auto & hero : header.allowedHeroes)
+		{
+			if(hero.toHeroType()->heroClass->faction != current.castle || reserved.count(hero))
+				continue;
+			settings.hero = hero;
+			add(settings, hero.getNum(), hero == current.hero, "", taken.count(hero) ? InkLobby::text("pick.taken") : "");
+		}
+		break;
+	}
+	case BONUS:
+	{
+		what = LobbyChangePlayerOption::BONUS_ID;
+		PlayerSettings settings = current;
+		std::vector<PlayerStartingBonus> bonuses = {PlayerStartingBonus::RANDOM};
+		if(current.hero != HeroTypeID::NONE || !info.heroesNames.empty())
+			bonuses.push_back(PlayerStartingBonus::ARTIFACT);
+		bonuses.push_back(PlayerStartingBonus::GOLD);
+		if(current.castle.isValid())
+			bonuses.push_back(PlayerStartingBonus::RESOURCE);
+		for(const auto & bonus : bonuses)
+		{
+			settings.bonus = bonus;
+			add(settings, static_cast<int>(bonus), bonus == current.bonus, bonus == PlayerStartingBonus::RANDOM ? randomName : "", "");
+		}
+		break;
+	}
+	}
+
+	const std::string owner = current.name.empty() ? InkLobby::text(current.isControlledByHuman() ? "player.human" : "player.ai") : current.name;
+	const std::string subtitle = type == HERO && current.castle.isValid() ? owner + " · " + current.castle.toFaction()->getNameTranslated() : owner;
+	const int initial = values.at(selected);
+	ENGINE->windows().createAndPushWindow<InkPicker>(style["picker"][type == BONUS ? "bonus" : "list"], InkLobby::text("pick.title." + key), subtitle, choices, selected, [values, initial, what, color](int index)
+	{
+		if(values.at(index) != initial)
+			GAME->server().setPlayerOption(what, values.at(index), color);
+	});
+}
+
 void OptionsTab::SelectedBox::update()
 {
-	image->setFrame(getImageIndex());
+	if(image)
+		image->setFrame(getImageIndex());
 	subtitle->setText(getName());
 }
 
@@ -964,7 +1273,12 @@ void OptionsTab::SelectedBox::showPopupWindow(const Point & cursorPosition)
 	if(playerSettings.hero == HeroTypeID::NONE && !SEL->getPlayerInfo(playerSettings.color).hasCustomMainHero() && CPlayerSettingsHelper::selectionType == HERO)
 		return;
 
-	if(settings["general"]["enableUiEnhancements"].Bool() && CPlayerSettingsHelper::selectionType == HERO && playerSettings.hero.isValid() && playerSettings.heroNameTextId.empty())
+	if(!inkNewLayout(SEL->screenType).isNull())
+	{
+		const bool note = CPlayerSettingsHelper::selectionType == BONUS || (CPlayerSettingsHelper::selectionType == HERO ? !playerSettings.hero.isValid() : !playerSettings.castle.isValid());
+		ENGINE->windows().createAndPushWindow<InkCardPopup>(note ? 260 : 340, [this](InkCard & card){ fillInkCard(card); });
+	}
+	else if(settings["general"]["enableUiEnhancements"].Bool() && CPlayerSettingsHelper::selectionType == HERO && playerSettings.hero.isValid() && playerSettings.heroNameTextId.empty())
 		ENGINE->windows().createAndPushWindow<CHeroOverview>(playerSettings.hero);
 	else
 		ENGINE->windows().createAndPushWindow<CPlayerOptionTooltipBox>(*this);
@@ -991,7 +1305,10 @@ void OptionsTab::SelectedBox::clickReleased(const Point & cursorPosition)
 		return;
 
 	ENGINE->input().hapticFeedback();
-	ENGINE->windows().createAndPushWindow<SelectionWindow>(playerSettings.color, selectionType);
+	if(!inkNewLayout(SEL->screenType).isNull())
+		openInkPicker(playerSettings.color, selectionType);
+	else
+		ENGINE->windows().createAndPushWindow<SelectionWindow>(playerSettings.color, selectionType);
 }
 
 void OptionsTab::SelectedBox::scrollBy(int distance)
@@ -1071,46 +1388,14 @@ OptionsTab::PlayerOptionsEntry::PlayerOptionsEntry(const PlayerSettings & S, con
 
 	labelWhoCanPlay = std::make_shared<CMultiLineLabel>(Rect(6, 21, 45, 26), EFonts::FONT_TINY, ETextAlignment::CENTER, textColor, GAME->translator().translate("core.arraytxt", 206 + whoCanPlay));
 
-	auto hasHandicap = [this](){ return s->handicap.startBonus.empty() && s->handicap.percentIncome == 100 && s->handicap.percentGrowth == 100; };
-	std::string labelHandicapText = hasHandicap() ? LIBRARY->generaltexth->translate("core.arraytxt.210") : MetaString::createFromTextID("vcmi.lobby.handicap").toString(&GAME->translator());
+	std::string labelHandicapText = !hasHandicap(*s) ? LIBRARY->generaltexth->translate("core.arraytxt.210") : MetaString::createFromTextID("vcmi.lobby.handicap").toString(&GAME->translator());
 	labelHandicap = std::make_shared<CMultiLineLabel>(Rect(55, 23, 46, 24), EFonts::FONT_TINY, ETextAlignment::CENTER, textColor, labelHandicapText);
 	handicap = std::make_shared<LRClickableArea>(Rect(53, 23, 50, 24), [](){
 		if(!GAME->server().isHost())
 			return;
 		
 		ENGINE->windows().createAndPushWindow<HandicapWindow>();
-	}, [this, hasHandicap](){
-		if(hasHandicap())
-			CRClickPopup::createAndPush(MetaString::createFromTextID("core.help.124.help").toString(&GAME->translator()));
-		else
-		{
-			auto str = MetaString::createFromTextID("vcmi.lobby.handicap");
-			str.appendRawString(":\n");
-			for(auto & res : LIBRARY->resourceTypeHandler->getAllObjects())
-				if(s->handicap.startBonus[res] != 0)
-				{
-					str.appendRawString("\n");
-					str.appendName(res);
-					str.appendRawString(": ");
-					str.appendRawString(std::to_string(s->handicap.startBonus[res]));
-				}
-			if(s->handicap.percentIncome != 100)
-			{
-				str.appendRawString("\n");
-				str.appendTextID("core.jktext.32");
-				str.appendRawString(": ");
-				str.appendRawString(std::to_string(s->handicap.percentIncome) + "%");
-			}
-			if(s->handicap.percentGrowth != 100)
-			{
-				str.appendRawString("\n");
-				str.appendTextID("core.genrltxt.194");
-				str.appendRawString(": ");
-				str.appendRawString(std::to_string(s->handicap.percentGrowth) + "%");
-			}
-			CRClickPopup::createAndPush(str.toString(&GAME->translator()));
-		}
-	});
+	}, [this](){ showHandicapPopup(*s); });
 
 	if(SEL->screenType == ESelectionScreen::newGame)
 	{
@@ -1141,6 +1426,177 @@ OptionsTab::PlayerOptionsEntry::PlayerOptionsEntry(const PlayerSettings & S, con
 	town = std::make_shared<SelectedBox>(Point(119, 2), *s, TOWN);
 	hero = std::make_shared<SelectedBox>(Point(195, 2), *s, HERO);
 	bonus = std::make_shared<SelectedBox>(Point(271, 2), *s, BONUS);
+}
+
+bool OptionsTab::hasHandicap(const PlayerSettings & settings)
+{
+	return !settings.handicap.startBonus.empty() || settings.handicap.percentIncome != 100 || settings.handicap.percentGrowth != 100;
+}
+
+std::vector<std::string> OptionsTab::handicapItems(const PlayerSettings & settings)
+{
+	std::vector<std::string> result;
+	for(const auto & res : LIBRARY->resourceTypeHandler->getAllObjects())
+		if(const int amount = settings.handicap.startBonus[res])
+			result.push_back(res.toResource()->getNameTranslated() + (amount > 0 ? " +" : " ") + std::to_string(amount));
+	if(settings.handicap.percentIncome != 100)
+		result.push_back(InkLobby::text("handicap.income") + " " + std::to_string(settings.handicap.percentIncome) + "%");
+	if(settings.handicap.percentGrowth != 100)
+		result.push_back(InkLobby::text("handicap.growth") + " " + std::to_string(settings.handicap.percentGrowth) + "%");
+	return result;
+}
+
+std::string OptionsTab::handicapSummary(const PlayerSettings & settings)
+{
+	const auto items = handicapItems(settings);
+	if(items.empty())
+		return InkLobby::text("player.noHandicap");
+	return InkLobby::format("player.handicap", {items.size() == 1 ? items.front() : InkLobby::format("player.handicapCount", {std::to_string(items.size())})});
+}
+
+void OptionsTab::showHandicapPopup(const PlayerSettings & settings)
+{
+	if(InkLobby::popupStyle().isStruct())
+	{
+		const auto items = handicapItems(settings);
+		CRClickPopup::createAndPush("{" + InkLobby::text("handicap.title") + "}\n\n" + (items.empty() ? InkLobby::text("handicap.none") : boost::algorithm::join(items, "\n")));
+		return;
+	}
+
+	if(!hasHandicap(settings))
+	{
+		CRClickPopup::createAndPush(MetaString::createFromTextID("core.help.124.help").toString(&GAME->translator()));
+		return;
+	}
+	auto str = MetaString::createFromTextID("vcmi.lobby.handicap");
+	str.appendRawString(":\n");
+	for(auto & res : LIBRARY->resourceTypeHandler->getAllObjects())
+		if(settings.handicap.startBonus[res] != 0)
+		{
+			str.appendRawString("\n");
+			str.appendName(res);
+			str.appendRawString(": ");
+			str.appendRawString(std::to_string(settings.handicap.startBonus[res]));
+		}
+	if(settings.handicap.percentIncome != 100)
+	{
+		str.appendRawString("\n");
+		str.appendTextID("core.jktext.32");
+		str.appendRawString(": ");
+		str.appendRawString(std::to_string(settings.handicap.percentIncome) + "%");
+	}
+	if(settings.handicap.percentGrowth != 100)
+	{
+		str.appendRawString("\n");
+		str.appendTextID("core.genrltxt.194");
+		str.appendRawString(": ");
+		str.appendRawString(std::to_string(settings.handicap.percentGrowth) + "%");
+	}
+	CRClickPopup::createAndPush(str.toString(&GAME->translator()));
+}
+
+OptionsTab::InkPlayerEntry::InkPlayerEntry(const JsonNode & layout, const Point & position, const PlayerSettings & settings, const OptionsTab & parentTab)
+	: CIntObject(0, position)
+	, parentTab(parentTab)
+	, playerSettings(std::make_unique<PlayerSettings>(settings))
+{
+	OBJECT_CONSTRUCTION;
+	setRedrawParent(true);
+
+	const PlayerInfo info = SEL->getPlayerInfo(settings.color);
+	const bool human = settings.isControlledByHuman();
+	const bool foreignPlayer = GAME->server().isGuest() && !GAME->server().isMyColor(settings.color);
+	// 联网时只有自己那家算“本机”，别人标“东家”或“来客”；热座的真人都在本机
+	const bool local = human && (!isNetworkLobby() || GAME->server().isMyColor(settings.color));
+	const auto styled = [human](const JsonNode & node){ return WidgetLayout::color(node[human && !node["localColor"].isNull() ? "localColor" : "color"], Colors::WHITE); };
+
+	parts.push_back(std::make_shared<CPicture>(ImagePath::fromJson(layout[local ? "localBackground" : "background"]), Point()));
+	pos.w = parts.back()->pos.w;
+	pos.h = parts.back()->pos.h;
+
+	const AnimationPath bar = AnimationPath::fromJson(layout["bars"].Vector().at(settings.color.getNum()));
+	if(info.canHumanPlay)
+	{
+		auto flag = std::make_shared<CButton>(Point(), bar, CButton::tooltip("", InkLobby::text("player.flag")), [this](){ this->parentTab.onSetPlayerClicked(*playerSettings); });
+		flag->setHoverable(true);
+		flag->setRedrawParent(true);
+		flag->block(GAME->server().isGuest());
+		parts.push_back(flag);
+	}
+	else
+		parts.push_back(std::make_shared<CAnimImage>(bar, 0));
+
+	const JsonNode & nameNode = layout["name"];
+	if(human && !GAME->server().isGuest())
+	{
+		nameEdit = std::make_shared<CTextInputWithConfirm>(WidgetLayout::rect(layout["nameEdit"], Rect()), WidgetLayout::font(nameNode["font"], FONT_SMALL), ETextAlignment::CENTERLEFT,
+			settings.name, false, [this](){ updateName(); });
+		nameEdit->setColor(styled(nameNode));
+	}
+	else
+	{
+		auto label = WidgetLayout::label(nameNode, Point(), FONT_SMALL, ETextAlignment::TOPLEFT, Colors::WHITE, settings.name);
+		label->color = styled(nameNode);
+		parts.push_back(label);
+	}
+
+	const JsonNode & whoNode = layout["who"];
+	auto who = WidgetLayout::label(whoNode, Point(), FONT_TINY, ETextAlignment::TOPLEFT, Colors::WHITE, InkLobby::text(human ? "player.human" : (info.canHumanPlay && !isLobbyGuest() ? "player.either" : "player.ai")));
+	who->color = styled(whoNode);
+	parts.push_back(who);
+	const JsonNode & tag = layout["local"][local ? "image" : (GAME->server().isClientColor(GAME->server().hostClientId, settings.color) ? "host" : "guest")];
+	if(human && tag.isString())
+		parts.push_back(std::make_shared<CPicture>(ImagePath::fromJson(tag),
+			WidgetLayout::point(whoNode, Point()) + Point(static_cast<int>(who->getWidth() + layout["local"]["dx"].Integer()), static_cast<int>(layout["local"]["dy"].Integer()))));
+
+	const JsonNode & handicapNode = layout["handicap"];
+	const bool handicapped = hasHandicap(settings);
+	auto handicap = WidgetLayout::label(handicapNode, Point(), FONT_TINY, ETextAlignment::TOPLEFT, Colors::WHITE, handicapSummary(settings));
+	if(handicapped)
+		handicap->color = WidgetLayout::color(handicapNode["activeColor"], Colors::WHITE);
+	parts.push_back(handicap);
+	parts.push_back(std::make_shared<LRClickableArea>(WidgetLayout::rect(handicapNode, Rect()), []()
+	{
+		if(GAME->server().isHost())
+			ENGINE->windows().createAndPushWindow<HandicapWindow>();
+	}, [this](){ showHandicapPopup(*playerSettings); }));
+
+	// 图内写死的宗门、修士换不了，不露箭头（同 PlayerOptionsEntry::hideUnavailableButtons）
+	addColumn(layout, "town", TOWN, !foreignPlayer && (info.allowedFactions.size() >= 2 || info.isFactionRandom), 132);
+	addColumn(layout, "hero", HERO, !foreignPlayer && info.defaultHero() == HeroTypeID::RANDOM && settings.castle.isValid(), 148);
+	addColumn(layout, "bonus", BONUS, !foreignPlayer, 164);
+}
+
+void OptionsTab::InkPlayerEntry::addColumn(const JsonNode & layout, const std::string & key, SelType type, bool changeable, int helpIndex)
+{
+	const JsonNode & node = layout[key];
+	parts.push_back(std::make_shared<SelectedBox>(node, *playerSettings, type));
+	// 续局时宗门、修士、开局奖励都已定下
+	if(!changeable || SEL->screenType != ESelectionScreen::newGame)
+		return;
+	const auto option = type == TOWN ? LobbyChangePlayerOption::TOWN : (type == HERO ? LobbyChangePlayerOption::HERO : LobbyChangePlayerOption::BONUS);
+	for(const bool left : {true, false})
+	{
+		const std::string side = left ? "left" : "right";
+		auto arrow = std::make_shared<CButton>(WidgetLayout::point(node[side], Point()), AnimationPath::fromJson(layout["arrows"][side]), LIBRARY->generaltexth->zelp[helpIndex + (left ? 0 : 1)],
+			[option, left, color = playerSettings->color](){ GAME->server().setPlayerOption(option, left ? -1 : 1, color); });
+		arrow->setHoverable(true);
+		arrow->setRedrawParent(true);
+		parts.push_back(arrow);
+	}
+}
+
+void OptionsTab::InkPlayerEntry::updateName()
+{
+	const std::string name = nameEdit->getText();
+	if(name == playerSettings->name)
+		return;
+	GAME->server().setPlayerName(playerSettings->color, name);
+	if(GAME->server().isMyColor(playerSettings->color))
+	{
+		Settings stored = ::settings.write["general"]["playerName"];
+		stored->String() = name;
+	}
 }
 
 void OptionsTab::PlayerOptionsEntry::updateName() {

@@ -11,10 +11,13 @@
 #include "StdInc.h"
 #include "BattleOnlyModeTab.h"
 #include "CLobbyScreen.h"
+#include "InkLobbyPopups.h"
+#include "InkLobbyWidgets.h"
 
 #include "../CServerHandler.h"
 #include "../GameEngine.h"
 #include "../GameInstance.h"
+#include "../adventureMap/InkHud.h"
 
 #include "render/IRenderHandler.h"
 #include "render/CAnimation.h"
@@ -29,11 +32,13 @@
 #include "../widgets/CTextInput.h"
 #include "../widgets/Images.h"
 #include "../widgets/CComponent.h"
+#include "../widgets/MiscWidgets.h"
+#include "../widgets/WidgetLayout.h"
 #include "../windows/GUIClasses.h"
-#include "../windows/CHeroOverview.h"
 #include "../windows/CCreatureWindow.h"
 #include "../windows/InfoWindows.h"
 
+#include "../../lib/BattleFieldHandler.h"
 #include "../../lib/CConfigHandler.h"
 #include "../../lib/GameLibrary.h"
 #include "../../lib/gameState/CGameState.h"
@@ -43,6 +48,8 @@
 #include "../../lib/CRandomGenerator.h"
 #include "../../lib/CSkillHandler.h"
 #include "../../lib/callback/EditorCallback.h"
+#include "../../lib/cultivation/CultivationLogic.h"
+#include "../../lib/cultivation/CultivationRules.h"
 #include "../../lib/entities/hero/CHero.h"
 #include "../../lib/entities/hero/CHeroClass.h"
 #include "../../lib/entities/hero/CHeroHandler.h"
@@ -96,6 +103,32 @@ BattleOnlyModeTab::BattleOnlyModeTab()
 
 	init();
 
+	if(const JsonNode & ink = inkNewLayout(SEL->screenType); !ink.isNull())
+	{
+		// 水墨开局大厅：占满整窗，各件都按窗口坐标摆；页图不透明，整页重画不会叠深
+		inkLayout = &ink["battle"];
+		pos.w = parent->pos.w;
+		pos.h = parent->pos.h;
+		backgroundImage = InkLobby::picture((*inkLayout)["page"]);
+		const auto button = [this](const std::string & key, const std::function<void()> & callback)
+		{
+			const JsonNode & node = (*inkLayout)[key];
+			auto result = std::make_shared<CButton>(WidgetLayout::point(node, Point()), AnimationPath::fromJson(node["image"]), CButton::tooltipLocalized("vcmi.inkLobby.battle." + key), callback);
+			result->setHoverable(true);
+			return result;
+		};
+		battlefieldSelector = button("terrain", [this](){ selectTerrain(); });
+		buttonReset = button("reset", [this](){ reset(); });
+		const auto & cards = (*inkLayout)["cards"].Vector();
+		heroSelector1 = std::make_shared<BattleOnlyModeHeroSelector>(0, *this, WidgetLayout::point(cards.at(0), Point()));
+		heroSelector2 = std::make_shared<BattleOnlyModeHeroSelector>(1, *this, WidgetLayout::point(cards.at(1), Point()));
+		// 联网时战场和上面那方由东家定，来客只摆自己那一方
+		battlefieldSelector->block(isLobbyGuest());
+		heroSelector1->setInputEnabled(!isLobbyGuest());
+		onChange();
+		return;
+	}
+
 	backgroundImage = std::make_shared<CPicture>(ImagePath::builtin("AdventureOptionsBackgroundClear"), 0, 6);
 	title = std::make_shared<CLabel>(220, 35, FONT_BIG, ETextAlignment::CENTER, Colors::YELLOW, LIBRARY->generaltexth->translate("vcmi.lobby.battleOnlyMode"));
 	subTitle = std::make_shared<CMultiLineLabel>(Rect(55, 40, 333, 40), FONT_SMALL, ETextAlignment::BOTTOMCENTER, Colors::WHITE, LIBRARY->generaltexth->translate("vcmi.lobby.battleOnlyModeSubTitle"));
@@ -113,6 +146,16 @@ BattleOnlyModeTab::BattleOnlyModeTab()
 	onChange();
 }
 
+std::string BattleOnlyModeTab::sideName(int side)
+{
+	// 联网时上面那方是东家、下面那方是来客，写各自的名字；来客还没到、单人时照写“我方”“敌方 · 电脑”
+	if(isNetworkLobby())
+		for(const auto & [id, player] : GAME->server().playerNames)
+			if((player.connection == GAME->server().hostClientId) == (side == 0))
+				return InkLobby::format(side == 0 ? "battle.side.host" : "battle.side.guest", {player.name});
+	return InkLobby::text("battle.side." + std::to_string(side));
+}
+
 void BattleOnlyModeTab::reset()
 {
 	if(GAME->server().isHost())
@@ -126,10 +169,10 @@ void BattleOnlyModeTab::reset()
 		startInfo->spellBook[0] = true;
 		startInfo->warMachines[0] = false;
 		startInfo->spells[0].clear();
-		for(size_t i=0; i<GameConstants::ARMY_SIZE; i++)
-			heroSelector1->selectedArmyInput.at(i)->disable();
-		for(size_t i=0; i<8; i++)
-			heroSelector1->selectedSecSkillInput.at(i)->disable();
+		for(const auto & input : heroSelector1->selectedArmyInput)
+			input->disable();
+		for(const auto & input : heroSelector1->selectedSecSkillInput)
+			input->disable();
 	}
 	startInfo->selectedHero[1] = HeroTypeID::NONE;
 	startInfo->selectedArmy[1].fill(CStackBasicDescriptor(CreatureID::NONE, 1));
@@ -138,13 +181,63 @@ void BattleOnlyModeTab::reset()
 	startInfo->spellBook[1] = true;
 	startInfo->warMachines[1] = false;
 	startInfo->spells[1].clear();
-	for(size_t i=0; i<8; i++)
-		heroSelector2->selectedSecSkillInput.at(i)->disable();
+	for(const auto & input : heroSelector2->selectedSecSkillInput)
+		input->disable();
 	onChange();
+}
+
+/// 名册右边说明卡里正文最多几行
+static constexpr int NOTE_LINES = 14;
+
+/// 水墨名册里“空着”的那一格
+static InkChoice emptyChoice(const std::string & key)
+{
+	InkChoice choice;
+	choice.name = InkLobby::text("battle.empty");
+	choice.icon = InkCard::imagePainter(InkLobby::popupStyle()["icons"]["empty"]);
+	choice.card = [icon = choice.icon, name = choice.name, key](InkCard & card){ card.showNote(icon, name, std::string(), InkLobby::text("battle.empty." + key)); };
+	return choice;
+}
+
+/// 地形贴图里平整的那一块在第几帧
+static int flatTerrainFrame(const TerrainType & terrain)
+{
+	for(const auto & pattern : LIBRARY->terviewh->getTerrainViewPatterns(terrain.getId()))
+		if(pattern[0].id == "n1")
+			return pattern[0].mapping[0].first;
+	return 0;
+}
+
+void BattleOnlyModeTab::openInkTerrains()
+{
+	std::vector<InkChoice> choices;
+	std::vector<std::pair<TerrainId, FactionID>> fields;
+	int selected = 0;
+	const auto add = [&](TerrainId terrain, FactionID town, const std::string & name, const InkCard::IconPainter & icon, const std::string & kind)
+	{
+		if(terrain == startInfo->selectedTerrain && town == startInfo->selectedTown)
+			selected = static_cast<int>(choices.size());
+		choices.push_back({name, "", icon, [image = getBattlefieldImage(terrain, town), name, kind](InkCard & card){ card.showScene(image, name, InkLobby::text(kind)); }, {}});
+		fields.emplace_back(terrain, town);
+	};
+	for(const auto & terrain : LIBRARY->terrainTypeHandler->objects)
+		if(terrain->isPassable())
+			add(terrain->getId(), FactionID::ANY, terrain->getNameTranslated(), InkCard::iconPainter(terrain->tilesFilename, flatTerrainFrame(*terrain)), "battle.terrain.open");
+	for(const auto & faction : LIBRARY->townh->getDefaultAllowed())
+		add(TerrainId::NONE, faction, faction.toFaction()->getNameTranslated(), InkCard::iconPainter(AnimationPath::builtin("ITPT"), faction.toFaction()->town->clientInfo.icons[true][false]), "battle.terrain.siege");
+
+	ENGINE->windows().createAndPushWindow<InkPicker>(InkLobby::popupStyle()["picker"]["list"], InkLobby::text("battle.terrain.hover"), "", std::move(choices), selected, [this, fields](int index)
+	{
+		std::tie(startInfo->selectedTerrain, startInfo->selectedTown) = fields[index];
+		onChange();
+	});
 }
 
 void BattleOnlyModeTab::selectTerrain()
 {
+	if(inkLayout)
+		return openInkTerrains();
+
 	std::vector<std::string> texts;
 	std::vector<std::shared_ptr<IImage>> images;
 
@@ -214,18 +307,28 @@ void BattleOnlyModeTab::onChange()
 void BattleOnlyModeTab::update()
 {
 	setTerrainButtonText();
-	setStartButtonEnabled();
+	// 阵容同步随时会到；开着别的页时主键归那一页管，别在这里改
+	if(static_cast<CLobbyScreen *>(parent)->curTab.get() == this)
+		setStartButtonEnabled();
 	
-	heroSelector1->setHeroIcon();
-	heroSelector1->setCreatureIcons();
-	heroSelector1->setSecSkillIcons();
-	heroSelector1->setArtifactIcons();
+	if(inkLayout)
+	{
+		heroSelector1->updateInk();
+		heroSelector2->updateInk();
+		static_cast<CLobbyScreen *>(parent)->card->setBattleField(getBattlefieldName(), getBattlefieldImage(startInfo->selectedTerrain, startInfo->selectedTown));
+	}
+	else
+	{
+		for(const auto & selector : {heroSelector1, heroSelector2})
+		{
+			selector->setHeroIcon();
+			selector->setCreatureIcons();
+			selector->setSecSkillIcons();
+			selector->setArtifactIcons();
+		}
+	}
 	heroSelector1->spellBook->setSelectedSilent(startInfo->spellBook[0]);
 	heroSelector1->warMachines->setSelectedSilent(startInfo->warMachines[0]);
-	heroSelector2->setHeroIcon();
-	heroSelector2->setCreatureIcons();
-	heroSelector2->setSecSkillIcons();
-	heroSelector2->setArtifactIcons();
 	heroSelector2->spellBook->setSelectedSilent(startInfo->spellBook[1]);
 	heroSelector2->warMachines->setSelectedSilent(startInfo->warMachines[1]);
 	redraw();
@@ -243,9 +346,44 @@ void BattleOnlyModeTab::applyStartInfo(std::shared_ptr<BattleOnlyModeStartInfo> 
 	update();
 }
 
+void BattleOnlyModeTab::refreshSides()
+{
+	if(!inkLayout)
+		return;
+	heroSelector1->updateInk();
+	heroSelector2->updateInk();
+	redraw();
+}
+
+std::string BattleOnlyModeTab::getBattlefieldName() const
+{
+	return startInfo->selectedTerrain != TerrainId::NONE ? startInfo->selectedTerrain.toEntity(LIBRARY)->getNameTranslated() : startInfo->selectedTown.toEntity(LIBRARY)->getNameTranslated();
+}
+
+ImagePath BattleOnlyModeTab::getBattlefieldImage(TerrainId terrain, FactionID town)
+{
+	if(terrain != TerrainId::NONE)
+	{
+		const auto & fields = LIBRARY->terrainTypeHandler->getById(terrain)->battleFields;
+		return fields.empty() ? ImagePath() : fields.front().getInfo()->graphics;
+	}
+	// 攻山：那家宗门的攻城战场，图名同 BattleSiegeController::getBattleBackgroundName
+	if(!town.isValid())
+		return {};
+	const auto & prefixes = town.toFaction()->town->clientInfo.siegePrefix;
+	const auto it = prefixes.find(MapLayerId::SURFACE);
+	return it == prefixes.end() ? ImagePath() : ImagePath::builtinTODO(it->second + "BACK.BMP");
+}
+
 void BattleOnlyModeTab::setTerrainButtonText()
 {
-	battlefieldSelector->setTextOverlay(LIBRARY->generaltexth->translate("vcmi.lobby.battleOnlyModeBattlefield") + ":   " + (startInfo->selectedTerrain != TerrainId::NONE ? startInfo->selectedTerrain.toEntity(LIBRARY)->getNameTranslated() : startInfo->selectedTown.toEntity(LIBRARY)->getNameTranslated()), EFonts::FONT_SMALL, disabledColor);
+	if(inkLayout)
+	{
+		const JsonNode & node = (*inkLayout)["terrain"];
+		battlefieldSelector->setTextOverlay(getBattlefieldName(), WidgetLayout::font(node["font"], FONT_SMALL), WidgetLayout::color(node["color"], Colors::WHITE));
+		return;
+	}
+	battlefieldSelector->setTextOverlay(LIBRARY->generaltexth->translate("vcmi.lobby.battleOnlyModeBattlefield") + ":   " + getBattlefieldName(), EFonts::FONT_SMALL, disabledColor);
 }
 
 void BattleOnlyModeTab::setStartButtonEnabled()
@@ -284,6 +422,12 @@ BattleOnlyModeHeroSelector::BattleOnlyModeHeroSelector(int id, BattleOnlyModeTab
 	pos.x += position.x;
 	pos.y += position.y;
 
+	if(owner.inkLayout)
+	{
+		buildInk();
+		return;
+	}
+
 	backgroundImage = std::make_shared<CPicture>(ImagePath::builtin("heroSlotsBlue"), Point(3, 4));
 
 	for(size_t i=0; i<GameConstants::PRIMARY_SKILLS; i++)
@@ -296,10 +440,7 @@ BattleOnlyModeHeroSelector::BattleOnlyModeHeroSelector(int id, BattleOnlyModeTab
 		primSkillsInput.back()->setColor(id == 1 ? Colors::WHITE : owner.disabledColor);
 		primSkillsInput.back()->setFilterNumber(0, 100);
 		primSkillsInput.back()->setText("0");
-		primSkillsInput.back()->setCallback([this, i, id](const std::string & text){
-			owner.startInfo->primSkillLevel[id][i] = std::stoi(primSkillsInput[i]->getText());
-			owner.onChange();
-		});
+		primSkillsInput.back()->setCallback([this, i](const std::string & text){ setPrimarySkill(i, std::stoi(text)); });
 	}
 
 	creatureImage.resize(GameConstants::ARMY_SIZE);
@@ -309,16 +450,7 @@ BattleOnlyModeHeroSelector::BattleOnlyModeHeroSelector(int id, BattleOnlyModeTab
 		selectedArmyInput.back()->setColor(id == 1 ? Colors::WHITE : owner.disabledColor);
 		selectedArmyInput.back()->setFilterNumber(0, 10000000, 3);
 		selectedArmyInput.back()->setText("1");
-		selectedArmyInput.back()->setCallback([this, i, id](const std::string & text){
-			if(owner.startInfo->selectedArmy[id][i].getId() != CreatureID::NONE)
-			{
-				owner.startInfo->selectedArmy[id][i].setCount(TextOperations::parseMetric<int>(text));
-				owner.onChange();
-				selectedArmyInput[i]->enable();
-			}
-			else
-				selectedArmyInput[i]->disable();
-		});
+		selectedArmyInput.back()->setCallback([this, i](const std::string & text){ setUnitCount(i, text); });
 	}
 
 	for(size_t i=0; i<8; i++)
@@ -350,12 +482,7 @@ BattleOnlyModeHeroSelector::BattleOnlyModeHeroSelector(int id, BattleOnlyModeTab
 	tmpIcon->scaleTo(Point(16, 16), EScalingAlgorithm::NEAREST);
 	addIcon.push_back(std::make_shared<CPicture>(tmpIcon, Point(220, 32)));
 	addIcon.back()->addLClickCallback([this](){ manageSpells(); });
-	addIcon.back()->addRClickCallback([this, id](){
-		std::vector<std::shared_ptr<CComponent>> comps;
-		for(auto & spell : owner.startInfo->spells[id])
-			comps.push_back(std::make_shared<CComponent>(ComponentType::SPELL, spell, std::nullopt, CComponent::ESize::large));
-		CRClickPopup::createAndPush(LIBRARY->generaltexth->translate("artifact.core.spellBook.name"), comps);
-	});
+	addIcon.back()->addRClickCallback([this](){ showSpells(); });
 
 	spellBook = std::make_shared<CToggleButton>(Point(235, 31), AnimationPath::builtin("lobby/checkboxSmall"), CButton::tooltip(), [this, id](bool enabled){
 		owner.startInfo->spellBook[id] = enabled;
@@ -381,17 +508,68 @@ BattleOnlyModeHeroSelector::BattleOnlyModeHeroSelector(int id, BattleOnlyModeTab
 	setArtifactIcons();
 }
 
+void BattleOnlyModeHeroSelector::openInkPicker(const std::string & key, std::vector<InkChoice> choices, int selected, const std::function<void(int)> & apply)
+{
+	choices.insert(choices.begin(), emptyChoice(key));
+	ENGINE->windows().createAndPushWindow<InkPicker>(InkLobby::popupStyle()["picker"]["list"], InkLobby::text("battle.pick." + key), BattleOnlyModeTab::sideName(id),
+		std::move(choices), selected, apply);
+}
+
+void BattleOnlyModeHeroSelector::openInkSpells(const std::vector<SpellID> & spells)
+{
+	auto & known = owner.startInfo->spells[id];
+	std::vector<InkChoice> choices;
+	std::set<int> picked;
+	for(const auto & spellId : spells)
+	{
+		const auto * spell = spellId.toSpell();
+		const auto icon = InkCard::iconPainter(AnimationPath::builtin("SPELLBON"), spell->getIconIndex());
+		if(vstd::contains(known, spellId))
+			picked.insert(static_cast<int>(choices.size()));
+		choices.push_back({spell->getNameTranslated(), "", icon, [spell, icon](InkCard & card)
+		{
+			card.showNote(icon, spell->getNameTranslated(), InkLobby::format("battle.spellLevel", {std::to_string(spell->getLevel())}), spell->getDescriptionTranslated(0), NOTE_LINES);
+		}, {}});
+	}
+	ENGINE->windows().createAndPushWindow<InkPicker>(InkLobby::popupStyle()["picker"]["list"], InkLobby::text("battle.spells.hover"), BattleOnlyModeTab::sideName(id),
+		std::move(choices), std::move(picked), [this, spells](const std::set<int> & result)
+	{
+		auto & known = owner.startInfo->spells[id];
+		known.clear();
+		for(const int index : result)
+			known.push_back(spells[index]);
+		owner.onChange();
+	});
+}
+
+/// 修士所属流派到 maxRealm 这个境界为止能领悟的功法；没有修士或不按流派修炼时为空
+static std::vector<SecondarySkill> schoolTechniques(const HeroTypeID & hero, int maxRealm)
+{
+	if(!hero.hasValue())
+		return {};
+	const auto rules = CultivationRules::get(*LIBRARY->engineSettings());
+	if(!rules->heroCultivationEnabled())
+		return {};
+	return CultivationLogic::heroTechniques(*rules, rules->schoolOfHeroClass(hero.toHeroType()->heroClass->getId()), 0, maxRealm);
+}
+
+/// 斗法里能用、规则也没有停用的法术
+static std::vector<SpellID> combatSpells()
+{
+	std::vector<SpellID> result;
+	for(const auto & spell : LIBRARY->spellh->getDefaultAllowed())
+		if(spell.toSpell()->isCombat())
+			result.push_back(spell);
+	return result;
+}
+
 void BattleOnlyModeHeroSelector::manageSpells()
 {
 	std::vector<std::shared_ptr<CComponent>> resComps;
 	for(auto & spellId : owner.startInfo->spells[id])
 		resComps.push_back(std::make_shared<CComponent>(ComponentType::SPELL, spellId, std::nullopt, CComponent::ESize::large));
 
-	auto allowedSet = LIBRARY->spellh->getDefaultAllowed();
-	std::vector<SpellID> allSpells(allowedSet.begin(), allowedSet.end());
-	allSpells.erase(std::remove_if(allSpells.begin(), allSpells.end(), [](const SpellID& spell) {
-		return !spell.toSpell()->isCombat();
-	}), allSpells.end());
+	std::vector<SpellID> allSpells = combatSpells();
 	std::sort(allSpells.begin(), allSpells.end(), [](auto a, auto b) {
 		auto A = a.toSpell();
 		auto B = b.toSpell();
@@ -406,6 +584,9 @@ void BattleOnlyModeHeroSelector::manageSpells()
 		}
 		return TextOperations::compareLocalizedStrings(A->getNameTranslated(), B->getNameTranslated());
 	});
+
+	if(owner.inkLayout)
+		return openInkSpells(allSpells);
 
 	std::vector<SpellID> toAdd;
 	std::vector<SpellID> toRemove;
@@ -497,20 +678,8 @@ void BattleOnlyModeHeroSelector::selectHero()
 		return heroID == owner.startInfo->selectedHero[id];
 	})));
 	
-	std::vector<std::string> texts;
-	std::vector<int32_t> heroIconIndices;
-	// Add "no hero" option
-	texts.push_back(LIBRARY->generaltexth->translate("core.genrltxt.507"));
-	heroIconIndices.push_back(-1);
-	for (const auto & h : heroes)
+	const auto apply = [this, heroes](int index)
 	{
-		texts.push_back(h.toHeroType()->getNameTranslated());
-		heroIconIndices.push_back(h.toHeroType()->imageIndex);
-	}
-
-	// Load portraits lazily: only visible list items are created, so avoid decoding all of them upfront.
-	auto imageLoader = CObjectListWindow::makeLazyHeroPortraitLoader(std::move(heroIconIndices));
-	auto window = std::make_shared<CObjectListWindow>(texts, nullptr, LIBRARY->generaltexth->translate("vcmi.lobby.battleOnlyModeHeroSelect"), LIBRARY->generaltexth->translate("vcmi.lobby.battleOnlyModeHeroSelect"), [this, heroes](int index){
 		if(index == 0)
 		{
 			owner.startInfo->selectedHero[id] = HeroTypeID::NONE;
@@ -530,16 +699,45 @@ void BattleOnlyModeHeroSelector::selectHero()
 			else
 				owner.startInfo->secSkillLevel[id][i] = std::make_pair(SecondarySkill::NONE, MasteryLevel::NONE);
 		
+		// 按流派修炼的修士，入门功法一上来就会
+		const auto techniques = schoolTechniques(heroes[index], 1);
+		for(size_t i = 0; i < std::min<size_t>(techniques.size(), 8); ++i)
+			owner.startInfo->secSkillLevel[id][i] = std::make_pair(techniques[i], MasteryLevel::BASIC);
+
 		owner.startInfo->spellBook[id] = heroes[index].toHeroType()->haveSpellBook;
 
 		owner.onChange();
-	}, selectedIndex, imageLoader, true, true);
+	};
+
+	if(owner.inkLayout)
+	{
+		std::vector<InkChoice> choices;
+		for(const auto & hero : heroes)
+			choices.push_back({hero.toHeroType()->getNameTranslated(), "", InkCard::iconPainter(AnimationPath::builtin("PortraitsLarge"), hero.toHeroType()->imageIndex),
+				[hero](InkCard & card){ card.showHero(*hero.toHeroType()); }, {}});
+		return openInkPicker("hero", std::move(choices), selectedIndex, apply);
+	}
+
+	std::vector<std::string> texts;
+	std::vector<int32_t> heroIconIndices;
+	// Add "no hero" option
+	texts.push_back(LIBRARY->generaltexth->translate("core.genrltxt.507"));
+	heroIconIndices.push_back(-1);
+	for (const auto & h : heroes)
+	{
+		texts.push_back(h.toHeroType()->getNameTranslated());
+		heroIconIndices.push_back(h.toHeroType()->imageIndex);
+	}
+
+	// Load portraits lazily: only visible list items are created, so avoid decoding all of them upfront.
+	auto imageLoader = CObjectListWindow::makeLazyHeroPortraitLoader(std::move(heroIconIndices));
+	auto window = std::make_shared<CObjectListWindow>(texts, nullptr, LIBRARY->generaltexth->translate("vcmi.lobby.battleOnlyModeHeroSelect"), LIBRARY->generaltexth->translate("vcmi.lobby.battleOnlyModeHeroSelect"), apply, selectedIndex, imageLoader, true, true);
 	window->onPopup = [heroes](int index) {
 		if(index == 0)
 			return;
 		index--;
 
-		ENGINE->windows().createAndPushWindow<CHeroOverview>(heroes.at(index));
+		InkLobby::showHeroPopup(heroes.at(index));
 	};
 	ENGINE->windows().pushWindow(window);
 }
@@ -569,7 +767,7 @@ void BattleOnlyModeHeroSelector::setHeroIcon()
 		if(owner.startInfo->selectedHero[id] == HeroTypeID::NONE)
 			return;
 		
-		ENGINE->windows().createAndPushWindow<CHeroOverview>(owner.startInfo->selectedHero[id].toHeroType()->getId());
+		InkLobby::showHeroPopup(owner.startInfo->selectedHero[id].toHeroType()->getId());
 	});
 }
 
@@ -595,6 +793,41 @@ void BattleOnlyModeHeroSelector::selectCreature(int slot)
 		return creatureID == owner.startInfo->selectedArmy[id][slot].getId();
 	})));
 	
+	const auto apply = [this, creatures, slot](int index)
+	{
+		if(index == 0)
+		{
+			owner.startInfo->selectedArmy[id][slot] = CStackBasicDescriptor(CreatureID::NONE, 1);
+			owner.onChange();
+			return;
+		}
+		index--;
+
+		auto creature = creatures.at(index).toCreature();
+		owner.startInfo->selectedArmy[id][slot] = CStackBasicDescriptor(creature->getId(), 100);
+		owner.onChange();
+	};
+
+	if(owner.inkLayout)
+	{
+		std::vector<InkChoice> choices;
+		for(const auto & creatureId : creatures)
+		{
+			const auto * creature = creatureId.toCreature();
+			const auto icon = InkCard::iconPainter(AnimationPath::builtin("TWCRPORT"), creature->getIconIndex());
+			choices.push_back({creature->getNameSingularTranslated(), "", icon, [creature, icon](InkCard & card)
+			{
+				const std::string level = InkLobby::format("battle.creatureLevel", {creature->getFactionID().toFaction()->getNameTranslated(), std::to_string(creature->getLevel())});
+				std::string stats = InkLobby::format("battle.creatureStats", {std::to_string(creature->getBaseAttack()), std::to_string(creature->getBaseDefense()),
+					std::to_string(creature->getBaseDamageMin()), std::to_string(creature->getBaseDamageMax()), std::to_string(creature->getBaseHitPoints()), std::to_string(creature->getBaseSpeed())});
+				if(creature->getBaseShots() > 0)
+					stats += InkLobby::format("battle.creatureShots", {std::to_string(creature->getBaseShots())});
+				card.showNote(icon, creature->getNameSingularTranslated(), level, stats + "\n" + creature->getDescriptionTranslated(), NOTE_LINES);
+			}, [creature](){ ENGINE->windows().createAndPushWindow<CStackWindow>(creature, true); }});
+		}
+		return openInkPicker("creature", std::move(choices), selectedIndex, apply);
+	}
+
 	std::vector<std::string> texts;
 	std::vector<std::shared_ptr<IImage>> images;
 	// Add "no creature" option
@@ -608,19 +841,7 @@ void BattleOnlyModeHeroSelector::selectCreature(int slot)
 		image->scaleTo(Point(23, 23), EScalingAlgorithm::NEAREST);
 		images.push_back(image);
 	}
-	auto window = std::make_shared<CObjectListWindow>(texts, nullptr, LIBRARY->generaltexth->translate("vcmi.lobby.battleOnlyModeCreatureSelect"), LIBRARY->generaltexth->translate("vcmi.lobby.battleOnlyModeCreatureSelect"), [this, creatures, slot](int index){
-		if(index == 0)
-		{
-			owner.startInfo->selectedArmy[id][slot] = CStackBasicDescriptor(CreatureID::NONE, 1);
-			owner.onChange();
-			return;
-		}
-		index--;
-
-		auto creature = creatures.at(index).toCreature();
-		owner.startInfo->selectedArmy[id][slot] = CStackBasicDescriptor(creature->getId(), 100);
-		owner.onChange();
-	}, selectedIndex, images, true, true);
+	auto window = std::make_shared<CObjectListWindow>(texts, nullptr, LIBRARY->generaltexth->translate("vcmi.lobby.battleOnlyModeCreatureSelect"), LIBRARY->generaltexth->translate("vcmi.lobby.battleOnlyModeCreatureSelect"), apply, selectedIndex, images, true, true);
 	window->onPopup = [creatures](int index) {
 		if(index == 0)
 			return;
@@ -656,18 +877,15 @@ void BattleOnlyModeHeroSelector::setCreatureIcons()
 
 		creatureImage[i]->addLClickCallback([this, i](){ selectCreature(i); });
 
-		creatureImage[i]->addRClickCallback([this, i](){
-			if(owner.startInfo->selectedArmy[id][i].getId() == CreatureID::NONE)
-				return;
-			
-			ENGINE->windows().createAndPushWindow<CStackWindow>(LIBRARY->creh->objects.at(owner.startInfo->selectedArmy[id][i].getId()).get(), true);
-		});
+		creatureImage[i]->addRClickCallback([this, i](){ showCreature(i); });
 	}
 }
 
 void BattleOnlyModeHeroSelector::selectSecSkill(int slot)
 {
 	auto allowedSet = LIBRARY->skillh->getDefaultAllowed();
+	const auto techniques = schoolTechniques(owner.startInfo->selectedHero[id], std::numeric_limits<int>::max());
+	allowedSet.insert(techniques.begin(), techniques.end());
 	std::vector<SecondarySkill> skills(allowedSet.begin(), allowedSet.end());
 	skills.erase( // remove already added skills from selection
 		std::remove_if(
@@ -692,6 +910,36 @@ void BattleOnlyModeHeroSelector::selectSecSkill(int slot)
 		return skillID == owner.startInfo->secSkillLevel[id][slot].first;
 	})));
 	
+	const auto apply = [this, skills, slot](int index)
+	{
+		if(index == 0)
+		{
+			owner.startInfo->secSkillLevel[id][slot] = std::make_pair(SecondarySkill::NONE, MasteryLevel::NONE);
+			owner.onChange();
+			return;
+		}
+		index--;
+
+		auto skill = skills.at(index).toSkill();
+		owner.startInfo->secSkillLevel[id][slot] = std::make_pair(skill->getId(), MasteryLevel::EXPERT);
+		owner.onChange();
+	};
+
+	if(owner.inkLayout)
+	{
+		std::vector<InkChoice> choices;
+		for(const auto & skillId : skills)
+		{
+			const auto * skill = skillId.toSkill();
+			const auto icon = InkCard::iconPainter(AnimationPath::builtin("SECSKILL"), skill->getIconIndex(MasteryLevel::EXPERT - 1));
+			choices.push_back({skill->getNameTranslated(), "", icon, [skill, icon](InkCard & card)
+			{
+				card.showNote(icon, skill->getNameTranslated(), std::string(), skill->getDescriptionTranslated(MasteryLevel::EXPERT), NOTE_LINES);
+			}, {}});
+		}
+		return openInkPicker("skill", std::move(choices), selectedIndex, apply);
+	}
+
 	std::vector<std::string> texts;
 	std::vector<std::shared_ptr<IImage>> images;
 	// Add "no skill" option
@@ -705,19 +953,7 @@ void BattleOnlyModeHeroSelector::selectSecSkill(int slot)
 		image->scaleTo(Point(23, 23), EScalingAlgorithm::NEAREST);
 		images.push_back(image);
 	}
-	auto window = std::make_shared<CObjectListWindow>(texts, nullptr, LIBRARY->generaltexth->translate("vcmi.lobby.battleOnlyModeSecSkillSelect"), LIBRARY->generaltexth->translate("vcmi.lobby.battleOnlyModeSecSkillSelect"), [this, skills, slot](int index){
-		if(index == 0)
-		{
-			owner.startInfo->secSkillLevel[id][slot] = std::make_pair(SecondarySkill::NONE, MasteryLevel::NONE);
-			owner.onChange();
-			return;
-		}
-		index--;
-
-		auto skill = skills.at(index).toSkill();
-		owner.startInfo->secSkillLevel[id][slot] = std::make_pair(skill->getId(), MasteryLevel::EXPERT);
-		owner.onChange();
-	}, selectedIndex, images, true, true);
+	auto window = std::make_shared<CObjectListWindow>(texts, nullptr, LIBRARY->generaltexth->translate("vcmi.lobby.battleOnlyModeSecSkillSelect"), LIBRARY->generaltexth->translate("vcmi.lobby.battleOnlyModeSecSkillSelect"), apply, selectedIndex, images, true, true);
 	window->onPopup = [skills](int index) {
 		if(index == 0)
 			return;
@@ -757,16 +993,7 @@ void BattleOnlyModeHeroSelector::setSecSkillIcons()
 
 		secSkillImage[i]->addLClickCallback([this, i](){ selectSecSkill(i); });
 
-		secSkillImage[i]->addRClickCallback([this, i](){
-			auto skillId = owner.startInfo->secSkillLevel[id][i].first;
-			auto skillLevel = owner.startInfo->secSkillLevel[id][i].second;
-
-			if(skillLevel == MasteryLevel::NONE)
-				return;
-
-			std::shared_ptr<CComponent> comp = std::make_shared<CComponent>(ComponentType::SEC_SKILL, skillId, skillLevel);
-			CRClickPopup::createAndPush(skillId.toSkill()->getDescriptionTranslated(skillLevel), CInfoWindow::TCompsInfo(1, comp));
-		});
+		secSkillImage[i]->addRClickCallback([this, i](){ showSecSkill(i); });
 	}
 }
 
@@ -812,6 +1039,36 @@ void BattleOnlyModeHeroSelector::selectArtifact(int slot, ArtifactID artifactId)
 		return artID == artifactId;
 	})));
 	
+	const auto apply = [this, artifacts, slot, artPos](int index)
+	{
+		if(index == 0)
+		{
+			owner.startInfo->artifacts[id][artPos[slot]] = ArtifactID::NONE;
+			owner.onChange();
+			return;
+		}
+		index--;
+
+		auto artifact = artifacts.at(index);
+		owner.startInfo->artifacts[id][artPos[slot]] = artifact;
+		owner.onChange();
+	};
+
+	if(owner.inkLayout)
+	{
+		std::vector<InkChoice> choices;
+		for(const auto & artifactId : artifacts)
+		{
+			const auto * artifact = artifactId.toArtifact();
+			const auto icon = InkCard::iconPainter(AnimationPath::builtin("Artifact"), artifact->getIconIndex());
+			choices.push_back({artifact->getNameTranslated(), "", icon, [artifact, icon](InkCard & card)
+			{
+				card.showNote(icon, artifact->getNameTranslated(), std::string(), artifact->getDescriptionTranslated(), NOTE_LINES);
+			}, {}});
+		}
+		return openInkPicker("artifact", std::move(choices), selectedIndex, apply);
+	}
+
 	std::vector<std::string> texts;
 	std::vector<std::shared_ptr<IImage>> images;
 	// Add "no artifact" option
@@ -825,19 +1082,7 @@ void BattleOnlyModeHeroSelector::selectArtifact(int slot, ArtifactID artifactId)
 		image->scaleTo(Point(23, 23), EScalingAlgorithm::NEAREST);
 		images.push_back(image);
 	}
-	auto window = std::make_shared<CObjectListWindow>(texts, nullptr, LIBRARY->generaltexth->translate("vcmi.lobby.battleOnlyModeArtifactSelect"), LIBRARY->generaltexth->translate("vcmi.lobby.battleOnlyModeArtifactSelect"), [this, artifacts, slot, artPos](int index){
-		if(index == 0)
-		{
-			owner.startInfo->artifacts[id][artPos[slot]] = ArtifactID::NONE;
-			owner.onChange();
-			return;
-		}
-		index--;
-
-		auto artifact = artifacts.at(index);
-		owner.startInfo->artifacts[id][artPos[slot]] = artifact;
-		owner.onChange();
-	}, selectedIndex, images, true, true);
+	auto window = std::make_shared<CObjectListWindow>(texts, nullptr, LIBRARY->generaltexth->translate("vcmi.lobby.battleOnlyModeArtifactSelect"), LIBRARY->generaltexth->translate("vcmi.lobby.battleOnlyModeArtifactSelect"), apply, selectedIndex, images, true, true);
 	window->onPopup = [artifacts](int index) {
 		if(index == 0)
 			return;
@@ -878,14 +1123,261 @@ void BattleOnlyModeHeroSelector::setArtifactIcons()
 			
 		artifactImage[i]->addLClickCallback([this, i, artifactId](){ selectArtifact(i, artifactId); });
 
-		artifactImage[i]->addRClickCallback([this, i, artPos](){
-			auto artId = owner.startInfo->artifacts[id][artPos[i]];
-			if(artId == ArtifactID::NONE)
-				return;
+		artifactImage[i]->addRClickCallback([this, i](){ showArtifact(i); });
+	}
+}
 
-			std::shared_ptr<CComponent> comp = std::make_shared<CComponent>(ComponentType::ARTIFACT, artId);
-			CRClickPopup::createAndPush(artId.toArtifact()->getDescriptionTranslated(), CInfoWindow::TCompsInfo(1, comp));
+void BattleOnlyModeHeroSelector::showCreature(int slot) const
+{
+	const CreatureID creature = owner.startInfo->selectedArmy[id][slot].getId();
+	if(creature != CreatureID::NONE)
+		ENGINE->windows().createAndPushWindow<CStackWindow>(LIBRARY->creh->objects.at(creature).get(), true);
+}
+
+void BattleOnlyModeHeroSelector::showSecSkill(int slot) const
+{
+	const auto [skill, level] = owner.startInfo->secSkillLevel[id][slot];
+	if(level == MasteryLevel::NONE)
+		return;
+	CRClickPopup::createAndPush(skill.toSkill()->getDescriptionTranslated(level), CInfoWindow::TCompsInfo(1, std::make_shared<CComponent>(ComponentType::SEC_SKILL, skill, level)));
+}
+
+void BattleOnlyModeHeroSelector::showArtifact(int slot) const
+{
+	const ArtifactID artifact = owner.startInfo->artifacts[id][getArtPos()[slot]];
+	if(artifact == ArtifactID::NONE)
+		return;
+	CRClickPopup::createAndPush(artifact.toArtifact()->getDescriptionTranslated(), CInfoWindow::TCompsInfo(1, std::make_shared<CComponent>(ComponentType::ARTIFACT, artifact)));
+}
+
+void BattleOnlyModeHeroSelector::showSpells() const
+{
+	std::vector<std::shared_ptr<CComponent>> comps;
+	for(auto & spell : owner.startInfo->spells[id])
+		comps.push_back(std::make_shared<CComponent>(ComponentType::SPELL, spell, std::nullopt, CComponent::ESize::large));
+	CRClickPopup::createAndPush(LIBRARY->generaltexth->translate("artifact.core.spellBook.name"), comps);
+}
+
+void BattleOnlyModeHeroSelector::setPrimarySkill(int index, int value)
+{
+	owner.startInfo->primSkillLevel[id][index] = value;
+	owner.onChange();
+}
+
+void BattleOnlyModeHeroSelector::setUnitCount(int slot, const std::string & text)
+{
+	auto & unit = owner.startInfo->selectedArmy[id][slot];
+	const bool present = unit.getId() != CreatureID::NONE;
+	if(present)
+	{
+		unit.setCount(TextOperations::parseMetric<int>(text));
+		owner.onChange();
+	}
+	selectedArmyInput[slot]->setEnabled(present);
+}
+
+// ---------------------------------------------------------------- 水墨开局大厅的一方牌子
+
+void BattleOnlyModeHeroSelector::buildInk()
+{
+	const JsonNode & ink = *owner.inkLayout;
+	const JsonNode & card = ink["cards"].Vector().at(id);
+	pos.w = static_cast<int>(card["w"].Integer());
+	pos.h = static_cast<int>(card["h"].Integer());
+	// 牌子底画在页图上，自己没有底，动一处就整页重画
+	setRedrawParent(true);
+
+	// 图标区先建，数字框后建，这样重建图标时数字框始终压在上面
+	inkIcons = std::make_shared<CIntObject>();
+	inkIcons->setRedrawParent(true);
+
+	const auto addInput = [](const JsonNode & style, const Point & at, int maximum)
+	{
+		auto input = std::make_shared<CTextInput>(Rect(at, Point(static_cast<int>(style["w"].Integer()), static_cast<int>(style["h"].Integer()))),
+			WidgetLayout::font(style["font"], FONT_SMALL), ETextAlignment::CENTER, false);
+		input->setColor(WidgetLayout::color(style["color"], Colors::WHITE));
+		if(maximum > 1000)
+			input->setFilterNumber(0, maximum, 3);
+		else
+			input->setFilterNumber(0, maximum);
+		return input;
+	};
+
+	const JsonNode & primary = ink["primary"];
+	for(int i = 0; i < GameConstants::PRIMARY_SKILLS; ++i)
+	{
+		primSkillsInput.push_back(addInput(primary, WidgetLayout::point(primary, Point()) + Point(static_cast<int>(primary["step"].Float() * i), 0), 100));
+		primSkillsInput.back()->setText("0");
+		primSkillsInput.back()->setCallback([this, i](const std::string & text){ setPrimarySkill(i, std::stoi(text)); });
+	}
+
+	const JsonNode & army = ink["army"];
+	for(int i = 0; i < GameConstants::ARMY_SIZE; ++i)
+	{
+		const Point slot = WidgetLayout::point(army, Point()) + Point(static_cast<int>(army["step"].Float() * i), 0);
+		selectedArmyInput.push_back(addInput(army["count"], slot + WidgetLayout::point(army["count"], Point()), 10000000));
+		selectedArmyInput.back()->setText("1");
+		selectedArmyInput.back()->setCallback([this, i](const std::string & text){ setUnitCount(i, text); });
+		selectedArmyInput.back()->disable();
+	}
+
+	const auto addButton = [this](const std::string & key, const JsonNode & node, const std::function<void()> & callback)
+	{
+		auto button = std::make_shared<CButton>(WidgetLayout::point(node, Point()), AnimationPath::fromJson(node["image"]), CButton::tooltipLocalized("vcmi.inkLobby.battle." + key), callback);
+		button->setHoverable(true);
+		button->setRedrawParent(true);
+		inkButtons.push_back(button);
+		return button;
+	};
+	addButton("change", ink["change"], [this](){ selectHero(); });
+	// 神通全并进功法的规则下没有散的法术可挑，不摆这个键
+	if(!combatSpells().empty())
+		addButton("spells", ink["options"]["spells"], [this](){ manageSpells(); })->addPopupCallback([this](){ showSpells(); });
+
+	const auto addToggle = [this, &ink](const std::string & key, std::array<bool, 2> BattleOnlyModeStartInfo::* option)
+	{
+		const JsonNode & node = ink["options"][key];
+		auto toggle = std::make_shared<CToggleButton>(WidgetLayout::point(node, Point()), AnimationPath::fromJson(node["image"]), CButton::tooltipLocalized("vcmi.inkLobby.battle." + key), [this, option](bool enabled)
+		{
+			((*owner.startInfo).*option)[id] = enabled;
+			owner.onChange();
 		});
+		toggle->setRedrawParent(true);
+		toggle->setSelectedSilent(((*owner.startInfo).*option)[id]);
+		return toggle;
+	};
+	spellBook = addToggle("spellBook", &BattleOnlyModeStartInfo::spellBook);
+	warMachines = addToggle("warMachines", &BattleOnlyModeStartInfo::warMachines);
+}
+
+void BattleOnlyModeHeroSelector::updateInk()
+{
+	OBJECT_CONSTRUCTION_TARGETED(inkIcons.get());
+	inkParts.clear();
+	addInkHero();
+	addInkArmy();
+	addInkArtifacts();
+	addInkSkills();
+}
+
+void BattleOnlyModeHeroSelector::addInkImage(const ImagePath & image, const Point & at)
+{
+	inkParts.push_back(std::make_shared<CPicture>(image, at));
+}
+
+void BattleOnlyModeHeroSelector::addInkIcon(const AnimationPath & file, int frame, const Rect & target)
+{
+	if(auto image = ENGINE->renderHandler().loadImage(file, frame, 0, EImageBlitMode::COLORKEY))
+		inkParts.push_back(std::make_shared<CCoverImage>(image, target));
+}
+
+void BattleOnlyModeHeroSelector::addInkHero()
+{
+	const JsonNode & ink = *owner.inkLayout;
+	const HeroTypeID hero = owner.startInfo->selectedHero[id];
+	const bool present = hero != HeroTypeID::NONE;
+	const JsonNode & face = ink["face"];
+	const Point at = WidgetLayout::point(face, Point());
+
+	if(present)
+		InkLobby::addFace(inkParts, face, hero.toHeroType(), at);
+	else
+		addInkImage(ImagePath::fromJson(face["empty"]), at);
+	const int size = static_cast<int>(face["size"].Integer());
+	inkParts.push_back(std::make_shared<LRClickableArea>(Rect(at, Point(size, size)), [this](){ selectHero(); }, [hero, present]()
+	{
+		if(present)
+			InkLobby::showHeroPopup(hero);
+	}));
+
+	inkParts.push_back(WidgetLayout::label(ink["name"], Point(), FONT_BIG, ETextAlignment::TOPLEFT, Colors::WHITE, present ? hero.toHeroType()->getNameTranslated() : InkLobby::text("battle.noHero")));
+	const std::string side = BattleOnlyModeTab::sideName(id);
+	inkParts.push_back(WidgetLayout::label(ink["side"], Point(), FONT_TINY, ETextAlignment::TOPLEFT, Colors::WHITE, present ? side : side + " · " + InkLobby::text("battle.pickHero")));
+
+	for(int i = 0; i < GameConstants::PRIMARY_SKILLS; ++i)
+		primSkillsInput[i]->setText(std::to_string(present ? owner.startInfo->primSkillLevel[id][i] : 0));
+}
+
+void BattleOnlyModeHeroSelector::addInkArmy()
+{
+	const JsonNode & node = (*owner.inkLayout)["army"];
+	const int size = static_cast<int>(node["size"].Integer());
+	const int countHeight = static_cast<int>(node["count"]["h"].Integer());
+	const auto & frames = node["frames"].Vector();
+	for(int i = 0; i < GameConstants::ARMY_SIZE; ++i)
+	{
+		const Point at = WidgetLayout::point(node, Point()) + Point(static_cast<int>(node["step"].Float() * i), 0);
+		const auto & unit = owner.startInfo->selectedArmy[id][i];
+		const bool present = unit.getId() != CreatureID::NONE;
+		if(present)
+		{
+			const auto * creature = unit.getId().toCreature();
+			addInkIcon(AnimationPath::builtin("TWCRPORT"), creature->getIconIndex(), Rect(at + Point(2, 2), Point(size - 4, size - 4)));
+			const auto veil = std::make_shared<CPicture>(ImagePath::fromJson(node["veil"]), at);
+			veil->moveBy(Point(0, size - veil->pos.h));
+			inkParts.push_back(veil);
+			addInkImage(ImagePath::fromJson(frames.at(std::clamp<int>(creature->getLevel() - 1, 0, static_cast<int>(frames.size()) - 1))), at);
+			selectedArmyInput[i]->setText(TextOperations::formatMetric(unit.getCount(), 3));
+		}
+		else
+			addInkImage(ImagePath::fromJson(node["empty"]), at);
+		selectedArmyInput[i]->setEnabled(present);
+		// 兵数那一条留给数字框点
+		inkParts.push_back(std::make_shared<LRClickableArea>(Rect(at, Point(size, present ? size - countHeight : size)), [this, i](){ selectCreature(i); }, [this, i](){ showCreature(i); }));
+	}
+}
+
+void BattleOnlyModeHeroSelector::addInkArtifacts()
+{
+	const JsonNode & node = (*owner.inkLayout)["artifacts"];
+	const int size = static_cast<int>(node["size"].Integer());
+	const int inset = static_cast<int>(node["inset"].Integer());
+	const auto slots = getArtPos();
+	for(int i = 0; i < static_cast<int>(slots.size()); ++i)
+	{
+		const Point at = WidgetLayout::point(node, Point()) + Point(static_cast<int>(node["step"].Float() * i), 0);
+		const ArtifactID artifact = owner.startInfo->artifacts[id][slots[i]];
+		if(artifact == ArtifactID::NONE)
+			addInkImage(ImagePath::fromJson(node["empty"].Vector().at(i)), at);
+		else
+		{
+			addInkImage(ImagePath::fromJson(node["under"]), at);
+			addInkIcon(AnimationPath::builtin("Artifact"), artifact.toArtifact()->getIconIndex(), Rect(at + Point(inset, inset), Point(size - inset * 2, size - inset * 2)));
+		}
+		inkParts.push_back(std::make_shared<LRClickableArea>(Rect(at, Point(size, size)), [this, i, artifact](){ selectArtifact(i, artifact); }, [this, i](){ showArtifact(i); }));
+	}
+}
+
+void BattleOnlyModeHeroSelector::addInkSkills()
+{
+	const JsonNode & node = (*owner.inkLayout)["skills"];
+	const JsonNode & levelNode = node["level"];
+	const int size = static_cast<int>(node["size"].Integer());
+	const int inset = static_cast<int>(node["inset"].Integer());
+	const int levelHeight = static_cast<int>(levelNode["h"].Integer());
+	for(int i = 0; i < static_cast<int>(owner.startInfo->secSkillLevel[id].size()); ++i)
+	{
+		const Point at = WidgetLayout::point(node, Point()) + Point(static_cast<int>(node["step"].Float() * i), 0);
+		const auto [skill, level] = owner.startInfo->secSkillLevel[id][i];
+		if(level == MasteryLevel::NONE)
+			addInkImage(ImagePath::fromJson(node["empty"]), at);
+		else
+		{
+			addInkImage(ImagePath::fromJson(node["under"]), at);
+			addInkIcon(AnimationPath::builtin("SECSKILL"), skill.toSkill()->getIconIndex(level - 1), Rect(at + Point(inset, inset), Point(size - inset * 2, size - inset * 2)));
+
+			// 图标下面写初、中、高，点一下换一档
+			const Rect area(at + Point(0, static_cast<int>(levelNode["dy"].Integer())), Point(size, levelHeight));
+			inkParts.push_back(std::make_shared<CLabel>(area.center().x, area.center().y, WidgetLayout::font(levelNode["font"], FONT_TINY), ETextAlignment::CENTER,
+				WidgetLayout::color(levelNode["colors"].Vector().at(level - 1), Colors::WHITE), InkLobby::text("battle.level." + std::to_string(level))));
+			inkParts.push_back(std::make_shared<LRClickableArea>(area, [this, i]()
+			{
+				auto & current = owner.startInfo->secSkillLevel[id][i].second;
+				current = static_cast<MasteryLevel::Type>(current % MasteryLevel::EXPERT + 1);
+				owner.onChange();
+			}, [](){ CRClickPopup::createAndPush(InkLobby::text("battle.level.help")); }));
+		}
+		inkParts.push_back(std::make_shared<LRClickableArea>(Rect(at, Point(size, size)), [this, i](){ selectSecSkill(i); }, [this, i](){ showSecSkill(i); }));
 	}
 }
 

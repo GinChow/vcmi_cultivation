@@ -42,12 +42,21 @@ class TransparentFilledRectangle;
 class FilledTexturePlayerColored;
 class LRClickableArea;
 class InkSaveDetail;
+class InkScenarioDetail;
+class InkLobbyChat;
 
 /// 大厅布局（模组换皮用）：config/widgets/lobby.json，没有这个文件时返回空节点，大厅保持原版排布。
 /// 只读一次；字段见各处 WidgetLayout 调用的默认值（信息卡位置与字色、各按钮位置与图、场景列表字色与滑条等）。
 const JsonNode & lobbyLayout();
 /// 水墨载入 / 保存页布局（lobby.json "ink"，只用于载入、保存两种画面，布局里有 "background" 才算数），不用时为空节点
 const JsonNode & inkLobbyLayout(ESelectionScreen type);
+/// 水墨开局大厅布局（lobby.json "inkNew"，概念图 10a～10e：场景、玩家、随机图、规则、纯战斗五页整屏），新游戏都用它；
+/// 联网读档也用这一套，有几件不同（题字、页签、存档列表），写在 "load" 里叠上去。不用时为空节点
+const JsonNode & inkNewLayout(ESelectionScreen type);
+/// 联网对局的大厅（做东建房、登门加入、论道台的房间）；热座不算
+bool isNetworkLobby();
+/// 在别人做东的联网大厅里作客：舆图、规则、难度都由东家定
+bool isLobbyGuest();
 
 class ISelectionScreenInfo
 {
@@ -135,6 +144,16 @@ class InfoCard : public CIntObject
 	/// 水墨载入/保存页的右栏（有它时原版信息卡的部件全藏起）
 	std::shared_ptr<InkSaveDetail> inkDetail;
 	void showInkDetail();
+	/// 水墨开局大厅的右栏（有它时原版信息卡的部件全藏起）
+	std::shared_ptr<InkScenarioDetail> inkScenario;
+	/// 联网大厅右栏的“叙话”页，和 inkScenario 同占一处，showChat 为真时露它
+	std::shared_ptr<InkLobbyChat> inkChat;
+	std::string battleField;
+	ImagePath battleFieldImage;
+	void showInkScenario();
+	void updateInkChat(bool battle);
+	/// 水墨大厅右键各家归属：分队浮窗
+	static void showInkTeams();
 public:
 
 	bool showChat;
@@ -149,6 +168,11 @@ public:
 	void clearSelection();
 	void toggleChat();
 	void setChat(bool activateChat);
+	/// 水墨开局大厅：纯战斗选了哪片战场（右栏显示它的图和名字）
+	void setBattleField(const std::string & name, const ImagePath & image);
+	/// 水墨联网大厅：来了一句话。没有“叙话”页时返回 false，由原版聊天框去写
+	bool addInkMessage(const std::string & sender, const std::string & text, const std::string & time);
+	bool hasInkChat() const { return inkChat != nullptr; }
 };
 
 class CChatBox : public CIntObject

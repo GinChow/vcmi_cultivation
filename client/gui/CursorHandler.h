@@ -102,6 +102,10 @@ namespace Cursor
 		T2_AVIATE        =  44,
 		T3_AVIATE        =  45,
 		T4_AVIATE        =  46,
+		T1_PICKUP        =  47, // 拾取：资源、宝物、箱子这类捡走就没的物件
+		T2_PICKUP        =  48,
+		T3_PICKUP        =  49,
+		T4_PICKUP        =  50,
 
 		COUNT
 	};

@@ -17,6 +17,7 @@
 #include "CSelectionBase.h"
 #include "ExtraOptionsTab.h"
 
+#include "InkLobbyPopups.h"
 #include "../CPlayerInterface.h"
 #include "../CServerHandler.h"
 #include "../mainmenu/CMainMenu.h"
@@ -30,7 +31,6 @@
 #include "../widgets/VideoWidget.h"
 #include "../windows/GUIClasses.h"
 #include "../windows/InfoWindows.h"
-#include "../windows/CHeroOverview.h"
 #include "../windows/CCreatureWindow.h"
 #include "render/IImage.h"
 #include "render/IRenderHandler.h"
@@ -482,10 +482,7 @@ void CBonusSelection::createBonusesIcons()
 					if(bonusValue.hero != HeroTypeID::CAMP_RANDOM.getNum())
 					{
 						bonusButton->addPopupCallback([bonusValue](){
-							auto window = std::make_shared<CHeroOverview>(bonusValue.hero);
-							window->center(ENGINE->getCursorPosition());
-							window->fitToScreen(10);
-							ENGINE->windows().pushWindow(window);
+							InkLobby::showHeroPopup(bonusValue.hero);
 						});
 					}
 					break;

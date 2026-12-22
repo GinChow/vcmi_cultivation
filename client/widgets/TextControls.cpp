@@ -184,28 +184,53 @@ std::vector<std::string> CMultiLineLabel::getLines()
 
 const std::string delimiters = "{}";
 
+namespace
+{
+/// 一行字里颜色相同的一段
+struct TextPiece
+{
+	std::string text;
+	bool highlighted = false;        // 在 {} 里
+	std::optional<ColorRGBA> color;  // {#RRGGBB|字} 指定的颜色，没写时用标签的高亮色
+};
+
+/// 按 {高亮}、{#RRGGBB|指定颜色} 拆成几段，标记本身去掉
+std::vector<TextPiece> splitMarkup(const std::string & text)
+{
+	std::vector<TextPiece> pieces;
+	bool highlighted = false;
+	for(size_t begin = 0; begin <= text.size(); highlighted = !highlighted)
+	{
+		const size_t end = std::min(text.find(delimiters[highlighted ? 1 : 0], begin), text.size());
+		TextPiece piece{text.substr(begin, end - begin), highlighted, std::nullopt};
+		const size_t bar = highlighted ? piece.text.find('|') : std::string::npos;
+		if(bar != std::string::npos)
+		{
+			piece.color = Colors::parseColor(piece.text.substr(0, bar));
+			if(piece.color)
+				piece.text.erase(0, bar + 1);
+		}
+		if(!piece.text.empty())
+			pieces.push_back(std::move(piece));
+		begin = end + 1;
+	}
+	return pieces;
+}
+
+std::string printedText(const std::vector<TextPiece> & pieces)
+{
+	std::string result;
+	for(const auto & piece : pieces)
+		result += piece.text;
+	return result;
+}
+}
+
 int CTextContainer::getDelimitersWidth(EFonts font, std::string text)
 {
+	// 量整行去掉标记前后的宽度差。标记拆开单独量再减会多减（字距、取整），一行标记越多差得越远
 	const auto f = ENGINE->renderHandler().loadFont(font);
-	auto delimitersWidth = std::count_if(text.cbegin(), text.cend(), [](char c)
-	{
-		return delimiters.find(c) != std::string::npos;
-	});
-	//We should count delimiters length from string to correct centering later.
-	delimitersWidth *= f->getStringWidth(delimiters)/2;
-
-	std::smatch match;
-	std::regex expr("\\{(.*?)\\|");
-	std::string::const_iterator searchStart( text.cbegin() );
-	while(std::regex_search(searchStart, text.cend(), match, expr))
-	{
-		std::string colorText = match[1].str();
-		if(auto c = Colors::parseColor(colorText))
-			delimitersWidth += f->getStringWidth(colorText + "|");
-		searchStart = match.suffix().first;
-	}
-
-	return delimitersWidth;
+	return static_cast<int>(f->getStringWidth(text)) - static_cast<int>(f->getStringWidth(printedText(splitMarkup(text))));
 }
 
 void CTextContainer::blitLine(Canvas & to, Rect destRect, std::string what)
@@ -213,7 +238,8 @@ void CTextContainer::blitLine(Canvas & to, Rect destRect, std::string what)
 	const auto f = ENGINE->renderHandler().loadFont(font);
 	Point where = destRect.topLeft();
 
-	int delimitersWidth = getDelimitersWidth(font, what);
+	const auto pieces = splitMarkup(what);
+	const int printedWidth = static_cast<int>(f->getStringWidth(printedText(pieces)));
 
 	// input is rect in which given text should be placed
 	// calculate proper position for top-left corner of the text
@@ -222,10 +248,10 @@ void CTextContainer::blitLine(Canvas & to, Rect destRect, std::string what)
 		where.x += getBorderSize().x;
 
 	if(alignment == ETextAlignment::CENTER || alignment == ETextAlignment::TOPCENTER || alignment == ETextAlignment::BOTTOMCENTER)
-		where.x += (destRect.w - (static_cast<int>(f->getStringWidth(what)) - delimitersWidth)) / 2;
+		where.x += (destRect.w - printedWidth) / 2;
 
 	if(alignment == ETextAlignment::TOPRIGHT || alignment == ETextAlignment::BOTTOMRIGHT || alignment == ETextAlignment::CENTERRIGHT)
-		where.x += getBorderSize().x + destRect.w - (static_cast<int>(f->getStringWidth(what)) - delimitersWidth);
+		where.x += getBorderSize().x + destRect.w - printedWidth;
 
 	if(alignment == ETextAlignment::TOPLEFT || alignment == ETextAlignment::TOPCENTER || alignment == ETextAlignment::TOPRIGHT)
 		where.y += getBorderSize().y;
@@ -236,44 +262,14 @@ void CTextContainer::blitLine(Canvas & to, Rect destRect, std::string what)
 	if(alignment == ETextAlignment::BOTTOMLEFT || alignment == ETextAlignment::BOTTOMCENTER || alignment == ETextAlignment::BOTTOMRIGHT)
 		where.y += getBorderSize().y + destRect.h - static_cast<int>(f->getLineHeight());
 
-	size_t begin = 0;
-	size_t currDelimiter = 0;
-
-	do
+	// 每段的起点按前面已画的整串字量，逐段累加会攒下取整误差，行尾就超出断行时算的宽度
+	std::string printed;
+	for(const auto & piece : pieces)
 	{
-		size_t end = what.find_first_of(delimiters[currDelimiter % 2], begin);
-		if(begin != end)
-		{
-			std::string toPrint = what.substr(begin, end - begin);
-
-			if(currDelimiter % 2) // Enclosed in {} text - set to yellow or defined color
-			{
-				std::smatch match;
-   				std::regex expr("^(.*?)\\|");
-				if(std::regex_search(toPrint, match, expr))
-				{
-					std::string colorText = match[1].str();
-					
-					if(auto color = Colors::parseColor(colorText))
-					{
-						toPrint = toPrint.substr(colorText.length() + 1, toPrint.length() - colorText.length());
-						to.drawText(where, font, *color, ETextAlignment::TOPLEFT, toPrint);
-					}
-					else
-						to.drawText(where, font, highlightColor, ETextAlignment::TOPLEFT, toPrint);
-				}
-				else
-					to.drawText(where, font, highlightColor, ETextAlignment::TOPLEFT, toPrint);
-			}
-			else // Non-enclosed text, use default color
-				to.drawText(where, font, color, ETextAlignment::TOPLEFT, toPrint);
-
-			begin = end;
-
-			where.x += (int)f->getStringWidth(toPrint);
-		}
-		currDelimiter++;
-	} while(begin++ != std::string::npos);
+		const Point at = where + Point(static_cast<int>(f->getStringWidth(printed)), 0);
+		to.drawText(at, font, piece.highlighted ? piece.color.value_or(highlightColor) : color, ETextAlignment::TOPLEFT, piece.text);
+		printed += piece.text;
+	}
 }
 
 CTextContainer::CTextContainer(ETextAlignment alignment, EFonts font, ColorRGBA color) :
@@ -332,7 +328,7 @@ void CMultiLineLabel::splitText(const std::string & Txt, bool redrawAfter)
 	textSize.y = lineHeight * (int)lines.size();
 	textSize.x = 0;
 	for(const std::string & line : lines)
-		vstd::amax(textSize.x, fontPtr->getStringWidth(line.c_str()));
+		vstd::amax(textSize.x, static_cast<int>(fontPtr->getStringWidth(line)) - getDelimitersWidth(font, line)); // 高亮标记不画出来，不算宽度
 	if(redrawAfter)
 		redraw();
 }

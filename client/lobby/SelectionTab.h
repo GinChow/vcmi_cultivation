@@ -23,6 +23,7 @@ class CAnimation;
 class CToggleButton;
 class ScenarioTabConfigurable;
 class InkSaveRow;
+class InkScenarioRow;
 class CToggleGroup;
 class CButton;
 
@@ -131,6 +132,8 @@ public:
 	static void rememberSave(const std::string & savePath);
 	void rememberCurrentSelection();
 	void restoreLastSelection();
+	/// 停在子目录里重载列表（删了存档、随机图）之后：原来选的还在就认回它，没了就改选别的并告诉服务器
+	void reselectAfterRefresh(const std::string & fileURI);
 	bool checkNameFilter(const std::string & fullstring) const;
 
 	/// 水墨载入/保存页（lobby.json "ink"，概念图 12a/12b）：整屏卡片列表、左栏分类、存档平铺不分文件夹
@@ -146,6 +149,22 @@ public:
 	const JsonNode & inkMetaOf(const ElementInfo & info);
 
 private:
+	/// 水墨开局大厅的场景页（lobby.json "inkNew"."scenario"，概念图 10a）；文件夹、搜索、删旧图都照原版的走
+	const JsonNode * inkScenarioLayout = nullptr;
+	std::vector<std::shared_ptr<InkScenarioRow>> inkScenarioRows;
+	std::vector<std::shared_ptr<CButton>> inkSizeButtons;
+	std::shared_ptr<CLabel> inkFooter;
+	/// 眼下画着的筛选档、排序列、升降序，变了才换图
+	std::tuple<int, ESortBy, bool> inkShownFilter{-1, _numOfMaps, false};
+
+	void buildInkScenario();
+	void updateInkScenarioLook();
+	/// 删一份存档前先问一句，写明是哪局哪份；旁注和缩略图一并删
+	void confirmDeleteSave(const ElementInfo & save);
+	/// 当前目录下某个文件夹里（连同更里层）有几张图
+	size_t countMapsInFolder(const std::string & folderName) const;
+	void onSearchChanged();
+
 	const JsonNode * inkLayout = nullptr;
 	std::vector<std::shared_ptr<InkSaveRow>> inkRows;
 	std::shared_ptr<CToggleGroup> inkNav;

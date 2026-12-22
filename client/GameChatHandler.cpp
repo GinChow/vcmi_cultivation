@@ -70,14 +70,7 @@ void GameChatHandler::onNewLobbyMessageReceived(const std::string & senderName, 
 
 	if(lobby && lobby->card)
 	{
-		MetaString formatted = MetaString::createFromRawString("[%s] %s: %s");
-		formatted.replaceRawString(TextOperations::getCurrentFormattedTimeLocal());
-		formatted.replaceRawString(senderName);
-		formatted.replaceRawString(messageText);
-
-		lobby->card->chat->addNewMessage(formatted.toString(&GAME->translator()));
-		if (!lobby->card->showChat)
-				lobby->toggleChat();
+		lobby->addChatMessage(senderName, messageText, TextOperations::getCurrentFormattedTimeLocal());
 	}
 
 	chatHistory.push_back({senderName, messageText, TextOperations::getCurrentFormattedTimeLocal()});

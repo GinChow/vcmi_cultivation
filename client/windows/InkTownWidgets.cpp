@@ -1502,7 +1502,7 @@ void CInkTownScreen::buildBottom()
 	for(const auto & label : config["rowLabels"].Vector())
 		bottomParts.push_back(makeLabel(label, Point(0, 0), text(label["text"].String()), FONT_SMALL, ETextAlignment::CENTER, Colors::WHITE));
 
-	// 快捷入口：圆盘 + 建筑图 + 名；建筑没建时灰掉
+	// 快捷入口：圆盘（可叠建筑缩略图）+ 名；建筑没建时灰掉
 	const JsonNode & shortcuts = config["shortcuts"];
 	const Point origin = WidgetLayout::point(shortcuts, Point(0, 0));
 	const int step = static_cast<int>(shortcuts["step"].Integer());
@@ -1545,8 +1545,9 @@ void CInkTownScreen::buildBottom()
 		}
 		if(auto plate = InkHud::Sprite::read(item["plate"]).create(at))
 			bottomParts.push_back(plate);
+		// 布局给了 "thumb" 才在圆盘上叠建筑缩略图；没给时圆盘图自带图案
 		const CStructure * structure = nullptr;
-		if(building != BuildingID::NONE && town->getTown()->buildings.count(building))
+		if(!shortcuts["thumb"].isNull() && building != BuildingID::NONE && town->getTown()->buildings.count(building))
 		{
 			const CBuilding * shown = town->getTown()->buildings.at(building).get();
 			structure = scene->displayedStructure(shown);

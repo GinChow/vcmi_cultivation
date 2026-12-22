@@ -24,7 +24,6 @@ class Canvas;
 /// 通用信息弹窗（CInfoWindow、CSelWindow、右键说明文字）的外观。
 /// 模组提供 config/widgets/infoWindow.json 时启用（custom = true），否则各项保持原版：
 /// 棕色底纹 DIBOXBCK、玩家色边框 DIALGBOX、白字黄色高亮、原版按钮。
-/// 城镇界面开着时另读 config/widgets/townInfoWindow.json（同样的格式）。
 struct InfoWindowStyle
 {
 	bool custom = false;
@@ -41,6 +40,8 @@ struct InfoWindowStyle
 	ColorRGBA textColor = Colors::WHITE;
 	/// 正文里 {} 括起来的字
 	ColorRGBA highlightColor = Colors::YELLOW;
+	/// 正文里英雄名、资源名、境界名用哪套颜色（布局 "nameTint"，见 NameTint），不给时不另上色
+	std::string nameTint;
 	/// 纸芯从内容区往外多铺的像素（布局 "backgroundBleed"）：边框块里侧只画半透明的暗边、泥金线时，底下要有纸
 	int backgroundBleed = 0;
 	/// 底纹拉伸铺满（布局 "backgroundStretch"）：整张带晕染、毛边的纸，不平铺（水墨武侠弹窗，2026-12-14）
@@ -89,16 +90,11 @@ public:
 	/// Draw border on exiting surface
 	static void drawBorder(PlayerColor playerColor, Canvas & to, int w, int h, int x, int y);
 
-	/// 信息弹窗外观（第一次用到时读布局 JSON，此后不变）：大地图等处的默认外观
-	static const InfoWindowStyle & infoWindowStyle();
-	/// 城镇里的信息弹窗外观（townInfoWindow.json；模组没给时 custom = false）
-	static const InfoWindowStyle & townInfoWindowStyle();
+	/// 说明窗、确认窗的外观（infoWindow.json），大地图、宗门、菜单都用这一份；第一次用到时读，此后不变
+	static const InfoWindowStyle & dialogStyle();
 	/// 按文件读一份外观（格式同 infoWindow.json），按文件名缓存，dispose 时释放；文件不存在时 custom = false。
 	/// 自带边框的窗口用（兵种详情窗读 gameWindows.json 的 creature.style）
 	static const InfoWindowStyle & namedStyle(const std::string & file);
-	/// 新开弹窗该用的外观：有城镇界面开着且模组给了城镇外观时用城镇外观，否则用默认外观。
-	/// 弹窗在构造时取一次并一直用它（关城镇界面前弹窗总是先关）
-	static const InfoWindowStyle & dialogStyle();
 	/// 右键浮窗（没有按钮的说明框、野怪右键框）的外观：模组给了 config/widgets/popupWindow.json 就用它（水墨武侠深墨浮窗，
 	/// 2026-12-14），否则同 dialogStyle
 	static const InfoWindowStyle & popupStyle();

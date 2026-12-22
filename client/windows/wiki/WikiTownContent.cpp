@@ -12,6 +12,7 @@
 #include "WikiCommon.h"
 #include "WikiWindow.h"
 
+#include "../../lobby/InkLobbyPopups.h"
 #include "../../widgets/CViewport.h"
 #include "../../widgets/Images.h"
 #include "../../widgets/TextControls.h"
@@ -40,7 +41,6 @@
 #include "../../../lib/entities/hero/CHero.h"
 #include "../../../lib/entities/hero/CHeroClass.h"
 #include "../../../lib/entities/hero/EHeroGender.h"
-#include "../CHeroOverview.h"
 
 #include <algorithm>
 #include <stdexcept>
@@ -559,7 +559,7 @@ static void addHeroesTable(
 			widgets.push_back(std::make_shared<WikiClickable>(
 				Rect(TABLE_MARGIN, curY, tableW2, heroRowH),
 				std::move(lclick),
-				[hId](){ ENGINE->windows().createAndPushWindow<CHeroOverview>(hId); },
+				[hId](){ InkLobby::showHeroPopup(hId); },
 				blueStyle, clipRect));
 
 			curY += heroRowH;

@@ -11,6 +11,7 @@
 #include "InkInfoCards.h"
 
 #include "CMessage.h"
+#include "NameTint.h"
 
 #include "../CPlayerInterface.h"
 #include "../GameEngine.h"
@@ -297,7 +298,9 @@ protected:
 				continue;
 			if(y != at.y)
 				y += PARAGRAPH_GAP;
-			auto label = std::make_shared<CMultiLineLabel>(Rect(at.x, y, width, 400), fontOf(style), ETextAlignment::TOPLEFT, colorOf(style), keepTogether(paragraph));
+			// 警示、次要字本身就有专门的颜色，只给正文里的名字上色
+			const std::string content = style == "body" ? NameTint::apply(layout()["nameTint"].String(), keepTogether(paragraph)) : keepTogether(paragraph);
+			auto label = std::make_shared<CMultiLineLabel>(Rect(at.x, y, width, 400), fontOf(style), ETextAlignment::TOPLEFT, colorOf(style), content);
 			label->highlightColor = colorOf("accent");
 			y += label->textSize.y;
 			parts.push_back(label);
@@ -560,7 +563,11 @@ class CInkCreatureCard final : public CInkInfoCard
 		const auto things = guardedThings();
 		std::string guarded;
 		for(size_t i = 0; i < std::min(things.size(), shownThings); ++i)
-			guarded += (guarded.empty() ? "" : monsterText("listSeparator")) + colored(layout["thing"], things[i]);
+		{
+			// 守着的是资源时用资源名那一种颜色，和别处一致
+			const std::string tinted = NameTint::apply(::layout()["nameTint"].String(), things[i]);
+			guarded += (guarded.empty() ? "" : monsterText("listSeparator")) + (tinted == things[i] ? colored(layout["thing"], things[i]) : tinted);
+		}
 		if(!guarded.empty())
 			result.push_back(monsterText("guards") + guarded + (things.size() > shownThings ? monsterText("andMore") : ""));
 		return result;
