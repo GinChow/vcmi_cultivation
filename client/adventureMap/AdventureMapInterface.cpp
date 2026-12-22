@@ -1111,6 +1111,11 @@ void AdventureMapInterface::performSpellcasting(const int3 & dest)
 	GAME->interface()->cb->castSpell(GAME->interface()->localState->getCurrentHero(), id, dest);
 }
 
+Rect AdventureMapInterface::tileScreenArea(const int3 & tile) const
+{
+	return widget->getMapView()->getTileScreenArea(tile).value_or(Rect());
+}
+
 Rect AdventureMapInterface::terrainAreaPixels() const
 {
 	return widget->getMapView()->pos;

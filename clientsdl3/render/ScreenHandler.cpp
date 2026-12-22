@@ -11,6 +11,7 @@
 #include "StdInc.h"
 #include "ScreenHandler.h"
 #include "GpuResources.h"
+#include "InkCurtain.h"
 #include "MapLayerCompositor.h"
 
 #include "SDL_Extensions.h"
@@ -1096,6 +1097,11 @@ void ScreenHandler::setMapFogField(const std::vector<uint8_t> & rgba, const Poin
 	mapCompositor->setFogField(rgba, size);
 }
 
+void ScreenHandler::setCurtain(const ScreenCurtain & newCurtain)
+{
+	curtain = newCurtain;
+}
+
 void ScreenHandler::setMapUnderground(bool underground)
 {
 	mapCompositor->setUnderground(underground);
@@ -1183,6 +1189,11 @@ void ScreenHandler::composeFrame() const
 	const PresentedCanvas & map = presentedCanvases[static_cast<size_t>(GpuRenderLayer::MAP)];
 	if(map.objects && !map.regions.empty())
 		mapCompositor->prepare(renderer, mapCompositorInputs(map), map.regions);
+	if(curtain.visible())
+	{
+		const Point size = getLogicalResolution();
+		prepareInkCurtain(renderer, curtain, size.x, size.y);
+	}
 
 	// the draw color is left over from whatever was rendered last, and this clear also
 	// covers the letterbox bars around the reserved area
@@ -1238,6 +1249,12 @@ void ScreenHandler::composeFrame() const
 	}
 
 	SDL_RenderTexture(renderer, isGpuRenderingEnabled() ? screenTarget : screenTexture, nullptr, nullptr);
+
+	if(curtain.visible())
+	{
+		const Point size = getLogicalResolution();
+		drawInkCurtain(renderer, curtain, size.x, size.y);
+	}
 }
 
 std::vector<Point> ScreenHandler::getSupportedResolutions() const

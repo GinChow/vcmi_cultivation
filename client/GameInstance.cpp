@@ -11,6 +11,7 @@
 #include "GameInstance.h"
 
 #include "CPlayerInterface.h"
+#include "battle/BattleCurtain.h"
 #include "battle/BattleInterface.h"
 #include "CMT.h"
 #include "CServerHandler.h"
@@ -110,6 +111,7 @@ void GameInstance::onUpdate()
 {
 	if (interfaceInstance)
 		interfaceInstance->update();
+	BattleCurtain::update();
 }
 
 bool GameInstance::capturedAllEvents()
@@ -136,7 +138,7 @@ bool GameInstance::wantsFrameRendered()
 		return true;
 
 	// 开战前在后台备图：英雄还算在走，但大地图要接着动，别定住
-	if (BattleInterface::isPreparing())
+	if (BattleInterface::isPreparing() || BattleCurtain::active())
 		return true;
 
 	// between two steps of a walking hero nothing moves, and rendering it only delays the

@@ -122,7 +122,8 @@ public:
 	using PreparedAssets = std::vector<std::shared_ptr<void>>;
 	/// 把这一场要用的图读好。读图时放开界面锁，大地图照常动、只是不收点击；读完再建界面就是一眨眼。
 	/// 必须在网络线程里、拿着界面锁时调用
-	static PreparedAssets prepareAssets(const BattleInfo & battle);
+	/// perspective 是这台机器上的玩家站的那一边，过场的题字按它说话
+	static PreparedAssets prepareAssets(const BattleInfo & battle, BattleSide perspective);
 	/// 正在备图：大地图别停画
 	static bool isPreparing();
 

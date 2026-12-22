@@ -16,6 +16,7 @@
 #include "CServerHandler.h"
 #include "ClientNetPackVisitors.h"
 #include "adventureMap/AdventureMapInterface.h"
+#include "battle/BattleCurtain.h"
 #include "battle/BattleInterface.h"
 #include "GameEngine.h"
 #include "GameInstance.h"
@@ -592,8 +593,9 @@ void CClient::battleStarted(const BattleID & battleID)
 	{
 		if(att || def)
 		{
-			const auto prepared = BattleInterface::prepareAssets(*info);
+			const auto prepared = BattleInterface::prepareAssets(*info, att ? BattleSide::LEFT_SIDE : BattleSide::RIGHT_SIDE);
 			CPlayerInterface::battleInt = std::make_shared<BattleInterface>(info->getBattleID(), leftSide.getArmy(), rightSide.getArmy(), leftSide.getHero(), rightSide.getHero(), att, def);
+			BattleCurtain::open();
 		}
 		else if(settings["session"]["spectate"].Bool() && !settings["session"]["spectate-skip-battle"].Bool())
 		{

@@ -242,6 +242,9 @@ public:
 	/// returns area of screen covered by terrain (main game area)
 	Rect terrainAreaPixels() const;
 
+	/// 地图上一格现在画在屏幕的哪里；不是正在显示的那一层时返回空矩形
+	Rect tileScreenArea(const int3 & tile) const;
+
 	/// opens world view at default scale
 	void openWorldView();
 

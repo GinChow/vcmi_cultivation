@@ -22,6 +22,7 @@ set(vcmiclientcommon_SRCS
 	battle/BattleActionsController.cpp
 	battle/BattleAnimationClasses.cpp
 	battle/BattleConsole.cpp
+	battle/BattleCurtain.cpp
 	battle/BattleDesk.cpp
 	battle/BattleEffectsController.cpp
 	battle/BattleFieldController.cpp
@@ -262,6 +263,7 @@ set(vcmiclientcommon_HEADERS
 	battle/BattleActionsController.h
 	battle/BattleAnimationClasses.h
 	battle/BattleConsole.h
+	battle/BattleCurtain.h
 	battle/BattleDesk.h
 	battle/BattleEffectsController.h
 	battle/BattleFieldController.h
@@ -367,6 +369,7 @@ set(vcmiclientcommon_HEADERS
 	render/IImageLoader.h
 	render/ImageLocator.h
 	render/IRenderHandler.h
+	render/ScreenCurtain.h
 	render/hdEdition/HdImageLoader.h
 	render/hdEdition/PakLoader.h
 	render/hdEdition/DdsFormat.h

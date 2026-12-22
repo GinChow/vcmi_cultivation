@@ -12,6 +12,7 @@
 
 #include "lib/constants/Enumerations.h"
 #include "lib/Rect.h"
+#include "render/ScreenCurtain.h"
 
 class Point;
 class Rect;
@@ -429,4 +430,7 @@ public:
 	/// 当前显示的地图层是不是地下（2026-11-19）：地下没有天，合成器不画云层、云影、阵雨和雨雪，水墨迷雾改成泼墨的幽暗。
 	/// 换地图层时由地图缓存调用
 	virtual void setMapUnderground(bool underground) = 0;
+
+	/// 盖在整个画面最上面的墨幕（见 ScreenCurtain），一直画到换下一次为止；不可见的就不画
+	virtual void setCurtain(const ScreenCurtain & curtain) = 0;
 };

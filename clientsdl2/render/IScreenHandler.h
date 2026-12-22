@@ -12,6 +12,7 @@
 
 #include "lib/constants/Enumerations.h"
 #include "lib/Rect.h"
+#include "render/ScreenCurtain.h"
 
 class Point;
 class Rect;
@@ -147,6 +148,9 @@ public:
 
 	void releaseLayer(GpuRenderLayer) {}
 	void clearReleasedLayers() {}
+
+	/// 软件后端不画墨幕，进战斗照旧直接切
+	void setCurtain(const ScreenCurtain &) {}
 
 	/// Offscreen canvas of the given logical size, always a software surface in this backend
 	/// detail 只有 SDL3 版用（大地图放大时的物件层），本后端忽略

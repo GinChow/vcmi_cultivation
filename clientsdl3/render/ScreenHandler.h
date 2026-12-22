@@ -88,6 +88,9 @@ class ScreenHandler final : public IScreenHandler
 	/// 合成大地图分层（水面着色器）。composeFrame() 是 const，但着色器资源要在第一次合成时按需创建
 	std::unique_ptr<MapLayerCompositor> mapCompositor;
 
+	/// 盖在最上面的墨幕，只在主线程读写
+	ScreenCurtain curtain;
+
 	/// Whether a layer currently holds content that should be composited
 	std::array<bool, static_cast<size_t>(GpuRenderLayer::COUNT)> layerActive = {};
 
@@ -217,6 +220,7 @@ public:
 	void setMapObjectEffects(const MapObjectEffects & effects) final;
 	void setMapFogField(const std::vector<uint8_t> & rgba, const Point & size) final;
 	void setMapUnderground(bool underground) final;
+	void setCurtain(const ScreenCurtain & curtain) final;
 	void updateScreenTexture() final;
 	void presentScreenTexture() final;
 

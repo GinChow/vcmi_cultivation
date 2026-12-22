@@ -14,6 +14,7 @@
 #include "BattleActionsController.h"
 #include "BattleAnimationClasses.h"
 #include "BattleConsole.h"
+#include "BattleCurtain.h"
 #include "BattleEffectsController.h"
 #include "BattleFieldController.h"
 #include "BattleHero.h"
@@ -153,7 +154,7 @@ static void prepareLayoutImages(const JsonNode & node, BattleInterface::Prepared
 	}
 }
 
-BattleInterface::PreparedAssets BattleInterface::prepareAssets(const BattleInfo & battle)
+BattleInterface::PreparedAssets BattleInterface::prepareAssets(const BattleInfo & battle, BattleSide perspective)
 {
 	PreparedAssets prepared;
 	if(ENGINE->amIGuiThread() || !GAME->interface())
@@ -176,7 +177,10 @@ BattleInterface::PreparedAssets BattleInterface::prepareAssets(const BattleInfo 
 	{
 		CPlayerInterface::IgnoreEvents ignore(*GAME->interface());
 		preparingAssets = true;
+		BattleCurtain::start(battle, perspective);
 		auto unlockInterface = vstd::makeUnlockGuard(ENGINE->interfaceMutex);
+
+		prepared.push_back(BattleCurtain::loadTitle()); // 最先要用
 
 		BattleFieldController::keepRegionEdges();
 		prepareLayoutImages(BattleTheme::config()["desk"], prepared);
@@ -191,10 +195,11 @@ BattleInterface::PreparedAssets BattleInterface::prepareAssets(const BattleInfo 
 			else
 				prepared.push_back(ENGINE->renderHandler().loadAnimation(obstacle->getAnimation(), EImageBlitMode::SIMPLE)->getImage(0));
 		}
+		logGlobal->debug("Prepared battle assets in %.0f ms", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+		BattleCurtain::waitCovered();
 	}
 	preparingAssets = false;
 	ENGINE->renderHandler().pauseReclaim(false);
-	logGlobal->debug("Prepared battle assets in %.0f ms", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
 	return prepared;
 }
 
@@ -471,6 +476,7 @@ void BattleInterface::battleFinished(const BattleResult& br, QuestionID question
 
 void BattleInterface::spellCast(const BattleSpellCast * sc)
 {
+	BattleCurtain::waitOpened();
 	waitForAnimations();
 
 	// Do not deactivate anything in tactics mode
@@ -819,6 +825,7 @@ void BattleInterface::startAction(const BattleAction & action)
 		return;
 	}
 
+	BattleCurtain::waitOpened();
 	stacksController->startAction(action);
 
 	if (!action.isUnitAction())
