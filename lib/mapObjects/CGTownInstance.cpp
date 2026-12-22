@@ -36,12 +36,15 @@
 #include "../mapObjectConstructors/AObjectTypeHandler.h"
 #include "../mapObjectConstructors/CObjectClassesHandler.h"
 #include "CGHeroInstance.h"
+#include "ObjectTemplate.h"
 #include "../modding/ModScope.h"
 #include "../networkPacks/StackLocation.h"
 #include "../networkPacks/PacksForClient.h"
 #include "../networkPacks/PacksForClientBattle.h"
 #include "../serializer/JsonSerializeFormat.h"
 #include "../cultivation/CultivationLogic.h"
+#include "../cultivation/CultivationRules.h"
+#include "../cultivation/CultivationState.h"
 
 #include <vstd/RNG.h>
 
@@ -565,6 +568,56 @@ FactionID CGTownInstance::randomizeFaction(vstd::RNG & rand)
 	return *RandomGeneratorUtil::nextItem(potentialPicks, rand);
 }
 
+/// 两个外观的挡路格、入口格是不是一样
+static bool sameFootprint(const ObjectTemplate & a, const ObjectTemplate & b)
+{
+	return a.getBlockedOffsets() == b.getBlockedOffsets() && a.isVisitable() == b.isVisitable()
+		&& (!a.isVisitable() || a.getVisitableOffset() == b.getVisitableOffset());
+}
+
+/// 宗门的山把入口格往左挪了一格（山门画在那里）。这里出一份入口留在原版位置的：图照旧是山，只把底排的 A 换回右边一格
+static std::shared_ptr<const ObjectTemplate> withOriginalEntrance(const ObjectTemplate & mountain)
+{
+	JsonNode node;
+	mountain.writeJson(node, true);
+	std::string & front = node["mask"].Vector().back().String();
+	const size_t entrance = front.find('A');
+	if(entrance == std::string::npos || entrance + 1 >= front.size())
+		return nullptr;
+	std::swap(front[entrance], front[entrance + 1]);
+	node["animation"].String().clear(); // 占格文件是按动画名找的，带着名字读又会换回新占格
+
+	auto result = std::make_shared<ObjectTemplate>();
+	result->readJson(node, true);
+	result->id = mountain.id;
+	result->subid = mountain.subid;
+	result->stringID = mountain.stringID;
+	result->animationFile = mountain.animationFile;
+	result->editorAnimationFile = mountain.editorAnimationFile;
+	return result;
+}
+
+/// 已有的地图是按原版入口摆的，挪过去以后门前可能正好堵着（实测约 1% 的城）：
+/// 新入口门前三格都站不了人、原来的入口能走，这座城就用原来的入口
+static bool entranceShiftBlocked(const CMap & map, const CGTownInstance & town)
+{
+	auto reachable = [&](const int3 & entrance)
+	{
+		for(int dx = -1; dx <= 1; dx++)
+		{
+			const int3 front = entrance + int3(dx, 1, 0);
+			if(!map.isInTheMap(front))
+				continue;
+			const auto & tile = map.getTile(front);
+			if(tile.isLand() && tile.getTerrain()->isPassable() && (!tile.blocked() || tile.visitable()))
+				return true;
+		}
+		return false;
+	};
+	const int3 entrance = town.visitablePos();
+	return !reachable(entrance) && reachable(entrance + int3(1, 0, 0));
+}
+
 void CGTownInstance::pickRandomObject(IGameRandomizer & gameRandomizer)
 {
 	assert(ID == MapObjectID::TOWN || ID == MapObjectID::RANDOM_TOWN);
@@ -578,6 +631,17 @@ void CGTownInstance::pickRandomObject(IGameRandomizer & gameRandomizer)
 	setType(ID, subID);
 	randomizeArmy(getFactionID());
 	updateAppearance();
+
+	if(CultivationLogic::isCultivationTown(this) && boost::starts_with(appearance->stringID, "sect-")
+		&& entranceShiftBlocked(cb->gameState().getMap(), *this))
+	{
+		if(auto original = withOriginalEntrance(*appearance))
+		{
+			cb->gameState().getMap().hideObject(this);
+			appearance = original;
+			cb->gameState().getMap().showObject(this);
+		}
+	}
 }
 
 void CGTownInstance::initObj(IGameRandomizer & gameRandomizer) ///initialize town structures
@@ -842,7 +906,57 @@ void CGTownInstance::updateAppearance()
 	auto terrain = tile->getTerrainID();
 	//FIXME: not the best way to do this
 	auto app = getObjectHandler()->getOverride(terrain, this);
-	if (app)
+
+	if(!CultivationLogic::isCultivationTown(this))
+	{
+		if (app)
+			appearance = app;
+		return;
+	}
+
+	// 修仙（2026-12-22）：宗门的主城在大地图上是一座山，按“这座城算哪一派”换外观——模板 sect-<流派>，
+	// 模组（cultivation-map 的 config/sectCities.json）没配这个模板就照旧用原来那三档。
+	// 取法和攻城战的场景一样（BattleSiegeController::sceneName）：特色建筑等级最高的流派，再比城主研究到的境界，都没有就是第一派。
+	const auto rules = CultivationLogic::rules(*cb);
+	const SectCultivationState * sect = getOwner().isValidPlayer() ? CultivationLogic::sect(*cb, getOwner()) : nullptr;
+	int best = 1;
+	std::pair<int, int> bestRank(0, 0);
+	for(int school = 1; rules->school(school); ++school)
+	{
+		const std::pair<int, int> rank(CultivationLogic::specialLevel(this, school), sect ? sect->researchedRealm(school) : 0);
+		if(rank > bestRank)
+		{
+			bestRank = rank;
+			best = school;
+		}
+	}
+	if(const auto * school = rules->school(best))
+	{
+		// 三档跟着原来的城镇档走（filters：没建护山大阵是 village，建了仙宫是 capitol，其余 fort）：
+		// 初立的山只有山门和草庐，仙宫的山罩着护山大阵的光；模组没配这一档就用中间那档
+		const std::string base = "sect-" + school->key;
+		const std::string tier = !app ? "" : app->stringID == "village" ? "-first" : app->stringID == "capitol" ? "-capitol" : "";
+		std::shared_ptr<const ObjectTemplate> plain;
+		for(const auto & candidate : getObjectHandler()->getTemplates(terrain))
+		{
+			if(candidate->stringID == base + tier)
+			{
+				plain = candidate;
+				break;
+			}
+			if(candidate->stringID == base)
+				plain = candidate;
+		}
+		if(plain)
+			app = plain;
+	}
+
+	// 挡路格和入口格必须和现在的外观一样才换：旧存档里的城还是旧占格（ObjectTemplate::applyFootprintOverride 读存档时不调用），
+	// 地图上的挡路、可访问标记是按旧占格记的，换了外观入口就对不上，这种城保持原样
+	// 已经是山、只是入口留在原位的（见 pickRandomObject），换派别时也按原位的入口出一份
+	if(app && appearance && !sameFootprint(*app, *appearance) && boost::starts_with(appearance->stringID, "sect-"))
+		app = withOriginalEntrance(*app);
+	if(app && (!appearance || sameFootprint(*app, *appearance)))
 		appearance = app;
 }
 

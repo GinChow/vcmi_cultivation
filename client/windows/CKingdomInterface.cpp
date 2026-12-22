@@ -49,6 +49,7 @@
 #include "texts/CGeneralTextHandler.h"
 #include "../../lib/GameSettings.h"
 #include "../../lib/json/JsonNode.h"
+#include "../../lib/entities/faction/SectTownIcons.h"
 #include "../widgets/WidgetLayout.h"
 
 static const std::string OVERVIEW_BACKGROUND = "OvCast.pcx";
@@ -985,7 +986,7 @@ CTownItem::CTownItem(const CGTownInstance * Town)
 		WidgetLayout::point(garrLayout["offset"], Point(232,0)), town->getUpperArmy(), town->getVisitingHero(), true, true, CGarrisonInt::ESlotsLayout::TWO_ROWS);
 	heroes = std::make_shared<HeroSlots>(town, WidgetLayout::point(card["garrisonHero"], Point(244,6)), WidgetLayout::point(card["visitingHero"], Point(475,6)), garr, false);
 
-	size_t iconIndex = town->getTown()->clientInfo.icons[town->hasFort()][town->built >= GAME->interface()->cb->getSettings().getInteger(EGameSettings::TOWNS_BUILDINGS_PER_TURN_CAP)];
+	size_t iconIndex = SectTownIcons::frame(town, town->built >= GAME->interface()->cb->getSettings().getInteger(EGameSettings::TOWNS_BUILDINGS_PER_TURN_CAP));
 
 	const Point picturePos = WidgetLayout::point(card["picture"], Point(5, 6));
 	picture = std::make_shared<CAnimImage>(AnimationPath::builtin("ITPT"), iconIndex, 0, picturePos.x, picturePos.y);

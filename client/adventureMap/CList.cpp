@@ -37,6 +37,7 @@
 #include "../../lib/GameLibrary.h"
 #include "../../lib/mapObjects/CGHeroInstance.h"
 #include "../../lib/mapObjects/CGTownInstance.h"
+#include "../../lib/entities/faction/SectTownIcons.h"
 
 CList::CListItem::CListItem(CList * Parent)
 	: CIntObject(LCLICK | SHOW_POPUP | HOVER),
@@ -544,7 +545,7 @@ void CTownList::CTownItem::buildStyled()
 	if(!face)
 	{
 		const bool capped = town->built >= GAME->interface()->cb->getSettings().getInteger(EGameSettings::TOWNS_BUILDINGS_PER_TURN_CAP);
-		face = ENGINE->renderHandler().loadImage(AnimationPath::builtin("ITPT"), town->getTown()->clientInfo.icons[town->hasFort()][capped], 0, EImageBlitMode::COLORKEY);
+		face = ENGINE->renderHandler().loadImage(AnimationPath::builtin("ITPT"), SectTownIcons::frame(town, capped), 0, EImageBlitMode::COLORKEY);
 	}
 	styled.push_back(std::make_shared<CCoverImage>(face, style.face));
 	if(auto frame = style.frame.create())
@@ -570,7 +571,7 @@ void CTownList::CTownItem::update()
 		redraw();
 		return;
 	}
-	size_t iconIndex = town->getTown()->clientInfo.icons[town->hasFort()][town->built >= GAME->interface()->cb->getSettings().getInteger(EGameSettings::TOWNS_BUILDINGS_PER_TURN_CAP)];
+	size_t iconIndex = SectTownIcons::frame(town, town->built >= GAME->interface()->cb->getSettings().getInteger(EGameSettings::TOWNS_BUILDINGS_PER_TURN_CAP));
 
 	picture->setFrame(iconIndex + 2);
 	redraw();

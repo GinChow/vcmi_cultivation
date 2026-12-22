@@ -129,6 +129,7 @@
 
 #include "../lib/filesystem/Filesystem.h"
 #include "../lib/filesystem/SavegamePath.h"
+#include "../lib/entities/faction/SectTownIcons.h"
 
 
 // The macro below is used to mark functions that are called by client when game state changes.
@@ -1221,7 +1222,7 @@ void CPlayerInterface::showMapObjectSelectDialog(QuestionID questionID, const Co
 		const CGTownInstance * t = dynamic_cast<const CGTownInstance *>(cb->getObj(obj));
 		if(t)
 		{
-			auto image = ENGINE->renderHandler().loadImage(AnimationPath::builtin("ITPA"), t->getTown()->clientInfo.icons[t->hasFort()][false] + 2, 0, EImageBlitMode::OPAQUE);
+			auto image = ENGINE->renderHandler().loadImage(AnimationPath::builtin("ITPA"), SectTownIcons::frame(t, false) + 2, 0, EImageBlitMode::OPAQUE);
 			image->scaleTo(Point(35, 23), EScalingAlgorithm::NEAREST);
 			images.push_back(image);
 		}

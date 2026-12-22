@@ -683,8 +683,12 @@ void GameStatePackVisitor::visitSetHeroCultivation(SetHeroCultivation & pack)
 void GameStatePackVisitor::visitSetSectCultivation(SetSectCultivation & pack)
 {
 	PlayerState * ps = gs.getPlayerState(pack.player, false);
-	if(ps)
-		ps->cultivation = pack.state;
+	if(!ps)
+		return;
+	ps->cultivation = pack.state;
+	// 大地图上的宗门是哪一派的山，也看城主研究到的境界（CGTownInstance::updateAppearance）
+	for(CGTownInstance * town : ps->getTowns())
+		town->updateAppearance();
 }
 
 void GameStatePackVisitor::visitSetHeroesInTown(SetHeroesInTown & pack)
@@ -1303,6 +1307,10 @@ void GameStatePackVisitor::visitSetObjectProperty(SetObjectProperty & pack)
 		obj->detachFromBonusSystem(gs);
 		obj->setProperty(pack.what, pack.identifier);
 		obj->attachToBonusSystem(gs);
+
+		// 宗门没建特色建筑时，山的样子跟着新城主研究的流派走
+		if(auto * town = dynamic_cast<CGTownInstance *>(obj))
+			town->updateAppearance();
 	}
 	else //not an armed instance
 	{

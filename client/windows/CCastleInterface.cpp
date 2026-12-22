@@ -74,6 +74,7 @@
 #include "../../lib/mapObjects/CGTownInstance.h"
 #include "../../lib/mapObjects/TownBuildingInstance.h"
 #include "../../lib/spells/CSpell.h"
+#include "../../lib/entities/faction/SectTownIcons.h"
 #include "wiki/WikiWindow.h"
 
 static bool useCompactCreatureBox()
@@ -1441,7 +1442,7 @@ void CCastleBuildings::enterCastleGate(BuildingID building)
 			availableTowns.push_back(t->id.getNum());//add to the list
 			if(settings["general"]["enableUiEnhancements"].Bool())
 			{
-				auto image = ENGINE->renderHandler().loadImage(AnimationPath::builtin("ITPA"), t->getTown()->clientInfo.icons[t->hasFort()][false] + 2, 0, EImageBlitMode::OPAQUE);
+				auto image = ENGINE->renderHandler().loadImage(AnimationPath::builtin("ITPA"), SectTownIcons::frame(t, false) + 2, 0, EImageBlitMode::OPAQUE);
 				image->scaleTo(Point(35, 23), EScalingAlgorithm::NEAREST);
 				images.push_back(image);
 			}
@@ -2620,7 +2621,7 @@ public:
 void CCastleInterface::recreateIcons()
 {
 	OBJECT_CONSTRUCTION;
-	size_t iconIndex = town->getTown()->clientInfo.icons[town->hasFort()][town->built >= GAME->interface()->cb->getSettings().getInteger(EGameSettings::TOWNS_BUILDINGS_PER_TURN_CAP)];
+	size_t iconIndex = SectTownIcons::frame(town, town->built >= GAME->interface()->cb->getSettings().getInteger(EGameSettings::TOWNS_BUILDINGS_PER_TURN_CAP));
 
 	icon->setFrame(iconIndex);
 	TResources townIncome = town->dailyIncome();

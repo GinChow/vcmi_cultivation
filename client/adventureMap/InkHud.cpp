@@ -48,6 +48,7 @@
 #include "../../lib/texts/CGeneralTextHandler.h"
 #include "../../lib/texts/MetaString.h"
 #include "../../lib/CCreatureHandler.h"
+#include "../../lib/entities/faction/SectTownIcons.h"
 
 namespace
 {
@@ -374,9 +375,8 @@ void CInkHeroCard::buildTown()
 {
 	buildPortrait(InkHud::loadRoundTown(config["faceDir"].String(), town), [this]()
 	{
-		const auto & icons = town->getTown()->clientInfo.icons;
 		const bool capped = town->built >= GAME->interface()->cb->getSettings().getInteger(EGameSettings::TOWNS_BUILDINGS_PER_TURN_CAP);
-		return ENGINE->renderHandler().loadImage(AnimationPath::builtin("ITPT"), icons[town->hasFort()][capped], 0, EImageBlitMode::COLORKEY);
+		return ENGINE->renderHandler().loadImage(AnimationPath::builtin("ITPT"), SectTownIcons::frame(town, capped), 0, EImageBlitMode::COLORKEY);
 	});
 
 	if(auto decor = InkHud::Sprite::read(config["townDecor"]).create())

@@ -43,6 +43,7 @@
 #include "../../lib/mapObjects/CGTownInstance.h"
 #include "../../lib/texts/CGeneralTextHandler.h"
 #include "../../lib/texts/TextOperations.h"
+#include "../../lib/entities/faction/SectTownIcons.h"
 
 void CHoverableArea::hover (bool on)
 {
@@ -659,6 +660,8 @@ CTownTooltip::CTownTooltip(Point pos, const CGTownInstance * town, const TownToo
 	: CArmyTooltip(pos, InfoAboutTown(town, true), layout.army)
 {
 	init(InfoAboutTown(town, true), layout);
+	// 有城对象时按大地图外观换图标（宗门主城按派别、三档）；只有城镇概况时 init 里照旧用阵营的
+	build->setFrame(SectTownIcons::frame(town, town->built >= GAME->interface()->cb->getSettings().getInteger(EGameSettings::TOWNS_BUILDINGS_PER_TURN_CAP)));
 }
 
 CInteractableTownTooltip::CInteractableTownTooltip(Point pos, const CGTownInstance * town, const TownTooltipLayout & layout)
@@ -719,7 +722,7 @@ void CInteractableTownTooltip::init(const CGTownInstance * town, const TownToolt
 
 	assert(townInfo.tType);
 
-	size_t iconIndex = townInfo.tType->clientInfo.icons[townInfo.fortLevel > 0][townInfo.built >= GAME->interface()->cb->getSettings().getInteger(EGameSettings::TOWNS_BUILDINGS_PER_TURN_CAP)];
+	size_t iconIndex = SectTownIcons::frame(town, townInfo.built >= GAME->interface()->cb->getSettings().getInteger(EGameSettings::TOWNS_BUILDINGS_PER_TURN_CAP));
 
 	build = std::make_shared<CAnimImage>(AnimationPath::builtin("itpt"), iconIndex, 0, layout.townImage.x, layout.townImage.y);
 	title = layout.army.name.create(townInfo.name.toString(&GAME->translator()));
