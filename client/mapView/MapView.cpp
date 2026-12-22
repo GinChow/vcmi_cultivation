@@ -275,7 +275,11 @@ void MapView::onViewMapActivated()
 
 	int zoom = settings["adventure"]["tileZoom"].Integer();
 	if(zoom)
+	{
+		// 设置里可能存着上限收小以前的值
+		zoom = std::min(zoom, model->getSingleTileSizeUpperLimit().x);
 		controller->setTileSize(Point(zoom, zoom));
+	}
 	else
 		controller->setTileSize(Point(32, 32));
 }

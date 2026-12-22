@@ -29,6 +29,7 @@
 #include "../GameEngine.h"
 #include "../GameInstance.h"
 #include "render/IScreenHandler.h"
+#include "media/ISoundPlayer.h"
 #include "../widgets/TextControls.h"
 
 #include "../../lib/GameLibrary.h"
@@ -37,8 +38,10 @@
 #include "../../lib/filesystem/Filesystem.h"
 #include "../../lib/filesystem/PngStripWriter.h"
 #include "../../lib/int3.h"
+#include "../../lib/json/JsonNode.h"
 #include "../../lib/mapObjects/CGHeroInstance.h"
 #include "../../lib/mapObjects/CGObjectInstance.h"
+#include "../../lib/mapObjects/ObjectTemplate.h"
 #include "../../lib/mapObjects/MapObjectDrawOrder.h"
 #include "../../lib/mapping/CMap.h"
 #include "../../lib/mapping/TerrainTile.h"
@@ -66,13 +69,41 @@ MapViewCache::MapViewCache(const std::shared_ptr<MapViewModel> & model, bool use
 	tilesUpToDate.resize(boost::extents[visibleSize.x][visibleSize.y]);
 }
 
-std::unique_ptr<Canvas> MapViewCache::createCanvas(const Point & size) const
+std::unique_ptr<Canvas> MapViewCache::createCanvas(const Point & size, int detail) const
 {
 	// a view drawn into the software screen cannot read from a GPU-backed cache
 	if(canvasesOnGpu)
-		return std::make_unique<Canvas>(ENGINE->screenHandler().createOffscreenCanvas(size));
+		return std::make_unique<Canvas>(ENGINE->screenHandler().createOffscreenCanvas(size, detail));
 
 	return std::make_unique<Canvas>(size, CanvasScalingPolicy::AUTO);
+}
+
+int MapViewCache::wantedObjectDetail() const
+{
+	// 高清图只做了 6 倍一档，即 3 倍图的界面下再细 2 倍
+	static constexpr int detailedInterfaceScale = 3;
+	static constexpr int detailMultiplier = 2;
+
+	const int scaling = ENGINE->screenHandler().getScalingFactor();
+	if(scaling != detailedInterfaceScale)
+		return 1;
+
+	// 屏幕上一个图块占多少物理像素（Retina 窗口按物理像素算）
+	const Point logical = ENGINE->screenHandler().getLogicalResolution();
+	const Point physical = ENGINE->screenHandler().getRenderResolution();
+	if(logical.x <= 0 || logical.y <= 0)
+		return 1;
+	const double pixelsPerPoint = std::min(static_cast<double>(physical.x) / logical.x, static_cast<double>(physical.y) / logical.y);
+	const double tilePixels = model->getSingleTileSize().x * pixelsPerPoint;
+	const int texels = MapViewModel::getNativeTileSize().x * scaling;
+
+	// 留一成余量：默认缩放差不多正好一比一，不必换
+	if(tilePixels <= texels * 1.1)
+		return 1;
+
+	const Point size = model->getTilesVisibleDimensions() * MapViewModel::getNativeTileSize() * scaling * detailMultiplier;
+	const int limit = ENGINE->screenHandler().maxOffscreenCanvasSize();
+	return size.x <= limit && size.y <= limit ? detailMultiplier : 1;
 }
 
 void MapViewCache::ensureCanvases()
@@ -100,8 +131,9 @@ void MapViewCache::ensureCanvases()
 	// 分层合成的着色器靠纹理坐标取模越过环形接缝，所以缓存必须正好是 槽位数 × 图块尺寸。
 	// GPU 缓存都满足这一点（缩得很小时存的是缩小的图块，但仍按槽位排列）；退回窗口大小的缓存则不满足
 	const bool useLayers = wantLayers && cacheAtNativeSize;
+	const int useDetail = useLayers ? wantedObjectDetail() : 1;
 
-	if(terrain && canvasesOnGpu == useGpu && cachedAtNativeSize == cacheAtNativeSize && !dimensionsStale && layered == useLayers)
+	if(terrain && canvasesOnGpu == useGpu && cachedAtNativeSize == cacheAtNativeSize && !dimensionsStale && layered == useLayers && objectDetail == useDetail)
 		return;
 
 	// Must run on the rendering thread: this object is constructed while handling a
@@ -119,19 +151,20 @@ void MapViewCache::ensureCanvases()
 	terrainTransition = createCanvas(model->getPixelsVisibleDimensions());
 
 	layered = useLayers;
+	objectDetail = useDetail;
 	liteLayersCleared = false;
 	// 标记层按需在 present() 里重建（窗口、缩放倍数可能变了）
 	decorationLayer.reset();
 	if(layered)
 	{
-		objectLayer = createCanvas(cacheDimensions);
-		swayLayer = createCanvas(cacheDimensions);
+		objectLayer = createCanvas(cacheDimensions, objectDetail);
+		swayLayer = createCanvas(cacheDimensions, objectDetail);
 		overlayLayer = createCanvas(cacheDimensions);
 		waterMaskLayer = createCanvas(cacheDimensions);
 		windMaskLayer = createCanvas(cacheDimensions);
 		reliefLayer = createCanvas(cacheDimensions);
 		splatLayer = createCanvas(cacheDimensions);
-		logGlobal->info("Map cache uses separate layers for water, wind and lighting effects (%dx%d)", cacheDimensions.x, cacheDimensions.y);
+		logGlobal->info("Map cache uses separate layers for water, wind and lighting effects (%dx%d, object detail %d)", cacheDimensions.x, cacheDimensions.y, objectDetail);
 	}
 	else
 	{
@@ -733,18 +766,46 @@ void MapViewCache::sendAtmosphereField(const std::shared_ptr<IMapRendererContext
 	ENGINE->screenHandler().setMapAtmosphereField(rgba, Point(width, height));
 }
 
-/// 特殊地面的种类（2026-11-19）：1 被诅咒的大地（修仙版“阴煞地”），2 魔法平原（“灵气草甸”）；
-/// 不是特殊地面，或是没有配材质的那几种（HotA 的三叶草地、圣地……）为 0，照旧只显示它的贴图
+/// 特殊地面的种类（2026-11-19；2026-12-18 加齐另 8 种）：1 被诅咒的大地（修仙版“阴煞地”），2 魔法平原（“灵气草甸”），
+/// 3 三叶草地（灵草地），4 邪恶迷雾（瘴雾），5 顺风（顺灵风，在海上），6 火焰之地（地火原），7 神圣之地（清灵圣地），
+/// 8 清澈池塘（清灵溪），9 魔法云（灵云薄雾），10 岩石地带（乱石原）。着色器按种类取材质图集的行（MapLayerCompositor 的 specialSet），
+/// 粒子按种类放鬼火、灵光、余烬、瘴气。不是特殊地面、或是模组新加的特殊地面为 0，照旧只显示它的贴图
 static uint8_t specialGroundKind(const CGObjectInstance * object)
 {
 	if(!object || !MapObjectDrawOrder::isSpecialGround(object))
 		return 0;
-	if(object->ID == Obj::CURSED_GROUND1 || object->ID == Obj::CURSED_GROUND2)
-		return 1;
-	if(object->ID == Obj::MAGIC_PLAINS1 || object->ID == Obj::MAGIC_PLAINS2)
-		return 2;
-	return 0;
+	switch(object->ID.getNum())
+	{
+		case Obj::CURSED_GROUND1:
+		case Obj::CURSED_GROUND2:
+			return 1;
+		case Obj::MAGIC_PLAINS1:
+		case Obj::MAGIC_PLAINS2:
+			return 2;
+		case Obj::CLOVER_FIELD:
+			return 3;
+		case Obj::EVIL_FOG:
+			return 4;
+		case Obj::FAVORABLE_WINDS:
+			return 5;
+		case Obj::FIERY_FIELDS:
+			return 6;
+		case Obj::HOLY_GROUNDS:
+			return 7;
+		case Obj::LUCID_POOLS:
+			return 8;
+		case Obj::MAGIC_CLOUDS:
+			return 9;
+		case Obj::ROCKLANDS:
+			return 10;
+		default:
+			return 0;
+	}
 }
+
+/// 地形场 R 的低 7 位：地形 + 11 × 特殊地面种类（见 IScreenHandler::setMapTerrainField）
+static constexpr uint8_t terrainFieldOther = 10;
+static constexpr uint8_t specialGroundFiery = 6;
 
 void MapViewCache::sendTerrainField(const std::shared_ptr<IMapRendererContext> & context)
 {
@@ -762,11 +823,12 @@ void MapViewCache::sendTerrainField(const std::shared_ptr<IMapRendererContext> &
 			logGlobal->info("No adventure map terrain materials (DATA/MAPMATERIALS) - terrain keeps its tile art");
 	}
 
-	// R 低四位：每个图块的地形。0~7 依次是泥地、沙地、草地、雪地、沼泽、碎石、地下、岩浆（与 TerrainId 的编号、材质图集的行一致，
-	// 着色器只给这几种铺地表材质），8 水面、9 岩石，15 为模组新增的地形，照旧显示图块原画。粒子按它放飘雪、余烬、瘴气、雨丝。
-	// R 高四位（2026-11-19）：盖在这个图块上的特殊地面种类（specialGroundKind，有几块取最上面那块）。
-	// 盖住多少由地形分布层的 A 逐像素给出（MapMaskBlend::SPECIAL_GROUND），这里只说是哪一种：着色器取材质组 7 + 种类，
-	// 并按四周图块的种类插值出阴气、灵气的浓淡；粒子按它放鬼火、灵光。种类只用高四位的低三位：
+	// R 低 7 位 = 地形 + 11 × 特殊地面种类（2026-12-18 起；原来低四位地形、高四位的低三位种类，只放得下 7 种，另 8 种特殊地面加不进来）。
+	// 地形：0~7 依次是泥地、沙地、草地、雪地、沼泽、碎石、地下、岩浆（与 TerrainId 的编号、材质图集的行一致，
+	// 着色器只给这几种铺地表材质），8 水面、9 岩石，10 为模组新增的地形，照旧显示图块原画。粒子按它放飘雪、余烬、瘴气、雨丝。
+	// 特殊地面种类 0~10（2026-11-19 起）：盖在这个图块上的特殊地面（specialGroundKind，有几块取最上面那块）。
+	// 盖住多少由地形分布层的 A 逐像素给出（MapMaskBlend::SPECIAL_GROUND），这里只说是哪一种：着色器按种类取材质图集的行，
+	// 并按四周图块的种类插值出阴气、灵气、瘴雾、地火这些的浓淡；粒子按它放鬼火、灵光、余烬、瘴气。
 	// R 最高位（2026-12-06）：小岛标记。这一格是小岛（连成一块的陆地不超过 smallIslandTiles 个图块），或是离它最近的陆地是小岛的水面。
 	// 着色器按它给小岛四周的海换岛边色带、墨笔碎浪，大陆岸用另一套（MapLayerCompositor 的 isleField；2026-12-06 起初是撒墨礁）
 	// G、B、A（2026-11-18，按地形的天气）：热浪（沙地、岩浆）、瘴气（沼泽）、熔岩照到这里的红光，都向四周晕开，
@@ -795,11 +857,17 @@ void MapViewCache::sendTerrainField(const std::shared_ptr<IMapRendererContext> &
 				if(kind != 0)
 					special = kind; // 列表按画的先后排，最后一块在最上面
 			}
-			const uint8_t terrainCode = id >= ETerrainId::DIRT && id <= ETerrainId::ROCK ? static_cast<uint8_t>(id) : 15;
-			rgba[i * 4] = static_cast<uint8_t>(terrainCode | (special << 4));
+			const uint8_t terrainCode = id >= ETerrainId::DIRT && id <= ETerrainId::ROCK ? static_cast<uint8_t>(id) : terrainFieldOther;
+			rgba[i * 4] = static_cast<uint8_t>(terrainCode + 11 * special);
 			heat[i] = id == ETerrainId::SAND ? 0.7f : (id == ETerrainId::LAVA ? 1.0f : 0.0f);
 			miasma[i] = id == ETerrainId::SWAMP ? 1.0f : 0.0f;
 			lava[i] = id == ETerrainId::LAVA ? 1.0f : 0.0f;
+			// 地火原（2026-12-18）：地缝里的地火也有热浪、照亮四周，只是比岩浆地弱
+			if(special == specialGroundFiery)
+			{
+				heat[i] = std::max(heat[i], 0.5f);
+				lava[i] = std::max(lava[i], 0.45f);
+			}
 		}
 	}
 
@@ -921,6 +989,16 @@ constexpr float riverLakeEndFade = 0.4f;
 constexpr float riverLakeFlare = 1.6f;
 constexpr float riverSeaFlare = 1.35f;
 constexpr float riverMouthFlareLength = 1.8f;
+/// 两水洲（河口物件，2026-12-18）把河分成两股入海（“二水中分”）：分汊点在入口格下游第一格的格心，
+/// 两股到海边时各离原中线这么多图块。河带连岸约 0.56 图块宽，两股中间夹出一道约 0.25 图块的洲，两水洲的图在上面画沙洲、芦苇。
+/// 不靠放宽一条河口：合成器把宽度系数超过 1.6 的当成进湖后的淡出段，放宽后两岸又淡掉，只剩中间约 0.36 图块的水，夹不下沙洲
+constexpr float riverDeltaSpread = 0.4f;
+/// 河带贴图离河中线 ±这么多图块（与 MapLayerCompositor 的 riverStripHalfSpan、river-concepts 的 strip.py HALF_SPAN 一致），
+/// 用来按 MapRiver.png 的宽高算一周期多少图块
+constexpr float riverStripHalfSpan = 0.8f;
+/// 两水洲那段取河带的哪里：河带首尾接缝那一截（strip.py 按最小差异剪缝，现在那张贴图接缝处约 1.5 图块是沙、没有水）
+/// 落在两水洲上时，分汊那几格的水整段不见（2026-12-18 实机）。按周期对齐，分汊点往下游这么多图块落在河带正中（离接缝最远）
+constexpr float riverDeltaPhaseLead = 1.15f;
 /// 坐标场 A 通道存 宽度系数 ÷ 它（河口放宽后会超过 1）；与合成器着色器的 riverWidthScale 一致
 constexpr float riverWidthScale = 2.0f;
 /// 源头：往下多长一段由窄变宽（图块）、源头的宽度系数。
@@ -962,6 +1040,8 @@ struct RiverLine
 	bool junctionAtEnd = false;
 	bool lakeAtStart = false; ///< 这一端流进（或流出）湖泊物件：中线已朝湖伸出 riverLakeReach，不按源头收窄
 	bool lakeAtEnd = false;
+	bool deltaSplit = false; ///< 在两水洲里分成两股（见 riverDeltaSpread）：两股都记下分汊点，顺流坐标按它对齐河带中段
+	RiverPoint splitAt{0.0f, 0.0f};
 	bool flowReversed = false;
 };
 
@@ -1139,6 +1219,29 @@ static std::vector<RiverLine> traceRiverLines(const IMapRendererContext & contex
 
 	auto centre = [&](int i) { return RiverPoint{i % width + 0.5f, i / width + 0.5f}; };
 
+	// 两水洲（河口物件 riverDelta，2026-12-18）：随机图把河停在入口格，物件占入口格下游 2 格陆地 + 1 格海面的 3×3
+	// （engine/lib/rmg/modificators/RiverPlacer.cpp 的 deltaTemplates；图右下角对齐锚点格）。原来河在入口格按源头收窄，
+	// 后面接物件自己画的分汊水道，颜色、宽窄都接不上。现在记下各个两水洲的 3×3，河端正前方落在里面时中线一直伸进海里，
+	// 按入海口画；两水洲的图只画河口里的沙洲、芦苇，水面留空
+	std::vector<int3> deltaAnchors;
+	for(int y = 0; y < height; ++y)
+		for(int x = 0; x < width; ++x)
+			for(const auto & id : context.getObjects(int3(x, y, level)))
+			{
+				const CGObjectInstance * object = context.getObject(id);
+				if(object && object->ID == Obj::RIVER_DELTA && !vstd::contains(deltaAnchors, object->anchorPos()))
+					deltaAnchors.push_back(object->anchorPos());
+			}
+	auto underDelta = [&](int i)
+	{
+		const int x = i % width;
+		const int y = i / width;
+		for(const int3 & a : deltaAnchors)
+			if(x <= a.x && x >= a.x - 2 && y <= a.y && y >= a.y - 2)
+				return true;
+		return false;
+	};
+
 	// 汇流处：每段的一端（end 0 是开头、1 是结尾）离开汇流处的方向，取往里第二个图块，比只看相邻图块准
 	auto leaving = [&](int segment, int end) -> RiverPoint
 	{
@@ -1250,6 +1353,53 @@ static std::vector<RiverLine> traceRiverLines(const IMapRendererContext & contex
 						outward = (d + 2) % 4;
 				int mouth = -1;
 				const int ahead = neighbour(tile, outward);
+				// 正前方是两水洲：顺着去向数过它盖住的陆地，数到海（最多 3 格）就按入海口从最后一格陆地往海里伸
+				int deltaLand = 0;
+				if(ahead >= 0 && !isWater[ahead] && underDelta(ahead))
+				{
+					int t = ahead;
+					int k = 0;
+					while(t >= 0 && !isWater[t] && k < 3)
+					{
+						++k;
+						t = neighbour(t, outward);
+					}
+					if(t < 0 || isWater[t])
+						deltaLand = k;
+				}
+				if(deltaLand > 0)
+				{
+					// 分成两股（见 riverDeltaSpread）：这条河过了分汊点拐向一侧、到海边再往海里伸 riverMouthReach；
+					// 另一股另起一条河，开头停在分汊点、记作汇流端（同支流汇进干流的画法：从干流里慢慢长出来，两层坐标场软过渡），
+					// 拐向另一侧入海。流向照旧按两端定：汇流端比入海口更像上游，水从分汊点流向海
+					const RiverPoint c = centre(tile);
+					const RiverPoint forward{static_cast<float>(stepX[outward]), static_cast<float>(stepY[outward])};
+					const RiverPoint across{-forward.y, forward.x};
+					auto at = [&](float ahead, float aside)
+					{
+						return RiverPoint{c.x + forward.x * ahead + across.x * aside, c.y + forward.y * ahead + across.y * aside};
+					};
+					const float land = static_cast<float>(deltaLand);
+					const float split = std::min(1.0f, land - 0.5f);
+					for(const RiverPoint & p : {at(split, 0.0f), at(land, -riverDeltaSpread), at(land + riverMouthReach, -riverDeltaSpread)})
+					{
+						if(side == 0)
+							line.points.insert(line.points.begin(), p);
+						else
+							line.points.push_back(p);
+					}
+					(side == 0 ? line.mouthAtStart : line.mouthAtEnd) = true;
+					line.deltaSplit = true;
+					line.splitAt = at(split, 0.0f);
+					RiverLine branch;
+					branch.points = {at(split, 0.0f), at(land, riverDeltaSpread), at(land + riverMouthReach, riverDeltaSpread)};
+					branch.junctionAtStart = true;
+					branch.mouthAtEnd = true;
+					branch.deltaSplit = true;
+					branch.splitAt = line.splitAt;
+					lines.push_back(std::move(branch));
+					continue;
+				}
 				if(ahead < 0 || isWater[ahead])
 					mouth = outward;
 				for(int d = 0; d < 4 && mouth < 0; ++d)
@@ -1601,6 +1751,15 @@ void MapViewCache::sendRiverField(const std::shared_ptr<IMapRendererContext> & c
 			return std::vector<uint8_t>(data.get(), data.get() + size);
 		};
 		std::vector<uint8_t> strip = readData("DATA/MAPRIVER");
+		// PNG 文件头 IHDR 里的宽高（第 16～23 字节，大端）：一周期 = 宽 ÷ 每图块像素数（高 ÷ 2 × riverStripHalfSpan），同合成器
+		if(strip.size() >= 24 && strip[1] == 'P' && strip[2] == 'N' && strip[3] == 'G')
+		{
+			auto be32 = [&](size_t at) { return (uint32_t(strip[at]) << 24) | (uint32_t(strip[at + 1]) << 16) | (uint32_t(strip[at + 2]) << 8) | uint32_t(strip[at + 3]); };
+			const uint32_t stripWidth = be32(16);
+			const uint32_t stripHeight = be32(20);
+			if(stripWidth > 0 && stripHeight > 0)
+				riverStripPeriod = static_cast<float>(stripWidth) * 2.0f * riverStripHalfSpan / static_cast<float>(stripHeight);
+		}
 		if(!strip.empty())
 		{
 			std::vector<uint8_t> flow = readData("DATA/MAPRIVERFLOW");
@@ -1620,6 +1779,8 @@ void MapViewCache::sendRiverField(const std::shared_ptr<IMapRendererContext> & c
 	if(lines.empty())
 	{
 		ENGINE->screenHandler().setMapRiverField({}, {}, Point(), 0, riverFieldReach);
+		riverWater = RiverWaterField();
+		riverWater.level = model->getLevel();
 		return;
 	}
 
@@ -1640,6 +1801,33 @@ void MapViewCache::sendRiverField(const std::shared_ptr<IMapRendererContext> & c
 	std::vector<float> offsets(lines.size());
 	for(size_t i = 0; i < lines.size(); ++i)
 		offsets[i] = 3.71f * static_cast<float>(i) + 1.3f;
+	// 两水洲的两股：分汊点往下游 riverDeltaPhaseLead 落在河带正中（见该常数）。两股相位相同、顺流坐标错开整数个周期，
+	// 着色器才不会把挨着的两股当成同一条河（顺流坐标差 1.5 图块以内算同一条）；下面错开重画时也只挪整周期
+	auto isPhased = [&](size_t i) { return lines[i].deltaSplit && riverStripPeriod > 0.0f; };
+	for(size_t i = 0; i < lines.size(); ++i)
+	{
+		if(!isPhased(i))
+			continue;
+		const RiverLine & line = lines[i];
+		float arc = 0.0f;
+		float splitArc = 0.0f;
+		float best = std::numeric_limits<float>::max();
+		for(size_t k = 0; k < line.points.size(); ++k)
+		{
+			if(k > 0)
+				arc += std::hypot(line.points[k].x - line.points[k - 1].x, line.points[k].y - line.points[k - 1].y);
+			const float d = std::hypot(line.points[k].x - line.splitAt.x, line.points[k].y - line.splitAt.y);
+			if(d < best)
+			{
+				best = d;
+				splitArc = arc;
+			}
+		}
+		const float downstream = line.flowReversed ? arc - splitArc : splitArc;
+		float offset = riverStripPeriod * 0.5f - riverDeltaPhaseLead - downstream;
+		offset -= riverStripPeriod * std::floor(offset / riverStripPeriod);
+		offsets[i] = offset + riverStripPeriod * static_cast<float>(1 + i % 11);
+	}
 	std::unique_ptr<RiverFieldLayers> field;
 	for(int attempt = 0; attempt < 6; ++attempt)
 	{
@@ -1659,12 +1847,81 @@ void MapViewCache::sendRiverField(const std::shared_ptr<IMapRendererContext> & c
 		if(clashing.empty())
 			break;
 		for(int i : clashing)
-			offsets[i] += 7.3f;
+			offsets[i] += isPhased(i) ? riverStripPeriod : 7.3f;
 	}
 
 	// 没有一处两河挨着时第二层整张为空，不交给合成器（省一张坐标场大小的纹理）
 	const bool twoRivers = std::any_of(field->line[1].begin(), field->line[1].end(), [](int l) { return l >= 0; });
 	ENGINE->screenHandler().setMapRiverField(field->rgba[0], twoRivers ? field->rgba[1] : std::vector<uint8_t>(), fieldSize, texelsPerTile, riverFieldReach);
+
+	// 英雄蹚水时查脚下是不是河水（riverWaterAt）：合成器那份已经拷走，这里直接接过来
+	riverWater.rgba[0] = std::move(field->rgba[0]);
+	riverWater.rgba[1] = twoRivers ? std::move(field->rgba[1]) : std::vector<uint8_t>();
+	riverWater.size = fieldSize;
+	riverWater.texelsPerTile = texelsPerTile;
+	riverWater.level = model->getLevel();
+}
+
+/// 河带里哪一段是水（2026-12-19）：按 MapRiverFlow.png 的水面掩码逐行平均量的，宽度系数为 1 时离中线（带符号，同坐标场）
+/// −0.36～−0.26 图块渐入、+0.06～+0.16 图块渐出（水面偏在中线左手一侧，两边是沙岸、墨岸）。河宽按宽度系数放缩，同合成器铺河带
+static constexpr float riverWaterInFrom = -0.36f;
+static constexpr float riverWaterInTo = -0.26f;
+static constexpr float riverWaterOutFrom = 0.06f;
+static constexpr float riverWaterOutTo = 0.16f;
+
+static float smoothstepCpu(float edge0, float edge1, float x)
+{
+	const float t = std::clamp((x - edge0) / (edge1 - edge0), 0.0f, 1.0f);
+	return t * t * (3.0f - 2.0f * t);
+}
+
+MapViewCache::WaterHere MapViewCache::riverWaterAt(float x, float y, int level) const
+{
+	WaterHere here;
+	const int perTile = riverWater.texelsPerTile;
+	if(perTile <= 0 || level != riverWater.level)
+		return here;
+	const int tx = static_cast<int>(std::floor(x * static_cast<float>(perTile)));
+	const int ty = static_cast<int>(std::floor(y * static_cast<float>(perTile)));
+	if(tx < 1 || ty < 1 || tx >= riverWater.size.x - 1 || ty >= riverWater.size.y - 1)
+		return here;
+	const int index = ty * riverWater.size.x + tx;
+	for(const std::vector<uint8_t> & rgba : riverWater.rgba)
+	{
+		if(rgba.empty())
+			continue;
+		const uint8_t * texel = rgba.data() + static_cast<size_t>(index) * 4;
+		if(texel[3] == 0)
+			continue;
+		// 解码同合成器着色器的 riverAccumulate、riverStripHalfWidth：源头收窄到 riverSourceWidth 为止、河口放宽到 riverLakeFlare 为止，
+		// 再往外（河尾、进湖端点之外）是淡出段
+		const float width = static_cast<float>(texel[3]) / 255.0f * riverWidthScale;
+		const float across = (static_cast<float>(texel[0]) / 255.0f * 2.0f - 1.0f) * riverFieldReach;
+		const float unit = across / std::clamp(width, riverSourceWidth, riverLakeFlare);
+		float water = smoothstepCpu(riverWaterInFrom, riverWaterInTo, unit) * (1.0f - smoothstepCpu(riverWaterOutFrom, riverWaterOutTo, unit));
+		water *= smoothstepCpu(0.0f, riverSourceWidth, width) * (1.0f - smoothstepCpu(riverLakeFlare, riverWidthScale, width));
+		if(water <= here.water)
+			continue;
+		here.water = water;
+
+		// 水往哪流：顺流坐标沿水流方向增加，取左右、上下相邻纹素的差；只认同一条河的（顺流坐标差 1.5 图块以内，同着色器）
+		auto alongAt = [&](int i) { return static_cast<float>((rgba[i * 4 + 1] << 8) | rgba[i * 4 + 2]) / riverAlongScale; };
+		const float center = alongAt(index);
+		auto gapTo = [&](int i) -> float
+		{
+			if(rgba[static_cast<size_t>(i) * 4 + 3] == 0)
+				return 0.0f;
+			float d = alongAt(i) - center;
+			d -= riverAlongWrap * std::round(d / riverAlongWrap);
+			return std::abs(d) < 1.5f ? d : 0.0f;
+		};
+		const float gx = gapTo(index + 1) - gapTo(index - 1);
+		const float gy = gapTo(index + riverWater.size.x) - gapTo(index - riverWater.size.x);
+		const float length = std::hypot(gx, gy);
+		here.flowX = length > 1e-4f ? gx / length : 0.0f;
+		here.flowY = length > 1e-4f ? gy / length : 0.0f;
+	}
+	return here;
 }
 
 /// 云雾散开（2026-11-18）：揭开后多少秒散尽；揭开的图块按离原先看得见的地方的步数依次开始，每一步晚这么多秒，最多排这么多步；
@@ -1985,15 +2242,35 @@ static bool isSparkling(const CGObjectInstance * object)
 	}
 }
 
-/// 蹄印多久淡完（秒）：风把沙地上的吹平得快，雪地上的留得久；从 fadeStart 起开始淡
+/// 城镇屋顶冒不冒炊烟（画法见 MapParticles::buildSmoke）。2026-12-16 用户要求关掉
+static constexpr bool townSmoke = false;
+
+/// 印多久淡完（秒）：风把沙地上的吹平得快，雪地上的留得久，从 footprintFadeStart 起开始淡；
+/// 草地上踩倒的草十几秒就弹回来，踩下几秒后就开始淡（2026-12-18）
 static constexpr float footprintFadeStart = 20.0f;
 static constexpr float sandFootprintLife = 40.0f;
 static constexpr float snowFootprintLife = 60.0f;
-/// 英雄每走这么远（图块）踩一对蹄印；最多记这么多对（所有地图层合计），再多就去掉最早的
-static constexpr float footprintSpacing = 0.42f;
-static constexpr size_t maxStoredFootprints = 160;
-/// 马蹄在英雄站的图块中心往下这么多（图块）
-static constexpr float hoofOffset = 0.25f;
+static constexpr float grassFootprintFadeStart = 3.0f;
+static constexpr float grassFootprintLife = 14.0f;
+/// 最多记这么多个印（所有地图层合计），再多就去掉最早的
+static constexpr size_t maxStoredFootprints = 200;
+/// 步行英雄的默认步态（2026-12-18 量过六位修士的行走帧：脚底在画布最下一行附近、水平居中，即站的图块下沿正中）。
+/// 行走循环固定 400 毫秒、每格 150 毫秒，画面上一步要跨 1.3 个图块（脚本来就在滑），照着画面落脚印会稀得连不成路，
+/// 所以按人的身量定步幅：半个图块一步、两脚各离中线 0.07 个图块
+static constexpr float shoeStride = 0.5f;
+static constexpr float shoeGauge = 0.07f;
+static constexpr float shoeFeet = 0.42f;
+/// 落脚的记录留多久（秒）：粒子那边按编号认，只要不漏掉就行
+static constexpr float footfallKeep = 1.0f;
+/// 河里的涟漪（2026-12-19）多久散尽（秒）：走着的一脚、踩进水的一脚、站着不动泛的一圈。
+/// 合成器着色器按剩下的寿命比例算涟漪多大、漂了多远，与它的 rippleStepLife 等一致
+static constexpr float rippleStepLife = 1.3f;
+static constexpr float rippleSplashLife = 1.8f;
+static constexpr float rippleIdleLife = 2.4f;
+/// 站在水里不动时隔多久泛一圈（秒）；停下后先等这么多的六成（走着的涟漪还没散）
+static constexpr float idleRippleEvery = 2.0f;
+/// 脚下河水多少算踩在水里（riverWaterAt 的 water；水边过渡带的一半）
+static constexpr float wetThreshold = 0.5f;
 
 /// 物件在地图上的落点：可访问物件取入口格；不可访问的（熔岩流、火山、熔岩湖这类装饰）没有入口格，
 /// 问 visitablePos() 每次都会写一条 DEBUG 日志——每帧收集光源时熔岩在视野附近就是每秒几千行
@@ -2020,6 +2297,7 @@ void MapViewCache::sendObjectEffects(const std::shared_ptr<IMapRendererContext> 
 	objectEffects.sparkles.clear();
 	objectEffects.chimneys.clear();
 	objectEffects.dust.clear();
+	objectEffects.heroes.clear();
 	++litFrame;
 	for(int y = tiles.top() - reach; y < tiles.bottom() + reach; ++y)
 	{
@@ -2123,7 +2401,7 @@ void MapViewCache::sendObjectEffects(const std::shared_ptr<IMapRendererContext> 
 					objectEffects.sparkles.push_back(sparkle);
 				}
 
-				if(town && !blocked.empty())
+				if(townSmoke && town && !blocked.empty())
 				{
 					// 炊烟从城里最上一排房子的屋顶冒出：两三处，在占地范围里左右错开
 					int left = std::numeric_limits<int>::max();
@@ -2168,37 +2446,69 @@ void MapViewCache::sendObjectEffects(const std::shared_ptr<IMapRendererContext> 
 void MapViewCache::trackHero(const std::shared_ptr<IMapRendererContext> & context, const CGHeroInstance * hero, float x, float y, float dt, std::chrono::steady_clock::time_point now)
 {
 	const int id = hero->id.getNum();
+	objectEffects.heroes.push_back({id, x, y + gaitOf(hero).feet});
 	const auto known = heroTrails.find(id);
 	// 第一次看见、或者一下子挪了一个多图块（传送、换了地图层、重新载入）：从这里重新开始记，不画中间
 	if(known == heroTrails.end() || std::hypot(x - known->second.x, y - known->second.y) > 1.5f)
 	{
-		heroTrails[id] = HeroTrail{x, y, x, y, now};
+		heroTrails[id] = HeroTrail{x, y, 0.0f, 1, now};
 		return;
 	}
 
 	HeroTrail & trail = known->second;
-	const float vx = dt > 0.0f ? (x - trail.x) / dt : 0.0f;
-	const float vy = dt > 0.0f ? (y - trail.y) / dt : 0.0f;
+	const float fromX = trail.x;
+	const float fromY = trail.y;
+	const float moveX = x - fromX;
+	const float moveY = y - fromY;
+	const float moved = std::hypot(moveX, moveY);
+	const float vx = dt > 0.0f ? moveX / dt : 0.0f;
+	const float vy = dt > 0.0f ? moveY / dt : 0.0f;
 	trail.x = x;
 	trail.y = y;
 	trail.seen = now;
 
-	if(hero->inBoat())
+	// 坐船的不沾地；飞着的（天使之翼、飞行术）也不
+	if(hero->inBoat() || hero->hasBonusOfType(BonusType::FLYING_MOVEMENT))
 	{
-		trail.printX = x;
-		trail.printY = y;
+		trail.since = 0.0f;
 		return;
 	}
 
-	const int3 tile(static_cast<int>(std::floor(x)), static_cast<int>(std::floor(y + hoofOffset)), hero->visitablePos().z);
+	const HeroGait & gait = gaitOf(hero);
+	const int level = hero->visitablePos().z;
+	const int3 tile(static_cast<int>(std::floor(x)), static_cast<int>(std::floor(y + gait.feet)), level);
 	if(!context->isInMap(tile))
 		return;
 	const TerrainTile & ground = context->getMapTile(tile);
 	const TerrainId terrain = ground.getTerrainID();
 	const bool road = ground.hasRoad();
 
-	// 扬尘：走路时才有；路上是夯实的土路，扬的是一点泥土
-	if(std::hypot(vx, vy) > 0.3f)
+	// 蹚水（2026-12-19）：按脚落的位置查河水，不按站的图块（脚画在图块下沿：顺着东西向的河走时脚在南岸上，不溅水）。
+	// 路过河当是石桥、踏石，不算。踩进水的那一下溅一大片、泛一大圈；站在水里不动，隔一会儿泛一圈淡的
+	const float speed = std::hypot(vx, vy);
+	const WaterHere water = road ? WaterHere() : riverWaterAt(x, y + gait.feet, level);
+	const bool wet = water.water > wetThreshold;
+	if(wet && !trail.wet && speed > 0.3f)
+	{
+		addRipple(x, y + gait.feet, level, water, MapFootprint::Ripple::SPLASH, now);
+		addFootfall(x, y + gait.feet, level, vx / speed, vy / speed, id, MapFootfall::Kind::SPLASH, now);
+		playWadeSound(MapFootfall::Kind::SPLASH, now);
+	}
+	trail.wet = wet;
+	if(wet && speed < 0.05f)
+	{
+		trail.calm += dt;
+		if(trail.calm >= idleRippleEvery)
+		{
+			trail.calm -= idleRippleEvery;
+			addRipple(x, y + gait.feet, level, water, MapFootprint::Ripple::IDLE, now);
+		}
+	}
+	else
+		trail.calm = idleRippleEvery * 0.4f;
+
+	// 扬尘：走路时才有；路上是夯实的土路，扬的是一点泥土。草地不扬尘，落脚时踢起几片草屑（plantFoot）；水里不扬尘
+	if(speed > 0.3f && !wet)
 	{
 		std::optional<MapDustSource::Kind> kind;
 		if(road)
@@ -2211,14 +2521,12 @@ void MapViewCache::trackHero(const std::shared_ptr<IMapRendererContext> & contex
 			kind = MapDustSource::Kind::SNOW;
 		else if(terrain == TerrainId::LAVA)
 			kind = MapDustSource::Kind::ASH;
-		else if(terrain == TerrainId::GRASS)
-			kind = MapDustSource::Kind::GRASS;
 
 		if(kind)
 		{
 			MapDustSource source;
 			source.x = x;
-			source.y = y + hoofOffset;
+			source.y = y + gait.feet;
 			source.vx = vx;
 			source.vy = vy;
 			source.kind = *kind;
@@ -2227,35 +2535,198 @@ void MapViewCache::trackHero(const std::shared_ptr<IMapRendererContext> & contex
 		}
 	}
 
-	// 蹄印：每走 footprintSpacing 踩一对，朝着走的方向；只在沙地、雪地上，路上不留
-	const float stepX = x - trail.printX;
-	const float stepY = y - trail.printY;
-	const float step = std::hypot(stepX, stepY);
-	if(step < footprintSpacing)
+	// 印：每走 stride 落一脚，落点按这一帧走过的线段插值（帧率低时间距也匀）。步行左右脚交替，往两边各偏 gauge
+	if(moved < 1e-4f)
 		return;
-	trail.printX = x;
-	trail.printY = y;
-	if(road || (terrain != TerrainId::SAND && terrain != TerrainId::SNOW))
+	const float dirX = moveX / moved;
+	const float dirY = moveY / moved;
+	float travelled = 0.0f;
+	while(trail.since + (moved - travelled) >= gait.stride)
+	{
+		travelled += gait.stride - trail.since;
+		trail.since = 0.0f;
+		trail.foot = -trail.foot;
+		const float side = gait.gauge * static_cast<float>(trail.foot);
+		const float printX = fromX + dirX * travelled - dirY * side;
+		const float printY = fromY + dirY * travelled + dirX * side + gait.feet;
+		plantFoot(context, gait, printX, printY, level, dirX, dirY, id, now);
+	}
+	trail.since += moved - travelled;
+}
+
+void MapViewCache::plantFoot(const std::shared_ptr<IMapRendererContext> & context, const HeroGait & gait, float x, float y, int level, float dirX, float dirY,
+	int hero, std::chrono::steady_clock::time_point now)
+{
+	const int3 tile(static_cast<int>(std::floor(x)), static_cast<int>(std::floor(y)), level);
+	if(!context->isInMap(tile))
+		return;
+	const TerrainTile & ground = context->getMapTile(tile);
+	// 路上是夯实的，不留印（路过河当是石桥、踏石，也不溅水）
+	if(ground.hasRoad())
+		return;
+
+	// 河水里：不留印（河面盖在地面上，印也看不见），泛一圈涟漪、溅几滴水
+	const WaterHere water = riverWaterAt(x, y, level);
+	if(water.water > wetThreshold)
+	{
+		addRipple(x, y, level, water, MapFootprint::Ripple::STEP, now);
+		addFootfall(x, y, level, dirX, dirY, hero, MapFootfall::Kind::WADE, now);
+		playWadeSound(MapFootfall::Kind::WADE, now);
+		return;
+	}
+
+	std::optional<MapFootprint::Ground> kind;
+	const TerrainId terrain = ground.getTerrainID();
+	if(terrain == TerrainId::SAND)
+		kind = MapFootprint::Ground::SAND;
+	else if(terrain == TerrainId::SNOW)
+		kind = MapFootprint::Ground::SNOW;
+	else if(terrain == TerrainId::GRASS)
+		kind = MapFootprint::Ground::GRASS;
+	if(!kind)
 		return;
 
 	Footprint footprint;
 	footprint.print.x = x;
-	footprint.print.y = y + hoofOffset;
-	footprint.print.dirX = stepX / step;
-	footprint.print.dirY = stepY / step;
-	footprint.print.ground = terrain == TerrainId::SNOW ? MapFootprint::Ground::SNOW : MapFootprint::Ground::SAND;
-	footprint.level = tile.z;
+	footprint.print.y = y;
+	footprint.print.dirX = dirX;
+	footprint.print.dirY = dirY;
+	footprint.print.ground = *kind;
+	footprint.print.shape = gait.shape;
+	footprint.level = level;
+	footprint.made = now;
+	footprints.push_back(footprint);
+	while(footprints.size() > maxStoredFootprints)
+		footprints.pop_front();
+
+	if(*kind == MapFootprint::Ground::GRASS)
+		addFootfall(x, y, level, dirX, dirY, hero, MapFootfall::Kind::GRASS, now);
+}
+
+void MapViewCache::addRipple(float x, float y, int level, const WaterHere & water, MapFootprint::Ripple ripple, std::chrono::steady_clock::time_point now)
+{
+	Footprint footprint;
+	footprint.print.x = x;
+	footprint.print.y = y;
+	footprint.print.dirX = water.flowX;
+	footprint.print.dirY = water.flowY;
+	footprint.print.ground = MapFootprint::Ground::WATER;
+	footprint.print.ripple = ripple;
+	footprint.level = level;
 	footprint.made = now;
 	footprints.push_back(footprint);
 	while(footprints.size() > maxStoredFootprints)
 		footprints.pop_front();
 }
 
+void MapViewCache::addFootfall(float x, float y, int level, float dirX, float dirY, int hero, MapFootfall::Kind kind, std::chrono::steady_clock::time_point now)
+{
+	Footfall footfall;
+	footfall.fall.x = x;
+	footfall.fall.y = y;
+	footfall.fall.dirX = dirX;
+	footfall.fall.dirY = dirY;
+	footfall.fall.hero = hero;
+	footfall.fall.serial = ++footfallSerial;
+	footfall.fall.kind = kind;
+	footfall.level = level;
+	footfall.made = now;
+	footfalls.push_back(footfall);
+}
+
+namespace
+{
+/// 蹚水声：走的每一脚最密隔多少秒一声（默认每格 150 毫秒、一格两步，每一脚都放太密，哗啦声连成一片）；
+/// 踩进水的那一声之后多久不放走的那一声（它自己有 0.7 秒的尾音）
+constexpr float wadeSoundGap = 0.22f;
+constexpr float splashSoundHold = 0.35f;
+constexpr int maxWadeSounds = 8;
+}
+
+void MapViewCache::playWadeSound(MapFootfall::Kind kind, std::chrono::steady_clock::time_point now)
+{
+	const bool splash = kind == MapFootfall::Kind::SPLASH;
+	const int slot = splash ? 1 : 0;
+	const std::string stem = splash ? "MAPSPLS" : "MAPWADE";
+	if(wadeSoundCount[slot] < 0)
+	{
+		wadeSoundCount[slot] = 0;
+		while(wadeSoundCount[slot] < maxWadeSounds
+			&& CResourceHandler::get()->existsResource(AudioPath::builtin(stem + std::to_string(wadeSoundCount[slot])).addPrefix("SOUNDS/")))
+			++wadeSoundCount[slot];
+	}
+	const int count = wadeSoundCount[slot];
+	if(count == 0)
+		return;
+
+	const float since = std::chrono::duration<float>(now - wadeSoundAt).count();
+	if(!splash && since < wadeSoundGap)
+		return;
+	wadeSoundAt = splash ? now + std::chrono::milliseconds(static_cast<int>((splashSoundHold - wadeSoundGap) * 1000.0f)) : now;
+
+	// 随机挑一个，不和上一次同一个
+	wadeSoundSeed = wadeSoundSeed * 1664525u + 1013904223u;
+	int pick = static_cast<int>((wadeSoundSeed >> 8) % static_cast<uint32_t>(count));
+	if(count > 1 && pick == wadeSoundLast[slot])
+		pick = (pick + 1) % count;
+	wadeSoundLast[slot] = pick;
+	ENGINE->sound().playSound(AudioPath::builtin(stem + std::to_string(pick)));
+}
+
+const MapViewCache::HeroGait & MapViewCache::gaitOf(const CGHeroInstance * hero)
+{
+	// 动画名与 HeroMovementController 找专用脚步声时一样取（去掉 SPRITES/ 前缀）
+	std::string anim = hero->appearance ? hero->appearance->animationFile.getName() : std::string();
+	if(boost::starts_with(anim, "SPRITES/"))
+		anim = anim.substr(std::string("SPRITES/").length());
+
+	const auto known = heroGaits.find(anim);
+	if(known != heroGaits.end())
+		return known->second;
+
+	HeroGait gait;
+	const JsonPath path = JsonPath::builtin("config/mapGaits/" + anim);
+	if(!anim.empty() && CResourceHandler::get()->existsResource(path))
+	{
+		const JsonNode node(path);
+		if(node["print"].String() == "shoe")
+		{
+			gait.shape = MapFootprint::Shape::SHOE;
+			gait.stride = shoeStride;
+			gait.gauge = shoeGauge;
+			gait.feet = shoeFeet;
+		}
+		if(node["stride"].isNumber())
+			gait.stride = std::clamp(static_cast<float>(node["stride"].Float()), 0.15f, 2.0f);
+		if(node["gauge"].isNumber())
+			gait.gauge = std::clamp(static_cast<float>(node["gauge"].Float()), 0.0f, 0.5f);
+		if(node["feet"].isNumber())
+			gait.feet = std::clamp(static_cast<float>(node["feet"].Float()), -0.5f, 0.5f);
+		logGlobal->debug("Hero map gait %s: %s, stride %.2f, gauge %.2f, feet %.2f", anim, node["print"].String(), gait.stride, gait.gauge, gait.feet);
+	}
+	return heroGaits.emplace(anim, gait).first->second;
+}
+
 void MapViewCache::collectFootprints(const Rect & tiles, std::chrono::steady_clock::time_point now)
 {
+	auto fadeStartOf = [](const Footprint & footprint)
+	{
+		return footprint.print.ground == MapFootprint::Ground::GRASS ? grassFootprintFadeStart : footprintFadeStart;
+	};
 	auto lifeOf = [](const Footprint & footprint)
 	{
-		return footprint.print.ground == MapFootprint::Ground::SNOW ? snowFootprintLife : sandFootprintLife;
+		switch(footprint.print.ground)
+		{
+			case MapFootprint::Ground::SNOW:
+				return snowFootprintLife;
+			case MapFootprint::Ground::GRASS:
+				return grassFootprintLife;
+			case MapFootprint::Ground::WATER:
+				return footprint.print.ripple == MapFootprint::Ripple::SPLASH ? rippleSplashLife
+					: (footprint.print.ripple == MapFootprint::Ripple::IDLE ? rippleIdleLife : rippleStepLife);
+			default:
+				return sandFootprintLife;
+		}
 	};
 	std::erase_if(footprints, [&](const Footprint & footprint)
 	{
@@ -2268,17 +2739,33 @@ void MapViewCache::collectFootprints(const Rect & tiles, std::chrono::steady_clo
 	{
 		if(footprint.level != level)
 			continue;
-		// 只要可见窗口附近的（合成器最多画 maxFootprints 对，取最新的）
+		// 只要可见窗口附近的（合成器最多画 maxFootprints 个，取最新的）
 		if(footprint.print.x < static_cast<float>(tiles.left() - 1) || footprint.print.x > static_cast<float>(tiles.right() + 1)
 			|| footprint.print.y < static_cast<float>(tiles.top() - 1) || footprint.print.y > static_cast<float>(tiles.bottom() + 1))
 			continue;
 		const float age = std::chrono::duration<float>(now - footprint.made).count();
 		const float life = lifeOf(footprint);
-		const float fade = std::clamp((age - footprintFadeStart) / (life - footprintFadeStart), 0.0f, 1.0f);
 		MapFootprint print = footprint.print;
-		print.alpha = (1.0f - fade) * (1.0f - fade);
+		if(print.ground == MapFootprint::Ground::WATER)
+		{
+			// 涟漪：剩下的寿命比例，合成器据此算多大、漂多远、多淡
+			print.alpha = std::clamp(1.0f - age / life, 0.0f, 1.0f);
+		}
+		else
+		{
+			const float fadeStart = fadeStartOf(footprint);
+			const float fade = std::clamp((age - fadeStart) / (life - fadeStart), 0.0f, 1.0f);
+			print.alpha = (1.0f - fade) * (1.0f - fade);
+		}
 		objectEffects.footprints.push_back(print);
 	}
+
+	// 落脚：留最近一秒的，粒子那边按编号只踢一次草屑、溅一次水
+	std::erase_if(footfalls, [&](const Footfall & footfall) { return std::chrono::duration<float>(now - footfall.made).count() > footfallKeep; });
+	objectEffects.footfalls.clear();
+	for(const Footfall & footfall : footfalls)
+		if(footfall.level == level)
+			objectEffects.footfalls.push_back(footfall.fall);
 }
 
 void MapViewCache::setHoveredObject(int objectID, MapHighlight::Tone tone, const int3 & battleTile)
@@ -2370,7 +2857,7 @@ void MapViewCache::updateGuardZone(const std::shared_ptr<IMapRendererContext> & 
 	zone.strength = std::min(1.0f, zone.strength + dt / fadeIn);
 }
 
-/// 悬停描边画布四周留的边（原版像素），要比合成器描边的光晕半径宽
+/// 悬停描边画布四周留的边（原版像素），要比合成器描边的宣纸晕半径（highlightHaloReach）宽
 static constexpr int highlightMargin = 8;
 
 void MapViewCache::updateHighlight(const std::shared_ptr<IMapRendererContext> & context, const CGObjectInstance * guardian, std::chrono::steady_clock::time_point now)
@@ -2423,6 +2910,7 @@ void MapViewCache::updateHighlight(const std::shared_ptr<IMapRendererContext> & 
 		}
 		highlightDrawnObject = id;
 		highlightDrawnAt = now;
+		++highlightRevision;
 	}
 
 	const float margin = static_cast<float>(highlightMargin) / 32.0f;
@@ -2432,6 +2920,7 @@ void MapViewCache::updateHighlight(const std::shared_ptr<IMapRendererContext> & 
 	highlight.width = static_cast<float>(width + extra) + 2.0f * margin;
 	highlight.height = static_cast<float>(height) + 2.0f * margin;
 	highlight.tone = showGuardian ? MapHighlight::Tone::ENEMY : static_cast<MapHighlight::Tone>(hoveredTone.load());
+	highlight.revision = highlightRevision;
 	// 移上去 0.15 秒内淡入
 	highlight.strength = std::clamp(std::chrono::duration<float>(now - highlightSince).count() / 0.15f, 0.0f, 1.0f);
 }

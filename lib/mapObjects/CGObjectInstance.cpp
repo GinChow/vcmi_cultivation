@@ -282,6 +282,18 @@ void CGObjectInstance::giveDummyBonus(IGameEventCallback & gameEvents, const Obj
 
 std::string CGObjectInstance::getObjectNameTextID() const
 {
+	// 同一类物件按外观（DEF）各叫各的名字：模组翻译里写了 mapObject.appearance.<小写 DEF 名>.name 就用它，
+	// 没写的仍用物件类型的名字。例：裂地类整类叫“地火口”，按画的题材拆成剑痕、雷劫焦痕、灵脉裂隙……（2026-12-18）
+	if(appearance)
+	{
+		std::string def = appearance->animationFile.getName();
+		def = def.substr(def.find_last_of('/') + 1);
+		boost::algorithm::to_lower(def);
+		const TextIdentifier appearanceName("mapObject", "appearance", def, "name");
+		if(LIBRARY->generaltexth->identifierExists(appearanceName))
+			return appearanceName.get();
+	}
+
 	const auto handler = getObjectHandler();
 	if (handler && handler->hasNameTextID())
 		return handler->getNameTextID();

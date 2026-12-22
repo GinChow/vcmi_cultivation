@@ -45,8 +45,8 @@ void MapViewModel::setLevel(int newLevel)
 
 Point MapViewModel::getSingleTileSizeUpperLimit() const
 {
-	// arbitrary-seleted upscaling limit
-	return Point(256, 256);
+	// 2026-12-16 由 256 收到 64：Retina 窗口上一个图块约 182 像素，6 倍图（192 像素）正好够；再放大贴图就拉糊了
+	return Point(64, 64);
 }
 
 Point MapViewModel::getSingleTileSizeLowerLimit() const

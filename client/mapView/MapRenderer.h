@@ -265,6 +265,9 @@ class MapRendererObjects
 	/// 各物件动画的植被粒子参数，按动画名记下
 	std::map<std::string, MapVegetation> vegetationConfigs;
 
+	/// 摇摆物件是否照常放逐帧动画（_WIND.json 的 "playFrames"），按动画名记下
+	std::map<std::string, bool> swayPlaysFrames;
+
 	/// 物件动画名（去掉 SPRITES/ 前缀）；没有动画时为空
 	static std::string spriteName(const CGObjectInstance * obj);
 
@@ -298,6 +301,11 @@ class MapRendererObjects
 
 	/// 开启风场时，物件是否随风摇摆（有风场参数图、且不是水面装饰物）
 	bool isSwaying(const CGObjectInstance * obj);
+
+	/// 摇摆时是否停在第 0 帧（2026-12-16）。原版的树自带逐帧晃动，交给风场后要停住；
+	/// 新画的建筑里树、幡归风场，水、灯、烟仍是逐帧动画，在 <动画名>_WIND.json 里写 "playFrames": true 就照常放帧。
+	/// 各帧里随风动的部分必须都和第 0 帧相同（风场参数图只对齐第 0 帧）
+	bool isFrozenBySway(const CGObjectInstance * obj);
 
 	bool isSelected(const CGObjectInstance * obj, MapObjectSelection selection);
 

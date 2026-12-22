@@ -53,7 +53,7 @@ struct Params
 	float4 grade;     // rgb：整幅画面的时段色调
 	float4 terrain;   // x：地表材质强度（缩得太小时为 0）；y：一格材质铺多少图块；zw：地形场尺寸（图块）
 	float4 atlas;     // xy：材质图集像素尺寸；z：一格多少像素；w：每格四周环绕边的宽度（像素）
-	float4 cellMean[48]; // 材质图集每格的平均颜色（rgb）与平均高度（a），按 组 × 4 + 子材质 排（组 8、9 是特殊地面，组 10、11 是海面，不用）；个数与 MapLayerCompositor::materialSets × materialsPerSet 一致
+	float4 cellMean[80]; // 材质图集每格的平均颜色（rgb）与平均高度（a），按 组 × 4 + 子材质 排（组 8、9、12~19 是特殊地面，组 10、11 是海面，不用）；个数与 MapLayerCompositor::materialSets × materialsPerSet 一致
 	float4 night;     // x：天黑的程度；y：局部光显出来多少；z：夜里颜色褪掉多少；w：沙地热浪的强度
 	float4 weather;   // x：大块云影的浓度；y：阵雨开关（0 或 1）
 	float4 lightInfo; // x：这一帧有几盏局部光；y：有几对蹄印
@@ -939,6 +939,17 @@ static inline float buildingMark(float4 r)
 	return vividMark(r) * smoothstep(0.008, 0.018, encB);
 }
 
+// 建筑实时投影（2026-12-21 试验）：起伏图 R、G 记成 (8, 2)/255 的建筑（原来是 (10, 0)），B 是按深度图标定的真实离地高度，
+// 长投影着色器把它当遮挡物。R + G 不变（splitReliefEdge 按 R + G < 0.045 认“整块是建筑”），R = 0.031 仍在修仙记号的范围里
+constant float buildingCastShade = 0.6;       // 会投影的建筑自己身上的建筑投影保留多少（1 = 和地面一样深）
+constant float buildingCastFootScale = 0.7;   // 真实高度比原先估的高（普通建筑约 1.8 倍、主城约 1.1 倍）：墙脚压暗用的高度按这个比例折回去，建筑整体明暗大致不变
+constant float buildingCastDark = 0.5;        // 建筑投影最深处把地面压到天光色的几成（树影是 0.6）
+constant float buildingCastWarp = 0.3;        // 影子边随地面起伏弯多少（树影是 1）：建筑的影子边要直一些
+static inline float castsMark(float4 r)
+{
+	return r.a < 0.02 ? 0.0 : smoothstep(0.003, 0.006, r.g / r.a);
+}
+
 // 建筑离地高度（图块），去掉底数
 static inline float buildingHeightOf(float4 r)
 {
@@ -1114,8 +1125,9 @@ static inline float3 groundVariation(float3 c, float2 world, float t, float amou
 // 一种地形 = 底子材质 + 成片的大斑 + 中等斑块 + 零星点缀，子材质交界按高度参差（石子、草尖先从土里露出来）；
 // 再加大尺度的缓坡起伏（雪地加风吹出的雪垄），按游戏里的太阳打光，地表就有了真实的层次和光影。
 
-// 每组的子材质覆盖率：x 大斑（第 1 列）、y 中斑（第 2 列）、z 点缀（第 3 列），w 是材质高度换成的起伏幅度（图块）
-constant float4 setCoverage[10] = {
+// 每组的子材质覆盖率：x 大斑（第 1 列）、y 中斑（第 2 列）、z 点缀（第 3 列），w 是材质高度换成的起伏幅度（图块）。
+// 按图集的行排：0~7 地形、8~9 阴煞地灵气草甸、10~11 海面浪纹（不按这里取）、12~19 另 8 种特殊地面（2026-12-18）
+constant float4 setCoverage[20] = {
 	float4(0.32, 0.28, 0.18, 0.10), // 泥地：黄土底，龟裂黏土、深色腐殖土、碎石浮土
 	float4(0.28, 0.18, 0.14, 0.06), // 沙地：风纹细沙，粗砂贝壳、湿沙、沙丘草
 	float4(0.34, 0.22, 0.20, 0.08), // 草地：茂草，干草三叶草、踩秃的土、苔藓蕨类
@@ -1126,28 +1138,79 @@ constant float4 setCoverage[10] = {
 	float4(0.34, 0.26, 0.16, 0.12), // 岩浆：玄武岩红裂缝，火山灰、绳状熔岩、硫磺焦土
 	// 特殊地面（2026-11-19，tools/gen_v5.sh）：第一版 (0.32, 0.14, 0.16) 实机里几乎只剩灰烬底子，白骨残剑看不到，调高到零星可见
 	float4(0.38, 0.22, 0.22, 0.10), // 阴煞地（被诅咒的大地）：灰烬死土，焦土枯草、白骨残剑、碎石纸钱
-	float4(0.30, 0.20, 0.24, 0.06)  // 灵气草甸（魔法平原）：玉青灵草，零星灵花、灵脉微光的苔地、灵草露珠
+	float4(0.30, 0.20, 0.24, 0.06), // 灵气草甸（魔法平原）：玉青灵草，零星灵花、灵脉微光的苔地、灵草露珠
+	float4(0.0), float4(0.0),       // 海面浪纹两行
+	// 另 8 种特殊地面（2026-12-18，h3_art_design/map-decor-inkcolor-2026-12-18/tools/special.py）
+	float4(0.40, 0.24, 0.34, 0.06), // 灵草地（三叶草地）：三叶灵草，白花簇、湿润深草、露珠小花（白花、小花多铺些，不然和草地分不开，12-18 实机）
+	float4(0.34, 0.24, 0.18, 0.06), // 瘴雾（邪恶迷雾）：阴湿泥地罩紫雾，翻卷瘴气、腐叶黑水洼、枯枝毒菌
+	float4(0.30, 0.28, 0.22, 0.03), // 顺灵风（顺风，海上）：青绿细浪，白浪花、深水风纹、零星浪沫
+	float4(0.34, 0.24, 0.20, 0.10), // 地火原（火焰之地）：焦黑龟裂土，地火裂缝、火山灰余烬、小火苗
+	float4(0.26, 0.30, 0.16, 0.08), // 清灵圣地（神圣之地）：玉白石板，莲纹浮雕、青苔旧石、落叶小花
+	float4(0.46, 0.30, 0.32, 0.06), // 清灵溪（清澈池塘）：湿草苔藓，清潭卵石、浅溪卵石滩、小水洼（清潭、水洼多铺些，12-18 实机一块 6×4 里看不到水）
+	float4(0.34, 0.26, 0.18, 0.05), // 灵云薄雾（魔法云）：薄雾草地，祥云、雾笼草地、小朵白云
+	float4(0.36, 0.30, 0.20, 0.14)  // 乱石原（岩石地带）：赭灰碎石，大石岩板、砾石干草、半埋大石
 };
 // 靠近山脚时加多的子材质（1~3 列）：碎石、乱石这类
-constant int mountainSub[10] = {3, 1, 3, 2, 3, 3, 2, 1, 3, 1};
+constant int mountainSub[20] = {3, 1, 3, 2, 3, 3, 2, 1, 3, 1, 1, 1, 3, 3, 3, 1, 3, 2, 3, 3};
 
-// 四周图块的特殊地面种类（地形场 R 的高四位）按地图坐标双线性插值（2026-11-19）：x 阴煞地、y 灵气草甸，
-// 在其中为 1，出了边界约半个图块淡到 0。阴气、灵气按它的浓淡画，不按图块一刀切
-static inline float2 specialGroundField(float2 world, constant Params & P, texture2d<float> terrainTex)
+// ---- 特殊地面（2026-11-19；2026-12-18 加齐 10 种）----
+// 地形场 R 的低 7 位 = 地形 + 11 × 特殊地面种类，最高位是小岛（见 IScreenHandler::setMapTerrainField）。
+// 种类：1 阴煞地、2 灵气草甸、3 灵草地、4 瘴雾、5 顺灵风（海上）、6 地火原、7 清灵圣地、8 清灵溪、9 灵云薄雾、10 乱石原
+constant int specialKindCount = 11;
+constant int specialWinds = 5;
+// 各种特殊地面外轮廓那道淡墨线的深浅（阴煞地、地火原重，草地一类淡）
+constant float specialInk[11] = {0.0, 1.0, 0.5, 0.45, 0.8, 0.0, 1.0, 0.6, 0.55, 0.35, 0.85};
+// 各种特殊地面吃不吃 H3 色系（见 h3Share）：长在草地上的几种（灵气草甸、灵草地、清灵圣地、清灵溪、灵云薄雾）跟草地一起加艳、往绿推，
+// 不然在加艳后的草地中间显得灰一截（2026-12-18 实机：灵草地整块发灰）；阴煞地、瘴雾、地火原、乱石原保持原样
+constant float specialH3[11] = {0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0};
+
+static inline int fieldCode(texture2d<float> terrainTex, uint2 tile)
 {
+	return int(terrainTex.read(tile).r * 255.0 + 0.5);
+}
+
+// 图块的地形：0~9 与 TerrainId 一致，模组新增的地形是 15（与 2026-12-18 前的写法一致，下面的判断都按它写）
+static inline int codeTerrain(int code)
+{
+	int t = (code & 127) % 11;
+	return t == 10 ? 15 : t;
+}
+
+static inline int codeSpecial(int code)
+{
+	return (code & 127) / 11;
+}
+
+// 特殊地面种类 → 材质图集的行（1、2 是第 8、9 行，3~10 接在两行海面后面，第 12~19 行）
+static inline int specialSet(int kind)
+{
+	return kind <= 2 ? 7 + kind : 9 + kind;
+}
+
+struct SpecialField
+{
+	float w[11]; // 每种特殊地面在这一点的比重（四周图块双线性插值），w[0] 不用
+};
+
+// 四周图块的特殊地面种类按地图坐标双线性插值（2026-11-19）：每种在其中为 1，出了边界约半个图块淡到 0。
+// 阴气、灵气这些按它的浓淡画，不按图块一刀切
+static inline SpecialField specialGroundField(float2 world, constant Params & P, texture2d<float> terrainTex)
+{
+	SpecialField field;
+	for(int k = 0; k < specialKindCount; ++k)
+		field.w[k] = 0.0;
 	float2 p = world - 0.5;
 	float2 base = floor(p);
 	float2 f = p - base;
-	float2 result = float2(0.0);
 	for(int k = 0; k < 4; ++k)
 	{
 		float2 offset = float2(float(k & 1), float(k >> 1));
 		uint2 tile = uint2(clamp(base + offset, float2(0.0), P.terrain.zw - 1.0));
-		int kind = (int(terrainTex.read(tile).r * 255.0 + 0.5) >> 4) & 7; // 最高位是“小岛”标记（见 isleField）
+		int kind = min(codeSpecial(fieldCode(terrainTex, tile)), specialKindCount - 1);
 		float w = (offset.x > 0.5 ? f.x : 1.0 - f.x) * (offset.y > 0.5 ? f.y : 1.0 - f.y);
-		result += w * float2(kind == 1 ? 1.0 : 0.0, kind == 2 ? 1.0 : 0.0);
+		field.w[kind] += w;
 	}
-	return result;
+	return field;
 }
 
 // ---- 图块边上材质对不上时的软过渡（2026-11-21）----
@@ -1159,8 +1222,9 @@ constant float seamBand = 0.07;   // 软边半宽（图块）：与正常过渡�
 constant float seamWobble = 0.24; // 交界线按噪声左右摆动的幅度（图块）；seamBand + seamWobble 要小于半个图块
 constant float seamProbe = 0.03;  // 在图块边两侧贴边取样的距离（图块），要大于缓存的半个像素
 
-// 一点的材质组成：10 个材质组各占多少，归一到和为 1。own 是这一点所在图块的本地形（地形场 R 的低四位），
-// 分布图 R 是它的比重、G 泥地、B 沙地，1 − A 是特殊地面（specialSplit 分到阴煞地、灵气草甸）。总比重不到 minSum 时返回 false
+// 一点的材质组成：8 个地形材质组和两个特殊地面槽位各占多少，归一到和为 1。own 是这一点所在图块的本地形（codeTerrain），
+// 分布图 R 是它的比重、G 泥地、B 沙地，1 − A 是特殊地面（specialSplit 分到这一点比重最大的两种特殊地面，w[8]、w[9]，
+// 各取哪一行材质见 specialSet）。总比重不到 minSum 时返回 false
 static inline bool splatComposition(float4 s, int own, float2 specialSplit, float minSum, thread float * w)
 {
 	for(int k = 0; k < 10; ++k)
@@ -1179,11 +1243,11 @@ static inline bool splatComposition(float4 s, int own, float2 specialSplit, floa
 	return true;
 }
 
-// 地图坐标 pos 所在图块的本地形（地形场 R 的低四位）
+// 地图坐标 pos 所在图块的本地形（codeTerrain）
 static inline int terrainOwnAt(float2 pos, constant Params & P, texture2d<float> terrainTex)
 {
 	uint2 tile = uint2(clamp(floor(pos), float2(0.0), P.terrain.zw - 1.0));
-	return int(terrainTex.read(tile).r * 255.0 + 0.5) & 15;
+	return codeTerrain(fieldCode(terrainTex, tile));
 }
 
 static inline float2 hash22(float2 p)
@@ -1222,7 +1286,7 @@ static inline float isleField(float2 world, constant Params & P, texture2d<float
 
 // 到最近陆地图块（整格方块）边的真实距离（图块）：在周围 5×5 个图块里找，2 图块以内准，找不到返回 3（2026-12-07 第四轮）。
 // 离岸距离图只在图块中心有值、线性插值，两格宽的海峡里两个中心都离岸 1 格，插出来整条是平的，海峡中间（真离岸 1 格）也当贴岸；
-// 这里直接量到陆地方块，海峡中间是 1。地形场 R 低四位是地形，8 是水面；地图外的格子不算陆地
+// 这里直接量到陆地方块，海峡中间是 1。地形 8 是水面（codeTerrain）；地图外的格子不算陆地
 static inline float landBoxDistance(float2 world, constant Params & P, texture2d<float> terrainTex)
 {
 	float2 c = floor(world);
@@ -1234,7 +1298,7 @@ static inline float landBoxDistance(float2 world, constant Params & P, texture2d
 			float2 t = c + float2(float(dx), float(dy));
 			if(t.x < 0.0 || t.y < 0.0 || t.x > P.terrain.z - 1.0 || t.y > P.terrain.w - 1.0)
 				continue;
-			if((int(terrainTex.read(uint2(t)).r * 255.0 + 0.5) & 15) == 8)
+			if(codeTerrain(fieldCode(terrainTex, uint2(t))) == 8)
 				continue;
 			float2 q = max(max(t - world, world - (t + 1.0)), 0.0);
 			best = min(best, length(q));
@@ -1490,10 +1554,37 @@ static inline float rainRipples(float2 world, float t, float rain, float pixel)
 	return result;
 }
 
-// ---- 蹄印（2026-11-18）：英雄在沙地、雪地上走过，留下一对对蹄印，几十秒里慢慢淡去 ----
-// 每对蹄印左右各一个，前后错开半步。蹄印是浅浅的凹坑：朝着太阳的那面坑壁背光、暗，对面的坑壁迎光、略亮，坑沿有一圈被踩出来的土（雪）；
-// 整对蹄印底下还有一片淡淡压暗的“踩乱的地”，一路连成一条看得出来的路（单靠几像素大的蹄印，在有纹理的地面上看不出来，2026-11-18 实机）。
-// 沙地上是偏暖的深色，雪地上是偏蓝的影子。只在蹄印外接矩形里的像素才找，每对蹄印先按距离跳过
+// ---- 英雄走过留下的印（2026-11-18 蹄印；2026-12-18 步行修士的鞋印、草地上踩倒的草）----
+// 原版骑马英雄每隔一段踩一对蹄印（左右各一个，前后错开半步）；步行英雄左右脚交替，一只一只的鞋印（前掌、后跟两个椭圆，中间收腰）。
+// 沙地、雪地上是浅浅的凹坑：朝着太阳的那面坑壁背光、暗，对面的坑壁迎光、略亮，坑沿有一圈被踩出来的土（雪）；
+// 印底下还有一片淡淡压暗的“踩乱的地”，一路连成一条看得出来的路（单靠几像素大的印，在有纹理的地面上看不出来，2026-11-18 实机）。
+// 沙地上是偏暖的深色，雪地上是偏蓝的影子。草地上不留坑：踩倒的草顺着走向伏下去，露出浅黄的草茎，连成一溜发亮发黄的带子，
+// 脚落处的草压实了、暗一些；十几秒里草弹回来，带子变窄变淡。只在印的外接矩形里的像素才找，每个印先按距离跳过。
+// 参数编码（MapLayerCompositor::setObjectEffects）：z = 走向角 + 10 × 形状（0 蹄、1 鞋），w = 浓淡 + 2 × 地面（0 沙、1 雪、2 草）
+constant float printSize = 1.0;      // 鞋印、蹄印整体放大多少
+constant float printDepth = 0.85;    // 沙、雪上坑的深浅
+constant float grassFlatten = 0.85;  // 踩倒的草提亮、发黄的程度
+constant float grassFlatWidth = 0.20; // 踩倒的草的带子每只脚往两边各宽多少（图块）
+constant float grassPress = 0.45;    // 脚落处压实的草变暗的程度
+constant float grassStreak = 0.45;   // 伏倒的草一丝丝的明暗有多分明（0 为平涂）
+
+// 一个椭圆坑：中心在 c 的反方向（c 是像素离坑中心的位移），沿走向、横向半轴 radius（图块）。坑里越靠中间越深，坑壁按朝向太阳明暗
+static inline void printDent(float2 c, float2 dir, float2 side, float2 radius, float alpha, float2 toSun,
+	thread float & dent, thread float & lit, thread float & rim)
+{
+	float2 q = float2(dot(c, dir) / radius.x, dot(c, side) / radius.y);
+	float e = length(q);
+	if(e > 1.4)
+		return;
+	float here = (1.0 - smoothstep(0.7, 1.0, e)) * alpha;
+	float2 wall = e > 1e-3 ? -(dir * q.x + side * q.y) / e : float2(0.0);
+	// 坑壁朝着太阳的程度：坑里离太阳近的一侧坑壁背光
+	float facing = dot(wall, toSun) * smoothstep(0.3, 0.9, e);
+	dent = max(dent, here * (0.8 - 0.2 * facing));
+	lit = max(lit, here * saturate(facing) * 0.5);
+	rim = max(rim, smoothstep(0.9, 1.05, e) * (1.0 - smoothstep(1.05, 1.35, e)) * alpha);
+}
+
 static inline float3 footprints(float3 color, float2 world, constant Params & P)
 {
 	if(any(world < P.printBox.xy) || any(world > P.printBox.zw))
@@ -1505,8 +1596,12 @@ static inline float3 footprints(float3 color, float2 world, constant Params & P)
 
 	float sandDent = 0.0;
 	float snowDent = 0.0;
+	float grassDent = 0.0;
 	float sandChurn = 0.0;
 	float snowChurn = 0.0;
+	float grassFlat = 0.0;
+	float flatAlong = 0.0;  // 踩倒最狠的那一溜里，这个像素沿走向、横向的坐标（画伏倒的草丝）
+	float flatAcross = 0.0;
 	float rim = 0.0;
 	float lit = 0.0;
 	int count = int(P.lightInfo.y);
@@ -1514,46 +1609,177 @@ static inline float3 footprints(float3 color, float2 world, constant Params & P)
 	{
 		float4 fp = P.prints[i];
 		float2 d = world - fp.xy;
-		if(abs(d.x) > 0.32 || abs(d.y) > 0.32)
+		if(abs(d.x) > 0.4 || abs(d.y) > 0.4)
 			continue;
 		float ground = floor(fp.w * 0.5);
+		if(ground > 2.5)
+			continue; // 河里的涟漪画在河面上（waterRipples）
 		float alpha = fp.w - 2.0 * ground;
-		float2 dir = float2(cos(fp.z), sin(fp.z));
+		float shape = round(fp.z * 0.1);
+		float angle = fp.z - 10.0 * shape;
+		float2 dir = float2(cos(angle), sin(angle));
 		float2 side = float2(-dir.y, dir.x);
+		float along = dot(d, dir);
+		float across = dot(d, side);
 
-		// 踩乱的地：顺着走向拉长的一片，相邻几对连起来
-		float churn = (1.0 - smoothstep(0.35, 1.0, length(float2(dot(d, dir) / 0.30, dot(d, side) / 0.22)))) * alpha;
-		if(ground < 0.5)
-			sandChurn = max(sandChurn, churn);
-		else
-			snowChurn = max(snowChurn, churn);
-
-		for(int k = 0; k < 2; ++k)
+		if(ground > 1.5)
 		{
-			float s = k == 0 ? -1.0 : 1.0;
-			float2 c = d - dir * (0.08 * s) - side * (0.12 * s);
-			// 局部坐标：沿走向半长 0.09、横向半宽 0.065 个图块（比真实的马蹄夸张，原版一个图块才 32 像素）
-			float2 q = float2(dot(c, dir) / 0.09, dot(c, side) / 0.065);
-			float e = length(q);
-			if(e > 1.4)
-				continue;
-			float dent = (1.0 - smoothstep(0.7, 1.0, e)) * alpha;
-			float2 wall = e > 1e-3 ? -(dir * q.x + side * q.y) / e : float2(0.0);
-			// 坑壁朝着太阳的程度：坑里离太阳近的一侧坑壁背光
-			float facing = dot(wall, toSun) * smoothstep(0.3, 0.9, e);
-			if(ground < 0.5)
-				sandDent = max(sandDent, dent * (0.8 - 0.2 * facing));
-			else
-				snowDent = max(snowDent, dent * (0.8 - 0.2 * facing));
-			lit = max(lit, dent * saturate(facing) * 0.5);
-			rim = max(rim, smoothstep(0.9, 1.05, e) * (1.0 - smoothstep(1.05, 1.35, e)) * alpha);
+			// 踩倒的草：顺着走向拉长的一溜，前后几步连起来；草弹回去时带子跟着变窄
+			float width = grassFlatWidth * (0.55 + 0.45 * alpha);
+			float flatHere = (1.0 - smoothstep(0.3, 1.0, length(float2(along / 0.42, across / width)))) * alpha;
+			if(flatHere > grassFlat)
+			{
+				grassFlat = flatHere;
+				flatAlong = along;
+				flatAcross = across;
+			}
 		}
+		else
+		{
+			// 踩乱的地：顺着走向拉长的一片，相邻几步连起来
+			float churn = (1.0 - smoothstep(0.35, 1.0, length(float2(along / 0.30, across / 0.22)))) * alpha;
+			if(ground < 0.5)
+				sandChurn = max(sandChurn, churn);
+			else
+				snowChurn = max(snowChurn, churn);
+		}
+
+		float dent = 0.0;
+		float litHere = 0.0;
+		float rimHere = 0.0;
+		if(shape < 0.5)
+		{
+			// 一对蹄印：沿走向半长 0.09、横向半宽 0.065 个图块（比真实的马蹄夸张，原版一个图块才 32 像素）
+			for(int k = 0; k < 2; ++k)
+			{
+				float s = k == 0 ? -1.0 : 1.0;
+				printDent(d - dir * (0.08 * s) - side * (0.12 * s), dir, side, float2(0.09, 0.065) * printSize, alpha, toSun, dent, litHere, rimHere);
+			}
+		}
+		else
+		{
+			// 一只鞋印：前掌长圆、后跟小圆，人身量约 1.8 个图块，脚长取 0.23 个图块
+			printDent(d - dir * (0.035 * printSize), dir, side, float2(0.08, 0.045) * printSize, alpha, toSun, dent, litHere, rimHere);
+			printDent(d + dir * (0.075 * printSize), dir, side, float2(0.042, 0.037) * printSize, alpha, toSun, dent, litHere, rimHere);
+		}
+		if(ground > 1.5)
+		{
+			// 草地上没有坑壁的明暗、坑沿
+			grassDent = max(grassDent, dent);
+			continue;
+		}
+		// 前掌、后跟交界处一个的坑沿落在另一个坑里，不画
+		rim = max(rim, rimHere * (1.0 - saturate(dent * 1.5)));
+		lit = max(lit, litHere);
+		if(ground > 0.5)
+			snowDent = max(snowDent, dent);
+		else
+			sandDent = max(sandDent, dent);
 	}
+	// 草地、雪地的印只落在真是草、真是雪的像素上：草地图块里的泥斑、和地形交界处露出的泥土上，按沙地的坑画（2026-12-18 实机：
+	// 踩痕盖到泥斑上会把泥染成黄绿色，雪地边上露出的泥土上是一团灰蓝）。绿得多的才算草，又亮又不艳的才算雪
+	float leafy = saturate((color.g - max(color.r, color.b)) * 8.0);
+	float snowy = saturate((min(color.r, min(color.g, color.b)) - 0.5) * 5.0) * saturate(1.0 - (max(color.r, max(color.g, color.b)) - min(color.r, min(color.g, color.b))) * 4.0);
+	sandDent = max(sandDent, max(grassDent * (1.0 - leafy), snowDent * (1.0 - snowy)));
+	sandChurn = max(sandChurn, snowChurn * (1.0 - snowy));
+	grassDent *= leafy;
+	grassFlat *= leafy;
+	snowDent *= snowy;
+	snowChurn *= snowy;
+
 	color *= 1.0 - 0.10 * sandChurn;
 	color = mix(color, color * float3(0.86, 0.90, 0.98), snowChurn * 0.6);
-	color = mix(color, color * float3(0.56, 0.48, 0.40), sandDent * 0.85);
-	color = mix(color, color * float3(0.62, 0.72, 0.92), snowDent * 0.85);
+	color = mix(color, color * float3(0.56, 0.48, 0.40), sandDent * printDepth);
+	color = mix(color, color * float3(0.62, 0.72, 0.92), snowDent * printDepth);
 	color += (rim * 0.06 + lit * 0.05) * float3(1.0, 0.98, 0.94);
+
+	// 草地：伏倒的草露出浅黄的草茎、反光更亮，顺着走向一丝丝的；脚落处压实的草暗一些。
+	// 草丝在图块缩得很小时会挤成摩尔纹，按屏幕上一个像素跨过几道草丝淡掉
+	float phase = flatAcross * 150.0 + sin(flatAlong * 11.0) * 1.2;
+	float streak = 1.0 - grassStreak * (0.5 + 0.5 * sin(phase)) * saturate(1.0 - fwidth(phase) * 0.5);
+	float grey = dot(color, float3(0.30, 0.59, 0.11));
+	float3 straw = grey * float3(1.25, 1.20, 0.85) + 0.08;
+	color = mix(color, straw, grassFlat * grassFlatten * streak);
+	color = mix(color, color * float3(0.74, 0.80, 0.70), grassDent * grassPress);
+	return color;
+}
+
+// ---- 河里的涟漪（2026-12-19）：英雄蹚水，每一脚在河面上泛开一两圈，顺着水流漂走 ----
+// 印的数组里地面为 3 的是涟漪（MapViewCache::addRipple）：w = 剩下的寿命比例 + 6，z = 水流角 + 10 × (种类 + 3 × 不漂)，
+// 种类 0 走着的一脚、1 踩进水的一脚（大一圈、带一团白沫）、2 站在水里不动泛的一圈（淡）。
+// 画在河带上、乘水面掩码：出了水面（沙岸、墨岸）截住。外沿一道留白、里侧一道淡墨，像勾出来的水圈
+constant float rippleStepLife = 1.3;     // 多久散尽（秒），与 MapViewCache 的 rippleStepLife 等一致
+constant float rippleSplashLife = 1.8;
+constant float rippleIdleLife = 2.4;
+constant float rippleReach = 0.30;       // 最后多大（横向半径，图块）
+constant float rippleSplashReach = 0.46;
+constant float rippleIdleReach = 0.26;
+constant float rippleSquash = 0.8;       // 俯视略扁：竖向半径是横向的几成
+constant float rippleLight = 1.3;        // 外沿留白的浓度
+constant float rippleInk = 0.6;          // 里侧淡墨的浓度
+constant float rippleFoam = 0.8;         // 落脚处一团白沫的浓度
+
+static inline float3 waterRipples(float3 color, float2 world, float water, constant Params & P)
+{
+	if(water <= 0.01 || any(world < P.printBox.xy) || any(world > P.printBox.zw))
+		return color;
+	float light = 0.0;
+	float shade = 0.0;
+	float foam = 0.0;
+	int count = int(P.lightInfo.y);
+	for(int i = 0; i < count; ++i)
+	{
+		float4 fp = P.prints[i];
+		float ground = floor(fp.w * 0.5);
+		if(ground < 2.5)
+			continue;
+		float age = 1.0 - (fp.w - 2.0 * ground);
+		float code = round(fp.z * 0.1);
+		float angle = fp.z - 10.0 * code;
+		float still = code > 2.5 ? 1.0 : 0.0;
+		float kind = code - 3.0 * still;
+		float life = kind < 0.5 ? rippleStepLife : (kind < 1.5 ? rippleSplashLife : rippleIdleLife);
+		float reach = kind < 0.5 ? rippleReach : (kind < 1.5 ? rippleSplashReach : rippleIdleReach);
+		float strength = kind > 1.5 ? 0.45 : 1.0;
+		// 顺流漂，与河面水纹一样快（P.riverFlow.z 图块/秒）
+		float2 center = fp.xy + float2(cos(angle), sin(angle)) * (P.riverFlow.z * life * age * (1.0 - still));
+		float2 d = world - center;
+		d.y /= rippleSquash;
+		float dist = length(d);
+		if(dist > reach + 0.1)
+			continue;
+		// 两圈：第二圈晚一些起、小一些、淡一些。先快后慢地张开，越大越细越淡。
+		// 圈不是正圆、一圈里有浓有淡（断续的弧），像笔勾的水纹；规整的同心圆一串排开像靶心（2026-12-19 实机）。
+		// 起伏、断续的位置按印的位置取随机相位，每圈不同
+		float seed = fract(sin(dot(fp.xy, float2(12.9898, 78.233))) * 43758.5453) * 6.2831853;
+		float theta = atan2(d.y, d.x);
+		for(int k = 0; k < 2; ++k)
+		{
+			float lag = 0.28 * float(k);
+			float a = saturate((age - lag) / (1.0 - lag));
+			if(a <= 0.0)
+				continue;
+			float grow = 1.0 - (1.0 - a) * (1.0 - a);
+			float wobble = 1.0 + 0.08 * sin(3.0 * theta + seed + float(k) * 2.1) + 0.04 * sin(5.0 * theta + seed * 1.7);
+			float radius = mix(0.03, reach * (1.0 - 0.3 * float(k)), grow) * wobble;
+			float width = 0.016 + 0.03 * grow;
+			float broken = saturate(0.55 + 0.6 * sin(2.0 * theta + seed * 2.3 + float(k) * 1.9) + 0.25 * sin(7.0 * theta + seed * 0.7));
+			float fade = pow(1.0 - a, 1.4) * strength * (k == 0 ? 1.0 : 0.6) * broken;
+			float outer = (dist - radius) / width;
+			float inner = (dist - radius + width * 1.8) / width;
+			light = max(light, exp(-outer * outer) * fade);
+			shade = max(shade, exp(-inner * inner) * fade);
+		}
+		// 落脚处一团白沫，很快散开淡掉；踩进水那一脚的大些、久些
+		if(kind < 1.5)
+		{
+			float spread = 0.05 + (kind > 0.5 ? 0.12 : 0.07) * age;
+			foam = max(foam, exp(-dist * dist / (spread * spread)) * (1.0 - smoothstep(0.0, kind > 0.5 ? 0.45 : 0.3, age)));
+		}
+	}
+	float3 paper = float3(0.93, 0.94, 0.90);
+	color = mix(color, color * float3(0.72, 0.80, 0.82), saturate(shade * rippleInk) * water);
+	color = mix(color, paper, saturate(light * rippleLight + foam * rippleFoam) * water);
 	return color;
 }
 
@@ -1846,19 +2072,45 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 	float3 splat = splatFull.rgb;
 
 	// 特殊地面（2026-11-19）：分布层的 1 − A 是它盖住这里的程度（MapMaskBlend::SPECIAL_GROUND，那里 RGB 也已按它压低），
-	// 是哪一种看地形场 R 的高四位。种类按四周图块双线性插值（specialGroundField），阴煞地、灵气草甸紧挨着时
-	// 两种材质在交界处过渡约一个图块，不按图块切出直边。图集里有那一组材质（阴煞地组 8、灵气草甸组 9）才铺，
-	// 否则那里照旧显示它的贴图
+	// 是哪一种看地形场（codeSpecial）。种类按四周图块双线性插值（specialGroundField），两种紧挨着时
+	// 两种材质在交界处过渡约一个图块，不按图块切出直边。2026-12-18 起有 10 种：每一点只取比重最大的两种（三种碰在一起很少见），
+	// 放进材质组成的两个槽位（comp[8]、comp[9]），各按 specialSet 取图集的行。图集里有那一行材质才铺，否则那里照旧显示它的贴图。
+	// 顺灵风在海上，不进陆地材质，在水面那一段单独铺（见下面“顺灵风”）
 	uint2 tile = uint2(clamp(floor(world), float2(0.0), P.terrain.zw - 1.0));
-	int terrainCode = int(terrainTex.read(tile).r * 255.0 + 0.5);
+	int terrainCode = fieldCode(terrainTex, tile);
 	int atlasSets = int(P.atlas.y / max(P.atlas.z, 1.0) + 0.5);
-	float2 specialKinds = specialGroundField(world, P, terrainTex);
-	float2 specialSplit = float2(atlasSets > 8 ? specialKinds.x : 0.0, atlasSets > 9 ? specialKinds.y : 0.0);
-	specialSplit /= max(specialKinds.x + specialKinds.y, 1e-3);
-	float2 specialWeights = saturate(1.0 - splatFull.a) * specialSplit; // x 阴煞地、y 灵气草甸
+	SpecialField specialKinds = specialGroundField(world, P, terrainTex);
+	int specialA = 0;
+	int specialB = 0;
+	float2 specialSplit = float2(0.0); // 两个槽位的比重
+	float specialTotal = 0.0;
+	for(int k = 1; k < specialKindCount; ++k)
+	{
+		float wk = specialKinds.w[k];
+		if(k == specialWinds || wk < 1e-4)
+			continue;
+		specialTotal += wk;
+		if(specialSet(k) >= atlasSets)
+			continue;
+		if(wk > specialSplit.x)
+		{
+			specialB = specialA;
+			specialSplit.y = specialSplit.x;
+			specialA = k;
+			specialSplit.x = wk;
+		}
+		else if(wk > specialSplit.y)
+		{
+			specialB = k;
+			specialSplit.y = wk;
+		}
+	}
+	specialSplit /= max(specialTotal, 1e-3);
+	float specialCoverage = saturate(1.0 - splatFull.a); // 特殊地面的贴图盖住这里多少（不分种类）
+	float2 specialWeights = specialCoverage * specialSplit;
 	float specialCover = specialWeights.x + specialWeights.y;
 	float materialShare = saturate(splat.r + splat.g + splat.b + specialCover) * P.terrain.x * land;
-	int own = terrainCode & 15;
+	int own = codeTerrain(terrainCode);
 
 	// 材质组成（2026-11-21）：先按本图块的分布图；图块边两侧对不上时（地图没按 H3 规则放过渡帧），沿按噪声摆动的交界线
 	// 混入邻格的组成（见 seamBand）。t 是一条跨边连续的过渡场（0 全取边左/上侧、1 全取右/下侧），两侧各自取“自己 + 镜像点上的邻格”，
@@ -1936,10 +2188,11 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 		{
 			if(comp[k] < 0.02)
 				continue;
-			float4 m = terrainMaterial(k, world, mountain, shore, P, atlasTex, atlasSmp, noiseTex, noiseSmp);
+			int set = k < 8 ? k : specialSet(k == 8 ? specialA : specialB);
+			float4 m = terrainMaterial(set, world, mountain, shore, P, atlasTex, atlasSmp, noiseTex, noiseSmp);
 			sum += m * comp[k];
 			total += comp[k];
-			detail += (m.a - 0.5) * setCoverage[k].w * comp[k];
+			detail += (m.a - 0.5) * setCoverage[set].w * comp[k];
 			if(k == 3)
 				snowShare += comp[k];
 		}
@@ -1994,8 +2247,9 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 		float breakup = smoothstep(0.25, 0.65, noiseTex.sample(noiseSmp, world * 0.9 + float2(0.7, 0.4)).b);
 		float inkOwn = 1.0 - smoothstep(0.0, max(splatEdgeWidth * 1.4, 1e-4), abs(inkOther - 0.5));
 		float inkDirtSand = (1.0 - smoothstep(0.0, max(sandEdgeWidth * 1.4, 1e-4), abs(inkDirt - inkSand))) * smoothstep(0.3, 0.6, inkDirt + inkSand);
-		// 特殊地面的边界也勾一道（阴煞地重些，灵气草甸淡些）
-		float inkSpecial = (1.0 - smoothstep(0.0, max(specialEdgeWidth * 1.4, 1e-4), abs(specialCover - 0.5))) * mix(0.5, 1.0, specialSplit.x);
+		// 特殊地面的边界也勾一道（阴煞地、地火原重些，灵草地一类淡些，见 specialInk）
+		float inkShade = (specialInk[specialA] * specialSplit.x + specialInk[specialB] * specialSplit.y) / max(specialSplit.x + specialSplit.y, 1e-3);
+		float inkSpecial = (1.0 - smoothstep(0.0, max(specialEdgeWidth * 1.4, 1e-4), abs(specialCover - 0.5))) * inkShade;
 		float ink = max(max(inkOwn * step(0.05, inkDirt + inkSand), inkDirtSand * 0.6), inkSpecial) * (0.35 + 0.65 * breakup) * 0.32;
 		lit = mix(lit, float3(0.15, 0.17, 0.18), ink);
 
@@ -2148,6 +2402,27 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 
 			tinted = mix(tinted, sea, seaShare);
 			calm = mix(calm, base * 0.97, seaShare);
+
+			// 顺灵风（2026-12-18，特殊地面种类 5，顺风）：海上一片顺风吹起的细浪。按材质图集那一行铺（specialSet），整片顺风慢慢流，
+			// 盖住多少取贴图的覆盖度。原来海面颜色整片由这里重算，地面层里它的贴图在海上看不见。
+			// 只取浪纹的明暗（对这一格平均明度的比值）去调海面本来的颜色，浪尖亮处再泛白沫：直接换成材质色是一块青绿贴纸，
+			// 和四周深蓝的海对不上、边缘一圈硬（同日实机）
+			float winds = specialKinds.w[specialWinds] * specialCoverage * seaShare;
+			if(winds > 0.003 && specialSet(specialWinds) < atlasSets)
+			{
+				const float2 windDir = float2(0.94, 0.34);
+				const float3 lumaW = float3(0.299, 0.587, 0.114);
+				int windSet = specialSet(specialWinds);
+				float4 m = terrainMaterial(windSet, world - windDir * (t * 0.22), 0.0, 0.0, P, atlasTex, atlasSmp, noiseTex, noiseSmp);
+				// 1 是平均明度。材质取样已按 groundDetail 收过起伏，比值多在 0.8～1.2，放大 1.8 倍浪纹才看得出、浪尖才泛得起白沫
+				float ripple = 1.0 + (dot(m.rgb, lumaW) / max(dot(P.cellMean[windSet * 4].rgb, lumaW), 1e-3) - 1.0) * 1.8;
+				float shade = clamp(ripple, 0.75, 1.4); // 深浪那格整体暗，下限放低了整片像起风暴
+				float foam = smoothstep(1.2, 1.6, ripple) * 0.6;
+				const float3 foamColor = float3(0.86, 0.92, 0.90);
+				float strength = winds * mix(0.6, 1.0, P.terrain.x);
+				tinted = mix(tinted, mix(tinted * shade, foamColor, foam), strength);
+				calm = mix(calm, mix(calm * shade, foamColor, foam), strength);
+			}
 		}
 		fx = tinted;
 
@@ -2275,7 +2550,7 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 	if(seaDebug > 3.5 && maskRGB.b > 0.5)
 		color = seaTexel(atlasTex, atlasSmp, P, 2, seaTexSize, 0, world / (seaTexSize / seaTexPxPerTile));
 
-	// H3 色系（见 groundTone 等）只作用在草地、泥地、灵气草甸和水面上（没有材质的岩石、模组地形也算）：
+	// H3 色系（见 groundTone 等）只作用在草地、泥地、长在草地上的特殊地面（specialH3）和水面上（没有材质的岩石、模组地形也算）：
 	// 原版 H3 也只有草地、泥地是深色窄带，雪地、沙地是亮的，沼泽、碎石、地下、岩浆、阴煞地也各有各的明度，保持原样。
 	// 世界之外的绫不动。彩墨海（2026-12-06）也不动：色带取自概念图成品色（同河带），再压暗 0.62、加艳 2.2 倍
 	// 实测海面明度只剩概念图的一半（L* 19 对 37）。湖、河原画仍吃 H3 色系
@@ -2303,7 +2578,7 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 		}
 		dirtGrade = mix(transitionDirtGrade, 1.0, nearDirt);
 	}
-	float h3Land = groundAll > 0.001 ? (comp[0] * dirtGrade + comp[2] + comp[9]) / groundAll : 1.0;
+	float h3Land = groundAll > 0.001 ? (comp[0] * dirtGrade + comp[2] + comp[8] * specialH3[specialA] + comp[9] * specialH3[specialB]) / groundAll : 1.0;
 	float h3Share = saturate(mix(h3Land, 1.0, saturate(maskRGB.g)) - saturate(maskRGB.b)) * inWorld;
 	if(h3Share > 0.001 && (groundTone != 1.0 || groundSaturation != 1.0 || groundHueShift != 0.0))
 	{
@@ -2457,6 +2732,9 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 				riverStrip.color.rgb = mix(riverStrip.color.rgb, reflected, strength);
 			}
 		}
+		// 英雄蹚水的涟漪（2026-12-19）：只在河水上（水面掩码）
+		if(P.lightInfo.y > 0.5)
+			riverStrip.color.rgb = waterRipples(riverStrip.color.rgb, world, riverStrip.water, P);
 		color = mix(color, riverStrip.color.rgb, riverStrip.color.a * inWorld);
 	}
 
@@ -2599,7 +2877,8 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 		{
 			float side = buildingSide(rel, slots, slotOrigin, reliefTex, reliefSmp);
 			float3 toned = matchBuildingTone(objects.rgb / max(objects.a, 0.001)) * objects.a;
-			objects.rgb = mix(objects.rgb, shadeBuilding(toned, side, buildingHeight, color, sunlit, P), building * P.misc.y);
+			float shadeHeight = buildingHeight * mix(1.0, buildingCastFootScale, castsMark(relief));
+			objects.rgb = mix(objects.rgb, shadeBuilding(toned, side, shadeHeight, color, sunlit, P), building * P.misc.y);
 		}
 	}
 	// 资源与宝物：带记号、B 为 0
@@ -2637,6 +2916,11 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 	// 大块云影里没有直射阳光，长投影也就淡了
 	sunShadow *= sunlit;
 	color *= mix(float3(1.0), P.shade.rgb * 0.6, sunShadow);
+	// 建筑的实时投影（光照图 B）：实心的影子，不像树影那样打散成斑驳（那是树冠透光），边也只弯一点；
+	// 落在会投影的建筑自己身上的只留一部分（建筑要比地面亮、跳出来）
+	float castShadow = lightTex.sample(lightSmp, windowToUV(rel + shadowWarp * buildingCastWarp, slots, slotOrigin)).b * P.shade.w * P.misc.y * sunlit;
+	castShadow *= mix(1.0, buildingCastShade, building * castsMark(relief));
+	color *= mix(float3(1.0), P.shade.rgb * buildingCastDark, castShadow);
 
 	// 大块云影：整片压暗、略偏冷（天光），边缘是柔的
 	color *= mix(float3(1.0), float3(0.74, 0.77, 0.86), cloudShade * mix(1.0, buildingCloudShade, building));
@@ -2691,8 +2975,58 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 	}
 
 	// 阴气、灵气（2026-11-19，特殊地面）：阴煞地（被诅咒的大地）上贴地一层灰紫的淡墨，比瘴气更低、更暗、更慢，
-	// 一缕缕游走，入夜更浓；灵气草甸（魔法平原）贴地泛一层很淡的玉青微光，一处处缓缓明灭。可交互物件上不画
-	float2 specialField = specialKinds * P.misc.y * (1.0 - interactive);
+	// 一缕缕游走，入夜更浓；灵气草甸（魔法平原）贴地泛一层很淡的玉青微光，一处处缓缓明灭。可交互物件上不画。
+	// 2026-12-18 另 8 种（只在贴图盖住的地方，按 specialCoverage 收边）：瘴雾贴地翻卷灰紫浊气，地火原地缝里的地火一明一暗，
+	// 清灵圣地泛淡金的光，清灵溪水潭里波光粼粼，灵云薄雾贴地飘一团团白云（顺灵风在水面那一段）
+	float specialGate = P.misc.y * (1.0 - interactive);
+	float2 specialField = float2(specialKinds.w[1], specialKinds.w[2]) * specialGate;
+	float specialEdge = saturate(specialCoverage * 1.25) * specialGate;
+	float groundOnly = exp(-surface.height / 0.25); // 只贴着地面：树冠、屋顶上不起
+	if(specialKinds.w[4] * specialEdge > 0.003)
+	{
+		float m1 = noiseTex.sample(noiseSmp, (world - cloudWind * (t * 0.04)) * 0.1 + float2(0.47, 0.19)).r;
+		float m2 = noiseTex.sample(noiseSmp, world * 0.27 + float2(t * 0.011, -t * 0.016)).b;
+		float swirl = smoothstep(0.3, 0.8, m1 * 0.6 + m2 * 0.4);
+		float breath = 0.75 + 0.25 * sin(t * 0.3 + m1 * 6.283);
+		float density = specialKinds.w[4] * specialEdge * (0.25 + 0.6 * swirl) * breath * exp(-surface.height / 0.6) * (0.5 + 0.15 * P.night.x);
+		color = mix(color, float3(0.50, 0.43, 0.58) * mix(float3(1.0), P.sunColor.rgb, 0.3), saturate(density));
+	}
+	if(specialKinds.w[6] * specialEdge > 0.003)
+	{
+		// 材质里偏橙红的地方（地缝、火苗、余烬）才是地火
+		float hot = saturate((color.r - max(color.g, color.b) * 1.15) * 3.5) * specialKinds.w[6] * specialEdge * groundOnly;
+		float n = noiseTex.sample(noiseSmp, world * 0.35 + float2(t * 0.02, 0.61)).g;
+		float pulse = 0.65 + 0.35 * sin(t * 1.6 + n * 9.0);
+		color += float3(1.0, 0.42, 0.10) * hot * pulse * (0.28 + 0.3 * P.night.x);
+		emission = max(emission, hot * pulse * 1.4);
+	}
+	if(specialKinds.w[7] * specialEdge > 0.003)
+	{
+		float s1 = noiseTex.sample(noiseSmp, (world + cloudWind * (t * 0.015)) * 0.18 + float2(0.71, 0.24)).g;
+		float pulse = 0.7 + 0.3 * sin(t * 0.6 + s1 * 6.283);
+		float glow = specialKinds.w[7] * specialEdge * smoothstep(0.35, 0.8, s1) * pulse * groundOnly * (0.06 + 0.08 * P.night.x);
+		color += float3(0.98, 0.84, 0.52) * glow;
+		emission = max(emission, glow * 1.6);
+	}
+	if(specialKinds.w[8] * specialEdge > 0.003)
+	{
+		// 水潭：材质里偏青的地方；两层流向不同的噪声只取高值，稀疏地闪
+		float pool = saturate((min(color.g, color.b) - color.r) * 4.0) * specialKinds.w[8] * specialEdge * groundOnly;
+		float g = noiseTex.sample(noiseSmp, world * 1.7 + float2(t * 0.05, t * 0.03)).b * 0.6
+			+ noiseTex.sample(noiseSmp, world * 2.3 - float2(t * 0.04, -t * 0.02)).a * 0.4;
+		float glint = smoothstep(0.64, 0.8, g) * pool * (1.0 - 0.7 * cloudShade) * (1.0 - 0.75 * P.night.x);
+		color += glint * 0.32 * float3(1.0, 0.98, 0.92);
+		emission = max(emission, glint * 0.8);
+	}
+	if(specialKinds.w[9] * specialEdge > 0.003)
+	{
+		// 一团团白云顺风慢慢飘，云下的地面隐约透出来；比山腰云海低、薄
+		float2 q = world - cloudWind * (t * 0.12);
+		float shape = noiseTex.sample(noiseSmp, q * 0.16 + float2(0.13, 0.57)).g * 0.6 + noiseTex.sample(noiseSmp, q * 0.41 + float2(0.37, 0.09)).r * 0.4;
+		float puff = smoothstep(0.42, 0.72, shape);
+		float density = specialKinds.w[9] * specialEdge * puff * exp(-surface.height / 0.8) * 0.5;
+		color = mix(color, float3(0.95, 0.95, 0.93) * mix(float3(1.0), P.sunColor.rgb, 0.35), saturate(density));
+	}
 	if(specialField.x > 0.003)
 	{
 		float y1 = noiseTex.sample(noiseSmp, (world - cloudWind * (t * 0.03)) * 0.16 + float2(0.83, 0.12)).b;
@@ -2854,6 +3188,14 @@ static inline float2 windowToUV(float2 position, float2 slots, float2 slotOrigin
 constant float buildingFootShadow = 0.0;     // 浓度（0 不画）
 constant float buildingFootReach = 0.25;     // 往下伸多远（图块）：离剪影下沿越远越淡
 
+// 建筑实时投影（2026-12-21 试验，见主着色器 castsMark）：G 记了 2/255 的建筑和山、树一样朝地上投影
+constant float buildingCast = 1.0;            // 0 关掉（回到“建筑不投长影”）
+constant float buildingCastFloor = 0.1;       // 起伏图 B 的底数（图块），与主着色器 buildingHeightFloor 一致
+constant float buildingCastThickness = 0.9;   // 建筑往后有多厚（图块）：射线落在看得见的表面后面这么深以内算被挡住
+constant float buildingCastHeight = 1.2;      // 起伏图量的是立绘上的高度；立绘俯角 35 度，实际高度是它的 1 / cos35° = 1.22 倍
+constant float buildingCastSoft = 0.04;       // 半影：根部多宽（图块）；每升高 1 图块再宽 0.10（树影是 0.06 + 0.22）
+constant float buildingCastTip = 0.3;         // 影子梢比根部淡多少（树影是 0.5）
+
 // 与主着色器 vividMark、buildingMark 相同：x 修仙记号的程度（建筑和资源宝物），y 其中建筑的程度
 static inline float2 cultivationMark(float4 r)
 {
@@ -2884,6 +3226,7 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 	float2 march = -float2(P.sun.x, P.sun.y + 1.0);
 	float reach = P.sun.z;
 	float shadow = 0.0;
+	float cast = 0.0;   // 建筑投下的影子单独记（写进光照图 B），主着色器另按建筑的画法合成
 	const int steps = 40;
 	for(int i = 1; i <= steps; ++i)
 	{
@@ -2899,14 +3242,17 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 		// 修仙建筑（R、G 记号，与主着色器 vividMark 一致）不当遮挡物：它的 B 只给雾、云海用，影子是导出时烘好的固定投影
 		float3 enc = c.rgb / c.a;
 		float building = smoothstep(0.015, 0.028, enc.r) * (1.0 - smoothstep(0.06, 0.09, enc.r)) * (1.0 - smoothstep(0.015, 0.03, enc.g));
-		float caster = c.b / c.a * range * (1.0 - building);
+		float casts = building * smoothstep(0.003, 0.006, enc.g) * buildingCast;
+		float caster = mix(c.b / c.a * range * (1.0 - building), max(c.b / c.a * range - buildingCastFloor, 0.0) * buildingCastHeight, casts);
 		float diff = caster - (receiver + s) - margin;
 		// 半影随距离变宽：离遮挡物越远（射线升得越高）影子边越虚，影子梢也就不是一刀切的直边
-		float soft = 0.06 + 0.22 * s;
-		float thickness = 0.5 + 0.8 * caster;
+		float soft = mix(0.06 + 0.22 * s, buildingCastSoft + 0.10 * s, casts);
+		float thickness = mix(0.5 + 0.8 * caster, buildingCastThickness + 0.2 * caster, casts);
 		float occlusion = smoothstep(-soft, soft, diff) * (1.0 - smoothstep(thickness, thickness + 0.4, diff)) * smoothstep(0.2, 0.6, c.a);
 		// 影子靠近根部浓，外半段渐淡（天光照进来），梢部剩一半。整片一样深的长条看上去像贴上去的（2026-11-17 用户反馈雪地树影假）
-		shadow = max(shadow, occlusion * (1.0 - 0.5 * smoothstep(0.3, 1.0, s / max(caster, 0.3))));
+		float tip = smoothstep(0.3, 1.0, s / max(caster, 0.3));
+		shadow = max(shadow, occlusion * (1.0 - 0.5 * tip) * (1.0 - casts));
+		cast = max(cast, occlusion * (1.0 - buildingCastTip * tip) * casts);
 	}
 
 	// 建筑贴地阴影（G）：正上方三处、左右斜上方各一处看是不是建筑，离剪影下沿越近、头顶越多处是建筑就越深
@@ -2922,7 +3268,7 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 	}
 
 	main0_out out;
-	out.color = float4(shadow, min(foot, 0.6), 0.0, 1.0);
+	out.color = float4(shadow, min(foot, 0.6), cast, 1.0);
 	return out;
 }
 )SHADOWMSL";
@@ -3245,6 +3591,139 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 }
 )BLOOMMSL";
 
+/// 补物件细节的两个着色器（fitShaderSource、postShaderSource）共用的取样函数，接在各自的 Params 后面；两边的 Params 都有 map、cache
+#define OBJECT_SAMPLING_MSL R"SAMPLEMSL(
+// 物件细节（2026-12-16）：离屏图按窗口点数合成，Retina 上只有屏幕一半的分辨率，物件贴图再清楚也被它糊掉；
+// 把合成提到全分辨率又要多算 4 倍（实测 102 → 42 FPS）。所以合成照旧，到后处理（本来就是全分辨率）再补：
+// 看附近 3×3 个离屏像素，拟合“合成后的颜色 = a1 × 物件贴图颜色 + a2 × 物件覆盖度 + b”，a1 就是这里的受光、调色，a2 是背后地面的颜色；
+// 再用全分辨率取的物件贴图，减去离屏图当时取到的，按 a1、a2 补上差值。盖着云雾、树的地方两者不相关，a1、a2 近于 0，自然不补。
+// 随风摆的建筑（木城、灵木坊等，2026-12-18）画在摇摆层：有摇摆物件的地方再取那一层，按合成着色器的叠法（见那边的 stackObjects）叠好。
+// 会摆的叶子、布这一刻在哪儿这里不知道，补了会错位，按它摆多少收掉；不动的房屋、城墙、树干照补
+static inline float2 cacheUV(float2 pixel, constant Params & P)
+{
+	float2 tile = clamp((pixel - P.map.xy) / P.map.z, float2(0.001), P.cache.xy - 0.001);
+	return (tile + P.cache.zw) / P.cache.xy;
+}
+
+static inline float4 objectAt(float2 pixel, bool swaying, constant Params & P, texture2d<float> objectTex, sampler objectSmp,
+	texture2d<float> swayTex, sampler swaySmp, texture2d<float> windTex, sampler windSmp)
+{
+	float2 uv = cacheUV(pixel, P);
+	float4 s = objectTex.sample(objectSmp, uv);
+	if(!swaying)
+		return s;
+	float4 tree = swayTex.sample(swaySmp, uv);
+	float4 ahead = s * min(1.0, windTex.sample(windSmp, uv).a / max(s.a, 0.001));
+	return ahead + tree * (1.0 - ahead.a) + (s - ahead) * (1.0 - tree.a);
+}
+
+)SAMPLEMSL"
+
+/// 补物件细节，第一步（2026-12-18 从后处理里拆出来）：在离屏图的分辨率上算好每一点的 a1、a2（见上面的说明），
+/// 存成一张小图给后处理查。原先全在后处理里算，全分辨率的每个像素要取 20 次贴图，放到最大、默认缩放都掉四分之一的帧。
+/// 输出：rgb 是 a2（128 为 0，每 100 为 1），a 是 a1（三个颜色合用一个，除以 1.275）；没有物件、会摆的叶子、没把握的地方都是 0
+const char * const fitShaderSource = R"FITMSL(
+#include <metal_stdlib>
+using namespace metal;
+
+struct Params
+{
+	float4 frame;  // xy：离屏图尺寸（像素）
+	float4 map;    // xy：可见窗口左上角图块的左上角在离屏图上的位置（像素）；z：一个图块多少像素
+	float4 cache;  // xy：缓存横竖各几格；zw：环形存放的起点（格）
+	float4 detail; // x 补多少；y 拟合时离得远的像素降权多快；z 增益上限；w 拟合的收缩量（越大，反差越小的地方补得越少）
+	float4 sure;   // 把握低于 x 不补，高于 y 照补
+};
+
+struct main0_in
+{
+	float4 color [[user(locn0)]];
+	float2 uv [[user(locn1)]];
+};
+
+struct main0_out
+{
+	float4 color [[color(0)]];
+};
+
+)FITMSL" OBJECT_SAMPLING_MSL R"FITMSL(
+fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(0)]],
+	texture2d<float> frameTex [[texture(0)]], sampler frameSmp [[sampler(0)]],
+	texture2d<float> objectTex [[texture(1)]], sampler objectSmp [[sampler(1)]],
+	texture2d<float> swayTex [[texture(2)]], sampler swaySmp [[sampler(2)]],
+	texture2d<float> windTex [[texture(3)]], sampler windSmp [[sampler(3)]])
+{
+	main0_out out;
+	out.color = float4(float3(128.0 / 255.0), 0.0);
+
+	float2 center = floor(in.uv * P.frame.xy) + 0.5;
+	float4 wind = windTex.sample(windSmp, cacheUV(center, P));
+	bool swaying = wind.b > 0.002;
+	float still = 1.0;
+	if(swaying)
+	{
+		still = 1.0 - smoothstep(0.015, 0.06, max(wind.r, wind.g) / max(wind.b, 0.02) * (1.0 - wind.a));
+		if(still < 0.004)
+			return out;
+	}
+
+	float4 seen[9];
+	float covered = 0.0;
+	for(int i = 0; i < 9; ++i)
+	{
+		seen[i] = objectAt(center + float2(float(i % 3) - 1.0, float(i / 3) - 1.0), swaying, P, objectTex, objectSmp, swayTex, swaySmp, windTex, windSmp);
+		covered = max(covered, seen[i].a);
+	}
+	if(covered < 0.004)
+		return out;
+
+	float sum = 0.0;
+	float4 meanO = float4(0.0);      // 物件颜色（预乘）、覆盖度
+	float3 meanF = float3(0.0);
+	float3 oo = float3(0.0);
+	float aa = 0.0;
+	float3 oa = float3(0.0);
+	float3 fo = float3(0.0);
+	float3 fa = float3(0.0);
+	float3 ff = float3(0.0);
+	for(int i = 0; i < 9; ++i)
+	{
+		float2 d = float2(float(i % 3) - 1.0, float(i / 3) - 1.0);
+		float3 f = frameTex.sample(frameSmp, (center + d) / P.frame.xy).rgb;
+		float4 o = seen[i];
+		float w = exp(-dot(d, d) * P.detail.y);
+		sum += w;
+		meanO += o * w;
+		meanF += f * w;
+		oo += o.rgb * o.rgb * w;
+		aa += o.a * o.a * w;
+		oa += o.rgb * o.a * w;
+		fo += f * o.rgb * w;
+		fa += f * o.a * w;
+		ff += f * f * w;
+	}
+	float inv = 1.0 / sum;
+	meanO *= inv;
+	meanF *= inv;
+	const float epsilon = P.detail.w;
+	oo = oo * inv - meanO.rgb * meanO.rgb + epsilon;
+	aa = aa * inv - meanO.a * meanO.a + epsilon;
+	oa = oa * inv - meanO.rgb * meanO.a;
+	fo = fo * inv - meanF * meanO.rgb;
+	fa = fa * inv - meanF * meanO.a;
+	const float3 one = float3(1.0);
+	float a1 = clamp(dot(fo * aa - fa * oa, one) / max(dot(oo * aa - oa * oa, one), 1e-9), 0.0, P.detail.z);
+	float3 a2 = clamp((fa - a1 * oa) / aa, -1.2, 1.2);
+
+	// 把握：这一带颜色的起伏有几成是物件贴图说得清的。选中描边、粒子、云影的边压在建筑上时说不清，硬补会把底下的砖瓦漏到光边上
+	ff = max(ff * inv - meanF * meanF, 0.0);
+	float explained = dot(a1 * fo + a2 * fa, one) / (dot(ff, one) + epsilon);
+	float amount = smoothstep(P.sure.x, P.sure.y, explained) * still * P.detail.x;
+	out.color = float4((a2 * amount * 100.0 + 128.0) / 255.0, a1 * amount / 1.275);
+	return out;
+}
+)FITMSL";
+
 /// 后处理（2026-11-18）：第五个片元着色器，把地图离屏图画到窗口上，只画地图所在的矩形。
 ///   1. 辉光：1/4 图（四点帐篷，紧贴光源）加 1/16 图（晕得很开），亮处加得少，免得冲成一片白。
 ///   2. 统一色调：往水墨的设色拉——越艳的颜色收得越多（原版像素风的宝箱、资源金黄大红最艳，只能缓解），暗处偏墨青、亮处偏纸暖，
@@ -3253,7 +3732,7 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 ///      缩得很小时纤维小于一个像素，淡出免得闪。
 ///   4. 暗角：四角轻轻压暗、偏一点墨褐。
 ///   5. 边缘墨晕：地图边上一圈淡墨，像画到纸边时墨洇开——宽窄不匀（固定在屏幕上），里侧有一道墨聚起来的水渍边。
-/// 取样：离屏图 1 次、辉光图 8 次（小纹理）、噪声 6 次。
+/// 取样：离屏图 1 次、辉光图 8 次（小纹理）、噪声 6 次、补细节的系数 1 次；有物件的地方再加 10 次。
 const char * const postShaderSource = R"POSTMSL(
 #include <metal_stdlib>
 using namespace metal;
@@ -3265,6 +3744,8 @@ struct Params
 	float4 map;    // xy：可见窗口左上角图块的左上角在离屏图上的位置（像素）；z：一个图块多少像素；w：1/16 辉光图宽
 	float4 world;  // xy：该图块的地图坐标；z：1/16 辉光图高；w：天黑的程度
 	float4 tune;   // x：辉光强度；y：调色强度；z：宣纸纹理强度；w：暗角与墨晕强度
+	float4 cache;  // xy：缓存横竖各几格；zw：环形存放的起点（格）
+	float4 detail; // 补物件细节：x 补多少（0 不补）
 };
 
 struct main0_in
@@ -3286,15 +3767,53 @@ static inline float3 tent(texture2d<float> tex, sampler smp, float2 uv, float2 s
 		+ tex.sample(smp, uv + step * float2(1.0, 1.0)).rgb);
 }
 
+
+)POSTMSL" OBJECT_SAMPLING_MSL R"POSTMSL(
+// 补物件细节，第二步（第一步算系数，见 fitShaderSource）：a1、a2 查小图，再用全分辨率取的物件贴图减去离屏图当时取到的，按系数补上差值
+static inline float3 withObjectDetail(float3 color, float2 uv, float2 pixel, constant Params & P, texture2d<float> frameTex, sampler frameSmp,
+	texture2d<float> fitTex, sampler fitSmp, texture2d<float> objectTex, sampler objectSmp, texture2d<float> swayTex, sampler swaySmp, texture2d<float> windTex, sampler windSmp)
+{
+	float4 fit = fitTex.sample(fitSmp, uv);
+	float3 a2 = (fit.rgb * 255.0 - 128.0) / 100.0;
+	float a1 = fit.a * 1.275;
+	if(a1 < 0.008 && max(abs(a2.r), max(abs(a2.g), abs(a2.b))) < 0.012) // 空地、云雾、会摆的叶子
+		return color;
+
+	bool swaying = windTex.sample(windSmp, cacheUV(pixel, P)).b > 0.002;
+	float2 corner = floor(pixel - 0.5) + 0.5;
+	float2 f = pixel - corner;
+	float4 shown = float4(0.0); // 离屏图线性放大后，这一点里物件贴图的成分
+	float3 low = float3(1.0);
+	float3 high = float3(0.0);
+	for(int i = 0; i < 4; ++i)
+	{
+		float2 step = float2(float(i & 1), float(i >> 1));
+		float2 side = mix(1.0 - f, f, step);
+		shown += objectAt(corner + step, swaying, P, objectTex, objectSmp, swayTex, swaySmp, windTex, windSmp) * (side.x * side.y);
+		float3 c = frameTex.sample(frameSmp, (corner + step) / P.frame.xy).rgb;
+		low = min(low, c);
+		high = max(high, c);
+	}
+	float4 missing = objectAt(pixel, swaying, P, objectTex, objectSmp, swayTex, swaySmp, windTex, windSmp) - shown;
+	float3 better = color + a1 * missing.rgb + a2 * missing.a;
+	return clamp(better, max(low - 0.25, 0.0), high + 0.08); // 亮处收紧些：拟合不准时棱线上会冒白点
+}
+
 fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(0)]],
 	texture2d<float> frameTex [[texture(0)]], sampler frameSmp [[sampler(0)]],
 	texture2d<float> nearTex [[texture(1)]], sampler nearSmp [[sampler(1)]],
 	texture2d<float> farTex [[texture(2)]], sampler farSmp [[sampler(2)]],
-	texture2d<float> noiseTex [[texture(3)]], sampler noiseSmp [[sampler(3)]])
+	texture2d<float> noiseTex [[texture(3)]], sampler noiseSmp [[sampler(3)]],
+	texture2d<float> fitTex [[texture(4)]], sampler fitSmp [[sampler(4)]],
+	texture2d<float> objectTex [[texture(5)]], sampler objectSmp [[sampler(5)]],
+	texture2d<float> swayTex [[texture(6)]], sampler swaySmp [[sampler(6)]],
+	texture2d<float> windTex [[texture(7)]], sampler windSmp [[sampler(7)]])
 {
 	float2 uv = in.uv;
 	float2 pixel = uv * P.frame.xy;
 	float3 color = frameTex.sample(frameSmp, uv).rgb;
+	if(P.detail.x > 0.0)
+		color = withObjectDetail(color, uv, pixel, P, frameTex, frameSmp, fitTex, fitSmp, objectTex, objectSmp, swayTex, swaySmp, windTex, windSmp);
 	float night = P.world.w;
 
 	// 1. 辉光
@@ -3354,17 +3873,24 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 }
 )POSTMSL";
 
-/// 悬停描边（2026-11-18）：第六个片元着色器。主纹理是地图缓存单独画出的悬停物件（透明底），四边形比物件大出一圈。
-/// 在两个半径上各取一圈 12 个点：内圈取最大值，减去本点的覆盖度就是一道贴着轮廓的细边；外圈取平均，成一层往外淡开的光晕。
-/// 输出预乘颜色，alpha 只给一部分，光晕就带点加色的亮。
-const char * const highlightShaderSource = R"HIGHLIGHTMSL(
+/// 悬停描边（2026-11-18 起，2026-12-19 改成用户选的甲方案“宣纸晕 + 墨线”）：三个片元着色器共用一套参数。
+/// 主纹理先是地图缓存单独画出的悬停物件（透明底，四边形比物件大出一圈），前两遍在与它一样大的工作纹理上做闭运算：
+///   第一遍（膨胀）：两圈各 16 点取最大值 → R；原 alpha → G；离轮廓的距离（八圈逐圈膨胀积出来，÷5.5）→ B
+///   第二遍（腐蚀）：对 R 两圈取最小值 → 闭运算，叶缝、齿口填平，轮廓变圆顺；G、B 照抄
+/// 第三遍画到地图上：闭运算外面一道有提按的墨线（闭运算按线宽再膨胀一次减去自己），外面托宣纸晕，叶缝里也铺满晕；
+/// 只画在物件外，普通预乘叠加、不加色、不闪（2026-12-19 起去掉了一明一暗）。
+/// 离线概念图与参数来源：h3_art_design/map-highlight-2026-12-19（tools/render.py 的 jia）。
+#define HIGHLIGHT_MSL_COMMON R"HIGHLIGHTCOMMON(
 #include <metal_stdlib>
 using namespace metal;
 
 struct Params
 {
-	float4 texel; // xy：画布一个像素在纹理坐标里多大；z：细边的半径（像素）；w：光晕的半径（像素）
-	float4 tone;  // rgb：描边颜色；a：强度（含淡入和一明一暗）
+	float4 texel; // xy：纹理一个纹素在纹理坐标里多大；z：闭运算半径（纹素）；w：一个原版像素合几个纹素
+	float4 halo;  // rgb：宣纸晕颜色；a：晕最浓处的不透明度
+	float4 ink;   // rgb：墨线颜色；a：墨线不透明度（软边收紧的倍数见 sharp）
+	float4 shape; // x：线宽（原版像素）；y：提按幅度（原版像素）；z：强度（淡入）；w：晕淡到 1/e 的距离（原版像素）
+	float4 sharp; // x：墨线软边收紧的倍数（越大线越实）
 };
 
 struct main0_in
@@ -3377,30 +3903,102 @@ struct main0_out
 {
 	float4 color [[color(0)]];
 };
+)HIGHLIGHTCOMMON"
 
+const char * const highlightDilateShaderSource = HIGHLIGHT_MSL_COMMON R"HIGHLIGHTMSL(
 fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(0)]],
 	texture2d<float> mainTex [[texture(0)]], sampler mainSmp [[sampler(0)]])
 {
 	float a0 = mainTex.sample(mainSmp, in.uv).a;
-	float inner = 0.0;
-	float outer = 0.0;
-	for(int k = 0; k < 12; ++k)
+	float grown = a0;
+	for(int k = 0; k < 16; ++k)
 	{
-		float angle = float(k) * (6.2831853 / 12.0);
+		float angle = float(k) * (6.2831853 / 16.0);
 		float2 dir = float2(cos(angle), sin(angle)) * P.texel.xy;
-		inner = max(inner, mainTex.sample(mainSmp, in.uv + dir * P.texel.z).a);
-		outer += mainTex.sample(mainSmp, in.uv + dir * P.texel.w).a;
+		grown = max(grown, mainTex.sample(mainSmp, in.uv + dir * P.texel.z).a);
+		grown = max(grown, mainTex.sample(mainSmp, in.uv + dir * (P.texel.z * 0.5)).a);
 	}
-	outer *= 1.0 / 12.0;
-	float line = saturate((inner - a0) * 1.4);
-	float glow = saturate(outer * 1.6 - a0) * (1.0 - line);
-	float alpha = saturate(line * 0.9 + glow * 0.35) * P.tone.a;
-
+	// 离轮廓多远（原版像素，量到 5.5 为止）：由近到远八圈，每圈取最大值（= 膨胀到这个半径时盖没盖到），
+	// 把“还没盖到”的程度按圈距积起来就是距离；直边、凸角、凹口都准，边上的半透明让它连续。相邻两圈错开半步免得出放射状条纹
+	const float radii[8] = {0.5, 1.0, 1.5, 2.0, 2.75, 3.5, 4.5, 5.5};
+	float distance = 0.0;
+	float previous = 0.0;
+	for(int ring = 0; ring < 8; ++ring)
+	{
+		float r = radii[ring] * P.texel.w;
+		float reached = a0;
+		for(int k = 0; k < 16; ++k)
+		{
+			float angle = (float(k) + 0.5 * float(ring & 1)) * (6.2831853 / 16.0);
+			reached = max(reached, mainTex.sample(mainSmp, in.uv + float2(cos(angle), sin(angle)) * P.texel.xy * r).a);
+		}
+		distance += (1.0 - reached) * (radii[ring] - previous);
+		previous = radii[ring];
+	}
 	main0_out out;
-	out.color = float4(P.tone.rgb * alpha, alpha * 0.65);
+	out.color = float4(grown, a0, distance / 5.5, 1.0);
 	return out;
 }
 )HIGHLIGHTMSL";
+
+const char * const highlightErodeShaderSource = HIGHLIGHT_MSL_COMMON R"HIGHLIGHTMSL(
+fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(0)]],
+	texture2d<float> mainTex [[texture(0)]], sampler mainSmp [[sampler(0)]])
+{
+	float4 c = mainTex.sample(mainSmp, in.uv);
+	float closed = c.r;
+	for(int k = 0; k < 16; ++k)
+	{
+		float angle = float(k) * (6.2831853 / 16.0);
+		float2 dir = float2(cos(angle), sin(angle)) * P.texel.xy;
+		closed = min(closed, mainTex.sample(mainSmp, in.uv + dir * P.texel.z).r);
+		closed = min(closed, mainTex.sample(mainSmp, in.uv + dir * (P.texel.z * 0.5)).r);
+	}
+	// 闭运算不该比原轮廓小（取样圈之间漏掉的细处）：与原 alpha 取大，线只会往外让，不切进物件
+	main0_out out;
+	out.color = float4(max(closed, c.g), c.g, c.b, 1.0);
+	return out;
+}
+)HIGHLIGHTMSL";
+
+const char * const highlightShaderSource = HIGHLIGHT_MSL_COMMON R"HIGHLIGHTMSL(
+fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(0)]],
+	texture2d<float> mainTex [[texture(0)]], sampler mainSmp [[sampler(0)]])
+{
+	float4 c = mainTex.sample(mainSmp, in.uv);
+	float closed = c.r;
+	float a0 = c.g;
+
+	// 提按：按绕物件中心的角度，几个整数频率的正弦叠出粗细变化（一圈首尾接得上）
+	float2 p = (in.uv - 0.5) / P.texel.xy;
+	float theta = atan2(p.y, p.x);
+	float wobble = (sin(theta * 2.0 + 1.3) / 2.0 + sin(theta * 3.0 + 4.1) / 3.0 + sin(theta * 5.0 + 2.2) / 5.0 + sin(theta * 9.0 + 5.0) / 9.0) / 1.1444;
+	float width = max(P.shape.x + P.shape.y * wobble, 0.1) * P.texel.w;
+
+	float grown = closed;
+	for(int k = 0; k < 16; ++k)
+	{
+		float angle = float(k) * (6.2831853 / 16.0);
+		float2 dir = float2(cos(angle), sin(angle)) * P.texel.xy;
+		grown = max(grown, mainTex.sample(mainSmp, in.uv + dir * width).r);
+		grown = max(grown, mainTex.sample(mainSmp, in.uv + dir * (width * 0.5)).r);
+	}
+	float outside = 1.0 - smoothstep(0.85, 1.0, a0);
+	float ink = saturate((grown - closed) * P.sharp.x) * outside * P.ink.a;
+	// 晕：按离轮廓的距离淡开（与概念图同一条曲线 exp(−(d/2.6)^1.4)），闭运算里（叶缝）铺满
+	float distance = c.b * 5.5;
+	float spread = max(closed, exp(-pow(distance / P.shape.w, 1.4)) * (1.0 - smoothstep(0.92, 1.0, c.b)));
+	float halo = spread * (1.0 - a0) * P.halo.a;
+
+	ink *= P.shape.z;
+	halo *= P.shape.z;
+	float alpha = ink + halo * (1.0 - ink);
+	main0_out out;
+	out.color = float4(P.ink.rgb * ink + P.halo.rgb * halo * (1.0 - ink), alpha);
+	return out;
+}
+)HIGHLIGHTMSL";
+#undef HIGHLIGHT_MSL_COMMON
 
 /// 与着色器里 Params 一一对应，每项 16 字节对齐
 struct MapUniforms
@@ -3470,17 +4068,34 @@ struct PostUniforms
 	float map[4];
 	float world[4];
 	float tune[4];
+	float cache[4];
+	float detail[4];
+};
+
+/// 与 fitShaderSource 的 Params 一一对应
+struct FitUniforms
+{
+	float frame[4];
+	float map[4];
+	float cache[4];
+	float detail[4];
+	float sure[4];
 };
 
 /// 与悬停描边着色器的 Params 一一对应
 struct HighlightUniforms
 {
 	float texel[4];
-	float tone[4];
+	float halo[4];
+	float ink[4];
+	float shape[4];
+	float sharp[4];
 };
 
-/// 后处理着色器：主纹理（离屏图）加两级辉光图、噪声
-constexpr Uint32 postSamplerCount = 4;
+/// 后处理着色器：主纹理（离屏图）加两级辉光图、噪声、补细节的系数、物件层、摇摆层、风场遮罩
+constexpr Uint32 postSamplerCount = 8;
+/// 算补细节系数的着色器：主纹理（离屏图）加物件层、摇摆层、风场遮罩
+constexpr Uint32 fitSamplerCount = 4;
 
 /// 后处理的强度（2026-11-18 初版，实机调）：辉光、统一色调、宣纸纹理、暗角与边缘墨晕
 constexpr float bloomStrength = 1.0f;
@@ -3556,9 +4171,11 @@ std::string tunedShaderSource(const char * source)
 	return text;
 }
 
-/// 悬停描边在画布上的半径（原版像素）：细边、光晕。地图缓存给画布四周留的边要比光晕宽
-constexpr float highlightLineRadius = 1.5f;
-constexpr float highlightGlowRadius = 4.0f;
+/// 悬停描边（原版像素，2026-12-19 甲方案）：闭运算半径、墨线宽与提按幅度；宣纸晕的距离最远量到 5.5（着色器里写死的八圈），
+/// 地图缓存给画布四周留的边（highlightMargin = 8）要比它宽
+constexpr float highlightCloseRadius = 1.4f;
+constexpr float highlightInkWidth = 0.5f;
+constexpr float highlightInkWobble = 0.18f;
 
 /// 着色器声明的取样器数：SDL 的主纹理加本类绑定的十五张（含离岸距离图、摇摆层、风场遮罩、起伏层、光照图、
 /// 地形分布层、材质图集、地形场、河道纹理）。Metal 每个阶段最多 16 个取样器，已经用满：离岸距离图兼存雾云场，
@@ -3760,15 +4377,25 @@ bool MapLayerCompositor::ensureShaderResources(SDL_Renderer * renderer)
 		fogBoundTextures = {};
 		frameTexture = nullptr;
 		frameSize = Point();
+		fitTexture = nullptr;
 		frameLogicalSize = Point();
 		bloomLevels = {};
 		bloomShader = nullptr;
+		fitShader = nullptr;
 		postShader = nullptr;
 		highlightShader = nullptr;
+		highlightDilateShader = nullptr;
+		highlightErodeShader = nullptr;
 		extractState = nullptr;
 		blurState = nullptr;
+		fitState = nullptr;
 		postState = nullptr;
 		highlightState = nullptr;
+		highlightDilateState = nullptr;
+		highlightErodeState = nullptr;
+		highlightWork = {};
+		highlightWorkSize = Point();
+		highlightWorkSource = nullptr;
 		postBoundTextures = {};
 		framePrepared = false;
 		postUnavailable = false;
@@ -4179,9 +4806,14 @@ void MapLayerCompositor::prepare(SDL_Renderer * renderer, const Inputs & inputs,
 	float density = SDL_GetWindowPixelDensity(SDL_GetRenderWindow(renderer));
 	if(density < 1.0f)
 		density = 1.0f;
+	// 丢掉的那一半分辨率，物件的由后处理按全分辨率补回来（见 withObjectDetail，2026-12-16）。
+	// VCMI_MAP_TUNE 的 fullFrame=1 按物理像素建离屏图，只作对照：最清楚，但放到最大时 102 → 42 FPS
+	if(tunedValue("fullFrame", 0.0f) > 0.5f)
+		density = 1.0f;
+	frameDensity = density;
 	const Point pixels(std::max(1, static_cast<int>(std::lround(presented.w / density))), std::max(1, static_cast<int>(std::lround(presented.h / density))));
 
-	if(!regions.empty() && ensurePostResources(renderer, pixels, Point(logicalWidth, logicalHeight)))
+	if(!regions.empty() && ensurePostResources(renderer, inputs, pixels, Point(logicalWidth, logicalHeight)))
 		renderFrame(renderer, inputs, regions);
 
 	SDL_SetRenderTarget(renderer, previousTarget);
@@ -4191,7 +4823,7 @@ bool MapLayerCompositor::shaderReady(SDL_Renderer * renderer, const Inputs & inp
 {
 	return ensureShaderResources(renderer) && maskLevels.back() && maskLevelsSourceSize.x > 0 && lightMap
 		&& ensureFieldTexture(renderer, depthField, {128, 0, 0, 255}, "sea depth")
-		&& ensureFieldTexture(renderer, terrainField, {255, 0, 0, 0}, "terrain")
+		&& ensureFieldTexture(renderer, terrainField, {10, 0, 0, 0}, "terrain")
 		&& ensureMaterialAtlas(renderer)
 		&& ensureRiverTexture(renderer)
 		&& inputs.splat
@@ -4203,6 +4835,9 @@ void MapLayerCompositor::destroyPostTargets()
 	if(frameTexture)
 		SDL_DestroyTexture(frameTexture);
 	frameTexture = nullptr;
+	if(fitTexture)
+		SDL_DestroyTexture(fitTexture);
+	fitTexture = nullptr;
 	for(SDL_Texture *& level : bloomLevels)
 	{
 		if(level)
@@ -4214,12 +4849,12 @@ void MapLayerCompositor::destroyPostTargets()
 	framePrepared = false;
 }
 
-bool MapLayerCompositor::ensurePostResources(SDL_Renderer * renderer, const Point & size, const Point & logicalSize)
+bool MapLayerCompositor::ensurePostResources(SDL_Renderer * renderer, const Inputs & inputs, const Point & size, const Point & logicalSize)
 {
 	if(postUnavailable || shaderUnavailable || size.x <= 0 || size.y <= 0 || logicalSize.x <= 0 || logicalSize.y <= 0)
 		return false;
 
-	if(!bloomShader || !postShader || !highlightShader || !extractState || !blurState || !highlightState)
+	if(!bloomShader || !fitShader || !postShader || !highlightShader || !highlightDilateShader || !highlightErodeShader || !extractState || !blurState || !highlightState || !highlightDilateState || !highlightErodeState)
 	{
 		SDL_GPUDevice * device = deviceOf(renderer);
 
@@ -4235,6 +4870,11 @@ bool MapLayerCompositor::ensurePostResources(SDL_Renderer * renderer, const Poin
 		shaderInfo.num_samplers = 1;
 		bloomShader = SDL_CreateGPUShader(device, &shaderInfo);
 
+		shaderInfo.code = reinterpret_cast<const Uint8 *>(fitShaderSource);
+		shaderInfo.code_size = std::strlen(fitShaderSource);
+		shaderInfo.num_samplers = fitSamplerCount;
+		fitShader = SDL_CreateGPUShader(device, &shaderInfo);
+
 		shaderInfo.code = reinterpret_cast<const Uint8 *>(postShaderSource);
 		shaderInfo.code_size = std::strlen(postShaderSource);
 		shaderInfo.num_samplers = postSamplerCount;
@@ -4244,6 +4884,14 @@ bool MapLayerCompositor::ensurePostResources(SDL_Renderer * renderer, const Poin
 		shaderInfo.code_size = std::strlen(highlightShaderSource);
 		shaderInfo.num_samplers = 1;
 		highlightShader = SDL_CreateGPUShader(device, &shaderInfo);
+
+		shaderInfo.code = reinterpret_cast<const Uint8 *>(highlightDilateShaderSource);
+		shaderInfo.code_size = std::strlen(highlightDilateShaderSource);
+		highlightDilateShader = SDL_CreateGPUShader(device, &shaderInfo);
+
+		shaderInfo.code = reinterpret_cast<const Uint8 *>(highlightErodeShaderSource);
+		shaderInfo.code_size = std::strlen(highlightErodeShaderSource);
+		highlightErodeShader = SDL_CreateGPUShader(device, &shaderInfo);
 
 		// 取自发光、模糊、描边只用 SDL 自己绑的主纹理，渲染状态建一次就够
 		SDL_GPURenderStateCreateInfo stateInfo;
@@ -4259,12 +4907,22 @@ bool MapLayerCompositor::ensurePostResources(SDL_Renderer * renderer, const Poin
 			stateInfo.fragment_shader = highlightShader;
 			highlightState = SDL_CreateGPURenderState(renderer, &stateInfo);
 		}
+		if(highlightDilateShader)
+		{
+			stateInfo.fragment_shader = highlightDilateShader;
+			highlightDilateState = SDL_CreateGPURenderState(renderer, &stateInfo);
+		}
+		if(highlightErodeShader)
+		{
+			stateInfo.fragment_shader = highlightErodeShader;
+			highlightErodeState = SDL_CreateGPURenderState(renderer, &stateInfo);
+		}
 
 		// 颜色照常按预乘 alpha 叠；alpha（自发光）只乘上 1 − 源 alpha：被粒子、云遮住多少就暗多少，不会因此发光
 		emissionKeepingBlend = SDL_ComposeCustomBlendMode(SDL_BLENDFACTOR_ONE, SDL_BLENDFACTOR_ONE_MINUS_SRC_ALPHA, SDL_BLENDOPERATION_ADD,
 			SDL_BLENDFACTOR_ZERO, SDL_BLENDFACTOR_ONE_MINUS_SRC_ALPHA, SDL_BLENDOPERATION_ADD);
 
-		if(!bloomShader || !postShader || !highlightShader || !extractState || !blurState || !highlightState)
+		if(!bloomShader || !fitShader || !postShader || !highlightShader || !highlightDilateShader || !highlightErodeShader || !extractState || !blurState || !highlightState || !highlightDilateState || !highlightErodeState)
 		{
 			logGlobal->error("Failed to set up the map post-processing shaders: %s - drawing the map without bloom and paper", SDL_GetError());
 			postUnavailable = true;
@@ -4278,16 +4936,17 @@ bool MapLayerCompositor::ensurePostResources(SDL_Renderer * renderer, const Poin
 		const Point nearSize((size.x + 3) / 4, (size.y + 3) / 4);
 		const Point farSize((nearSize.x + 3) / 4, (nearSize.y + 3) / 4);
 		frameTexture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, size.x, size.y);
+		fitTexture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, size.x, size.y);
 		bloomLevels[0] = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, nearSize.x, nearSize.y);
 		bloomLevels[1] = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, farSize.x, farSize.y);
-		if(!frameTexture || !bloomLevels[0] || !bloomLevels[1])
+		if(!frameTexture || !fitTexture || !bloomLevels[0] || !bloomLevels[1])
 		{
 			logGlobal->error("Failed to create the %dx%d map frame for post-processing: %s - drawing the map without it", size.x, size.y, SDL_GetError());
 			destroyPostTargets();
 			postUnavailable = true;
 			return false;
 		}
-		for(SDL_Texture * texture : {frameTexture, bloomLevels[0], bloomLevels[1]})
+		for(SDL_Texture * texture : {frameTexture, fitTexture, bloomLevels[0], bloomLevels[1]})
 		{
 			SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_LINEAR);
 			SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_NONE);
@@ -4297,21 +4956,25 @@ bool MapLayerCompositor::ensurePostResources(SDL_Renderer * renderer, const Poin
 		logGlobal->info("Map post-processing frame ready (%dx%d pixels for %dx%d logical)", size.x, size.y, logicalSize.x, logicalSize.y);
 	}
 
-	const std::array<SDL_Texture *, 3> wanted = {bloomLevels[0], bloomLevels[1], noise};
-	if(postState && postBoundTextures == wanted)
+	const std::array<SDL_Texture *, postSamplerCount - 1> wanted = {bloomLevels[0], bloomLevels[1], noise, fitTexture, inputs.objects, inputs.sway, inputs.windMask};
+	const bool forgotten = postInputsForgotten.exchange(false);
+	if(postState && fitState && postBoundTextures == wanted && !forgotten)
 		return true;
 
-	if(postState)
-		SDL_DestroyGPURenderState(postState);
-	postState = nullptr;
+	for(SDL_GPURenderState ** state : {&fitState, &postState})
+	{
+		if(*state)
+			SDL_DestroyGPURenderState(*state);
+		*state = nullptr;
+	}
 	postBoundTextures = {};
 
-	// 顺序与后处理着色器的 texture(1)~texture(3) 对应：两级辉光图不环绕，噪声可平铺
+	// 顺序与后处理着色器的 texture(1)~texture(7) 对应：两级辉光图、补细节的系数不环绕，噪声可平铺，物件层、摇摆层、风场遮罩是环形存放的缓存
 	std::array<SDL_GPUTextureSamplerBinding, postSamplerCount - 1> bindings = {};
 	for(size_t i = 0; i < wanted.size(); ++i)
 	{
 		bindings[i].texture = gpuTextureOf(wanted[i]);
-		bindings[i].sampler = wanted[i] == noise ? sampler : clampSampler;
+		bindings[i].sampler = i < bloomLevels.size() || wanted[i] == fitTexture ? clampSampler : sampler;
 		if(!bindings[i].texture || !bindings[i].sampler)
 			return false;
 	}
@@ -4322,7 +4985,13 @@ bool MapLayerCompositor::ensurePostResources(SDL_Renderer * renderer, const Poin
 	stateInfo.num_sampler_bindings = static_cast<Sint32>(bindings.size());
 	stateInfo.sampler_bindings = bindings.data();
 	postState = SDL_CreateGPURenderState(renderer, &stateInfo);
-	if(!postState)
+
+	// 算系数的只要最后三张：物件层、摇摆层、风场遮罩
+	stateInfo.fragment_shader = fitShader;
+	stateInfo.num_sampler_bindings = fitSamplerCount - 1;
+	stateInfo.sampler_bindings = bindings.data() + bindings.size() - (fitSamplerCount - 1);
+	fitState = SDL_CreateGPURenderState(renderer, &stateInfo);
+	if(!postState || !fitState)
 	{
 		logGlobal->error("Failed to create the map post-processing render state: %s - drawing the map without it", SDL_GetError());
 		postUnavailable = true;
@@ -4383,6 +5052,30 @@ void MapLayerCompositor::renderFrame(SDL_Renderer * renderer, const Inputs & inp
 	SDL_RenderTexture(renderer, bloomLevels[0], nullptr, nullptr);
 	SDL_SetGPURenderState(renderer, nullptr);
 
+	// 3. 补物件细节的系数：窗口的像素比离屏图多时才有得补（普通屏幕两者一样多）
+	detailStrength = frameDensity > 1.05f ? tunedValue("objectDetail", 1.0f) : 0.0f;
+	if(detailStrength > 0.0f)
+	{
+		float cacheWidth = 0;
+		float cacheHeight = 0;
+		SDL_GetTextureSize(inputs.ground, &cacheWidth, &cacheHeight);
+		const float scaleX = static_cast<float>(frameSize.x) / static_cast<float>(frameLogicalSize.x);
+		const float scaleY = static_cast<float>(frameSize.y) / static_cast<float>(frameLogicalSize.y);
+		const FitUniforms fit = {
+			{static_cast<float>(frameSize.x), static_cast<float>(frameSize.y), 0.0f, 0.0f},
+			{static_cast<float>(regions.front().target.x) * scaleX, static_cast<float>(regions.front().target.y) * scaleY, tilePixelsOnScreen(inputs, regions, cacheWidth) * scaleX, 0.0f},
+			{static_cast<float>(inputs.slots.x), static_cast<float>(inputs.slots.y), static_cast<float>(inputs.slotOrigin.x), static_cast<float>(inputs.slotOrigin.y)},
+			{detailStrength, tunedValue("detailFalloff", 0.3f), tunedValue("detailGain", 1.25f), tunedValue("detailShrink", 0.00015f)},
+			{tunedValue("detailSureFrom", 0.6f), tunedValue("detailSureTo", 0.95f), 0.0f, 0.0f}
+		};
+		SDL_SetRenderTarget(renderer, fitTexture);
+		SDL_RenderClear(renderer);
+		SDL_SetGPURenderStateFragmentUniforms(fitState, 0, &fit, sizeof(fit));
+		SDL_SetGPURenderState(renderer, fitState);
+		SDL_RenderTexture(renderer, frameTexture, nullptr, nullptr);
+		SDL_SetGPURenderState(renderer, nullptr);
+	}
+
 	framePrepared = true;
 }
 
@@ -4423,6 +5116,11 @@ void MapLayerCompositor::drawPost(SDL_Renderer * renderer, const Inputs & inputs
 	uniforms.tune[1] = tunedValue("gradeStrength", gradeStrength);
 	uniforms.tune[2] = tunedValue("paperStrength", paperStrength);
 	uniforms.tune[3] = tunedValue("frameStrength", frameStrength);
+	uniforms.cache[0] = static_cast<float>(inputs.slots.x);
+	uniforms.cache[1] = static_cast<float>(inputs.slots.y);
+	uniforms.cache[2] = static_cast<float>(inputs.slotOrigin.x);
+	uniforms.cache[3] = static_cast<float>(inputs.slotOrigin.y);
+	uniforms.detail[0] = detailStrength;
 
 	SDL_SetTextureBlendMode(frameTexture, SDL_BLENDMODE_NONE);
 	SDL_SetGPURenderStateFragmentUniforms(postState, 0, &uniforms, sizeof(uniforms));
@@ -4432,6 +5130,39 @@ void MapLayerCompositor::drawPost(SDL_Renderer * renderer, const Inputs & inputs
 	if(!SDL_RenderTexture(renderer, frameTexture, &from, &to))
 		logGlobal->error("Failed to draw the post-processed map: %s", SDL_GetError());
 	SDL_SetGPURenderState(renderer, nullptr);
+}
+
+bool MapLayerCompositor::ensureHighlightWork(SDL_Renderer * renderer, const Point & size)
+{
+	if(highlightWork[0] && highlightWork[1] && highlightWorkSize == size)
+		return true;
+	destroyHighlightWork();
+	for(SDL_Texture *& work : highlightWork)
+	{
+		work = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, size.x, size.y);
+		if(!work)
+		{
+			logGlobal->error("Failed to create the %dx%d map highlight work texture: %s", size.x, size.y, SDL_GetError());
+			destroyHighlightWork();
+			return false;
+		}
+		SDL_SetTextureScaleMode(work, SDL_SCALEMODE_LINEAR);
+		SDL_SetTextureBlendMode(work, SDL_BLENDMODE_NONE);
+	}
+	highlightWorkSize = size;
+	return true;
+}
+
+void MapLayerCompositor::destroyHighlightWork()
+{
+	for(SDL_Texture *& work : highlightWork)
+	{
+		if(work)
+			SDL_DestroyTexture(work);
+		work = nullptr;
+	}
+	highlightWorkSize = Point();
+	highlightWorkSource = nullptr;
 }
 
 void MapLayerCompositor::drawHighlight(SDL_Renderer * renderer, const Inputs & inputs, const std::vector<PresentedRegion> & regions)
@@ -4460,30 +5191,79 @@ void MapLayerCompositor::drawHighlight(SDL_Renderer * renderer, const Inputs & i
 	SDL_GetTextureSize(texture, &textureWidth, &textureHeight);
 	// 画布按原版像素画（一个图块 32 像素），纹理可能按界面缩放倍数放大过
 	const float texelsPerPixel = textureWidth / (highlight.width * 32.0f);
+	const Point workSize(static_cast<int>(textureWidth), static_cast<int>(textureHeight));
+	if(!ensureHighlightWork(renderer, workSize))
+		return;
 
-	// 自己的偏青（玉色）、中立的宝物建筑偏金、敌人朱砂，慢慢一明一暗
-	std::array<float, 3> tone = {1.0f, 0.84f, 0.50f};
+	// 中立：米白宣纸晕、浓墨线；自己：石青晕、深石青线；敌人：淡朱晕、赭朱线（颜色取自概念图 tools/render.py；
+	// 2026-12-19 用户要“墨线再浓一点”：三种线色都加深约三成、不透明度到 1、软边收紧、线宽 0.42 → 0.5）
+	std::array<float, 3> halo = {0.95f, 0.92f, 0.84f};
+	std::array<float, 3> ink = {0.09f, 0.08f, 0.07f};
 	if(highlight.tone == MapHighlight::Tone::OWN)
-		tone = {0.56f, 0.92f, 0.80f};
+	{
+		halo = {0.62f, 0.86f, 0.79f};
+		ink = {0.05f, 0.19f, 0.17f};
+	}
 	else if(highlight.tone == MapHighlight::Tone::ENEMY)
-		tone = {0.96f, 0.38f, 0.26f};
-	const float pulse = 0.82f + 0.18f * std::sin(shaderTime() * 3.2f);
+	{
+		halo = {0.97f, 0.76f, 0.67f};
+		ink = {0.33f, 0.06f, 0.04f};
+	}
 
 	HighlightUniforms uniforms = {};
 	uniforms.texel[0] = 1.0f / textureWidth;
 	uniforms.texel[1] = 1.0f / textureHeight;
-	uniforms.texel[2] = highlightLineRadius * texelsPerPixel;
-	uniforms.texel[3] = highlightGlowRadius * texelsPerPixel;
-	uniforms.tone[0] = tone[0];
-	uniforms.tone[1] = tone[1];
-	uniforms.tone[2] = tone[2];
-	uniforms.tone[3] = std::clamp(highlight.strength, 0.0f, 1.0f) * pulse;
+	uniforms.texel[2] = tunedValue("highlightClose", highlightCloseRadius) * texelsPerPixel;
+	uniforms.texel[3] = texelsPerPixel;
+	uniforms.halo[0] = halo[0];
+	uniforms.halo[1] = halo[1];
+	uniforms.halo[2] = halo[2];
+	uniforms.halo[3] = tunedValue("highlightHalo", 0.62f);
+	uniforms.ink[0] = ink[0];
+	uniforms.ink[1] = ink[1];
+	uniforms.ink[2] = ink[2];
+	uniforms.ink[3] = tunedValue("highlightInk", 1.0f);
+	uniforms.shape[0] = tunedValue("highlightInkWidth", highlightInkWidth);
+	uniforms.shape[1] = tunedValue("highlightInkWobble", highlightInkWobble);
+	uniforms.shape[2] = std::clamp(highlight.strength, 0.0f, 1.0f);
+	uniforms.shape[3] = tunedValue("highlightHaloReach", 2.6f);
+	uniforms.sharp[0] = tunedValue("highlightInkSharp", 3.0f);
 
-	SDL_SetTextureBlendMode(texture, emissionKeepingBlend);
-	SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_LINEAR);
+	// 1、2. 画布变了才重算闭运算（换物件、物件动画每 0.1 秒、英雄每帧）：中途切到工作纹理画两遍，再切回离屏图
+	if(highlightWorkSource != texture || highlightWorkRevision != highlight.revision)
+	{
+		SDL_Texture * previousTarget = SDL_GetRenderTarget(renderer);
+		Uint8 drawColor[4] = {};
+		SDL_GetRenderDrawColor(renderer, &drawColor[0], &drawColor[1], &drawColor[2], &drawColor[3]);
+		SDL_SetRenderDrawColor(renderer, 0, 0, 0, 0);
+
+		SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_NONE);
+		SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_LINEAR);
+		SDL_SetRenderTarget(renderer, highlightWork[0]);
+		SDL_RenderClear(renderer);
+		SDL_SetGPURenderStateFragmentUniforms(highlightDilateState, 0, &uniforms, sizeof(uniforms));
+		SDL_SetGPURenderState(renderer, highlightDilateState);
+		SDL_RenderTexture(renderer, texture, nullptr, nullptr);
+
+		SDL_SetTextureBlendMode(highlightWork[0], SDL_BLENDMODE_NONE);
+		SDL_SetRenderTarget(renderer, highlightWork[1]);
+		SDL_RenderClear(renderer);
+		SDL_SetGPURenderStateFragmentUniforms(highlightErodeState, 0, &uniforms, sizeof(uniforms));
+		SDL_SetGPURenderState(renderer, highlightErodeState);
+		SDL_RenderTexture(renderer, highlightWork[0], nullptr, nullptr);
+		SDL_SetGPURenderState(renderer, nullptr);
+
+		SDL_SetRenderTarget(renderer, previousTarget);
+		SDL_SetRenderDrawColor(renderer, drawColor[0], drawColor[1], drawColor[2], drawColor[3]);
+		highlightWorkSource = texture;
+		highlightWorkRevision = highlight.revision;
+	}
+
+	// 3. 墨线 + 宣纸晕画到地图上
+	SDL_SetTextureBlendMode(highlightWork[1], emissionKeepingBlend);
 	SDL_SetGPURenderStateFragmentUniforms(highlightState, 0, &uniforms, sizeof(uniforms));
 	SDL_SetGPURenderState(renderer, highlightState);
-	if(!SDL_RenderTexture(renderer, texture, nullptr, &to))
+	if(!SDL_RenderTexture(renderer, highlightWork[1], nullptr, &to))
 		logGlobal->error("Failed to draw the map highlight: %s", SDL_GetError());
 	SDL_SetGPURenderState(renderer, nullptr);
 }
@@ -4723,12 +5503,12 @@ bool MapLayerCompositor::ensureMaterialAtlas(SDL_Renderer * renderer)
 
 	SDL_Surface * decoded = takeDecodedMaterials();
 
-	// 图集必须是 4 列 × 8~12 行的正方形格子（第 9、10 行是特殊地面的材质，第 11、12 行是海面，都可以没有）
+	// 图集必须是 4 列 × 8~20 行的正方形格子（第 9、10 行和第 13~20 行是特殊地面的材质，第 11、12 行是海面，都可以没有）
 	const int atlasRows = decoded && decoded->w >= materialsPerSet ? decoded->h / (decoded->w / materialsPerSet) : 0;
 	if(decoded && (decoded->w % materialsPerSet != 0 || decoded->w / materialsPerSet * atlasRows != decoded->h
 		|| atlasRows < baseMaterialSets || atlasRows > materialSets))
 	{
-		logGlobal->error("Adventure map terrain materials are %dx%d, expected 4 columns by 8 to 12 rows of square cells - not used", decoded->w, decoded->h);
+		logGlobal->error("Adventure map terrain materials are %dx%d, expected 4 columns by 8 to 20 rows of square cells - not used", decoded->w, decoded->h);
 		SDL_DestroySurface(decoded);
 		decoded = nullptr;
 	}
@@ -4857,6 +5637,7 @@ bool MapLayerCompositor::ensureFieldTexture(SDL_Renderer * renderer, TileField &
 		// 新纹理可能分到旧纹理的地址，绑着旧纹理的渲染状态必须重建
 		inputsForgotten = true;
 		fogInputsForgotten = true;
+		postInputsForgotten = true;
 	}
 
 	if(hasField)
@@ -4872,6 +5653,7 @@ void MapLayerCompositor::forgetInputs()
 {
 	inputsForgotten = true;
 	fogInputsForgotten = true;
+	postInputsForgotten = true;
 	particles.forgetInputs();
 }
 
@@ -5214,7 +5996,9 @@ void MapLayerCompositor::composeWithShader(SDL_Renderer * renderer, const Inputs
 				uniforms.lightCells[y * lightGridSize + x] |= 1u << i;
 	}
 
-	// 蹄印：取最新的 maxFootprints 对（地图缓存按先后给），外接矩形外的像素着色器整段跳过
+	// 英雄走过的印：取最新的 maxFootprints 个（地图缓存按先后给），外接矩形外的像素着色器整段跳过。
+	// 编码见着色器 footprints()：z = 走向角 + 10 × 形状，w = 浓淡 + 2 × 地面；
+	// 河里的涟漪见 waterRipples()：z = 水流角 + 10 × (涟漪种类 + 3 × 不漂)，没有流向的（坐标场里孤零零一个纹素）原地散开
 	const auto & prints = effects.footprints;
 	const size_t printCount = std::min(prints.size(), maxFootprints);
 	const size_t printStart = prints.size() - printCount;
@@ -5225,21 +6009,26 @@ void MapLayerCompositor::composeWithShader(SDL_Renderer * renderer, const Inputs
 	for(size_t i = 0; i < printCount; ++i)
 	{
 		const MapFootprint & print = prints[printStart + i];
+		const bool water = print.ground == MapFootprint::Ground::WATER;
+		const bool still = water && std::hypot(print.dirX, print.dirY) < 0.5f;
+		const float code = water ? static_cast<float>(print.ripple) + (still ? 3.0f : 0.0f) : static_cast<float>(print.shape);
 		uniforms.prints[i][0] = print.x;
 		uniforms.prints[i][1] = print.y;
-		uniforms.prints[i][2] = std::atan2(print.dirY, print.dirX);
-		uniforms.prints[i][3] = std::clamp(print.alpha, 0.0f, 1.0f) + (print.ground == MapFootprint::Ground::SNOW ? 2.0f : 0.0f);
-		printLeft = std::min(printLeft, print.x);
-		printTop = std::min(printTop, print.y);
-		printRight = std::max(printRight, print.x);
-		printBottom = std::max(printBottom, print.y);
+		uniforms.prints[i][2] = (still ? 0.0f : std::atan2(print.dirY, print.dirX)) + 10.0f * code;
+		uniforms.prints[i][3] = std::clamp(print.alpha, 0.0f, 0.999f) + 2.0f * static_cast<float>(print.ground);
+		// 踩乱的地、踩倒的草离印的中点最远约 0.42 个图块（踩倒的草的带子沿走向半长）；
+		// 涟漪最大的一圈竖向半径约 0.58、再顺流漂出最多 0.6 个图块
+		const float reach = water ? 1.25f : 0.46f;
+		printLeft = std::min(printLeft, print.x - reach);
+		printTop = std::min(printTop, print.y - reach);
+		printRight = std::max(printRight, print.x + reach);
+		printBottom = std::max(printBottom, print.y + reach);
 	}
-	constexpr float printReach = 0.36f; // 一对蹄印连同踩乱的地离中点最远约 0.3 个图块，再留一点
 	uniforms.lightInfo[1] = static_cast<float>(printCount);
-	uniforms.printBox[0] = printCount ? printLeft - printReach : 1.0f;
-	uniforms.printBox[1] = printCount ? printTop - printReach : 1.0f;
-	uniforms.printBox[2] = printCount ? printRight + printReach : 0.0f;
-	uniforms.printBox[3] = printCount ? printBottom + printReach : 0.0f;
+	uniforms.printBox[0] = printCount ? printLeft : 1.0f;
+	uniforms.printBox[1] = printCount ? printTop : 1.0f;
+	uniforms.printBox[2] = printCount ? printRight : 0.0f;
+	uniforms.printBox[3] = printCount ? printBottom : 0.0f;
 
 	// 野怪的警戒圈
 	uniforms.guard[0] = static_cast<float>(effects.guardZone.x);
@@ -5281,6 +6070,8 @@ void MapLayerCompositor::composeWithShader(SDL_Renderer * renderer, const Inputs
 	frame.sparkles = effects.sparkles;
 	frame.chimneys = effects.chimneys;
 	frame.dust = effects.dust;
+	frame.footfalls = effects.footfalls;
+	frame.heroes = effects.heroes;
 	for(size_t i = 0; i < lightCount; ++i)
 		if(lights[i].flicker == MapLight::Flicker::FIRE && lights[i].halo >= 0.5f)
 			frame.fires.push_back({lights[i].x, lights[i].y, lights[i].height, lights[i].seed});
@@ -5352,25 +6143,32 @@ void MapLayerCompositor::release()
 	}
 	shadowShader = nullptr;
 
-	for(SDL_GPURenderState * postRenderState : {extractState, blurState, postState, highlightState})
+	for(SDL_GPURenderState * postRenderState : {extractState, blurState, fitState, postState, highlightState, highlightDilateState, highlightErodeState})
 		if(postRenderState)
 			SDL_DestroyGPURenderState(postRenderState);
 	extractState = nullptr;
 	blurState = nullptr;
+	fitState = nullptr;
 	postState = nullptr;
 	highlightState = nullptr;
+	highlightDilateState = nullptr;
+	highlightErodeState = nullptr;
 	postBoundTextures = {};
 	destroyPostTargets();
+	destroyHighlightWork();
 	if(owner)
 	{
 		SDL_GPUDevice * device = deviceOf(owner);
-		for(SDL_GPUShader * postShaderObject : {bloomShader, postShader, highlightShader})
+		for(SDL_GPUShader * postShaderObject : {bloomShader, fitShader, postShader, highlightShader, highlightDilateShader, highlightErodeShader})
 			if(device && postShaderObject)
 				SDL_ReleaseGPUShader(device, postShaderObject);
 	}
 	bloomShader = nullptr;
+	fitShader = nullptr;
 	postShader = nullptr;
 	highlightShader = nullptr;
+	highlightDilateShader = nullptr;
+	highlightErodeShader = nullptr;
 	postUnavailable = false;
 	effects.highlight = MapHighlight{};
 

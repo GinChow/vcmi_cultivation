@@ -904,6 +904,22 @@ bool MapRendererObjects::isSwaying(const CGObjectInstance * obj)
 	return kind.windParameters && !kind.waterSurface;
 }
 
+bool MapRendererObjects::isFrozenBySway(const CGObjectInstance * obj)
+{
+	if(!isSwaying(obj))
+		return false;
+
+	const std::string name = spriteName(obj);
+	auto it = swayPlaysFrames.find(name);
+	if(it == swayPlaysFrames.end())
+	{
+		// 动画加载器只读它认识的键，"playFrames" 由这里另外读
+		const JsonNode config(JsonPath::builtin("SPRITES/" + name + "_WIND"));
+		it = swayPlaysFrames.emplace(name, config["playFrames"].Bool()).first;
+	}
+	return !it->second;
+}
+
 bool MapRendererObjects::isSelected(const CGObjectInstance * obj, MapObjectSelection selection)
 {
 	switch(selection)
@@ -1233,9 +1249,10 @@ const MapRendererObjects::ObjectImages & MapRendererObjects::getObjectImages(IMa
 	ObjectImages objectImages;
 	if(object->ID == Obj::HERO)
 		preloadHeroAnimations(object);
-	// 开启风场时摇摆物件停在第 0 帧（风场参数图与它对齐），摇摆全交给着色器
+	// 开启风场时摇摆物件停在第 0 帧（风场参数图与它对齐），摇摆全交给着色器；
+	// 声明了 playFrames 的照常放逐帧（水、灯、烟在帧里动，树、幡各帧不变、由着色器摇）
 	// 有活动部件的建筑，本体图只用来画遮罩层，取部件静止时的那张
-	const bool firstFrame = isSwaying(object) || getRiggedBody(object).rig;
+	const bool firstFrame = isFrozenBySway(object) || getRiggedBody(object).rig;
 	// 分层时有起伏图的物件只画接触阴影（起伏图第 1 组），朝某一方向的长投影由着色器按起伏层统一算，
 	// 否则原来朝左的阴影会和随时段转动的长投影叠成两道
 	const auto relief = layeredEffects && objectIsSplitIntoLayers(object) && getEffectKind(object).relief ? getReliefAnimation(object) : nullptr;
@@ -1268,9 +1285,9 @@ const MapRendererObjects::ObjectChecksumInfo & MapRendererObjects::getChecksumIn
 
 	// The image index depends on the animation clock, which does not advance during a
 	// single pass, so the image - and therefore its size - is fixed for the whole pass.
-	// 开启风场时摇摆物件定格在第 0 帧，动画时钟走动不会让它所在的图块重画
+	// 开启风场时摇摆物件定格在第 0 帧（声明了 playFrames 的除外），动画时钟走动不会让它所在的图块重画
 	const auto & base = getBodyAnimation(object);
-	if(base && base->size(groupIndex) > 1 && !isSwaying(object) && !getRiggedBody(object).rig)
+	if(base && base->size(groupIndex) > 1 && !isFrozenBySway(object) && !getRiggedBody(object).rig)
 	{
 		const auto & image = base->getImage(context.objectImageIndex(object->id, base->size(groupIndex)), groupIndex);
 		if(image)

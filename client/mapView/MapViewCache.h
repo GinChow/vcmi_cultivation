@@ -135,6 +135,10 @@ class MapViewCache
 	/// 让 roost 图块的树上飞起一群鸟，朝 (directionX, directionY) 飞走
 	void launchFlock(const int3 & roost, float directionX, float directionY, std::chrono::steady_clock::time_point now);
 	std::unique_ptr<Canvas> objectLayer;
+	/// 物件层、摇摆层比界面倍数再细几倍（2026-12-16，摇摆层 2026-12-18）：屏幕上一个图块的像素多过界面倍数那档贴图时为 2（3 倍图的界面下即 6 倍，
+	/// 用模组的 Sprites6x，没有的物件平滑拉大），否则为 1。其余各层不变：合成着色器按比例取样，层与层的像素数可以不同
+	int objectDetail = 1;
+	int wantedObjectDetail() const;
 	std::unique_ptr<Canvas> swayLayer;
 	std::unique_ptr<Canvas> overlayLayer;
 	std::unique_ptr<Canvas> waterMaskLayer;
@@ -153,6 +157,27 @@ class MapViewCache
 	/// 每个纹素离中线多远、顺着河走了多远），以及模组提供的河带贴图（只给一次）。合成器据此把河带沿河铺开
 	void sendRiverField(const std::shared_ptr<IMapRendererContext> & context);
 	bool riverStripSent = false;
+	float riverStripPeriod = 0.0f; ///< 河带贴图一周期多少图块（读 MapRiver.png 的宽高，见 sendRiverField）；没有河带为 0
+
+	/// 英雄蹚水（2026-12-19）：交给合成器的河道坐标场在这里留一份（两层，编码同 IScreenHandler::setMapRiverField），
+	/// 按英雄脚落的位置查是不是踩在河水里、水往哪流。level 是哪一层地图；texelsPerTile 为 0 表示这一层没有河
+	struct RiverWaterField
+	{
+		std::array<std::vector<uint8_t>, 2> rgba;
+		Point size;
+		int texelsPerTile = 0;
+		int level = -1;
+	};
+	RiverWaterField riverWater;
+	/// 一点上的河水：water 为 0 不在水里、1 在河带的水面上（岸边过渡），flowX、flowY 是水流方向（单位向量；不在水里为 0）
+	struct WaterHere
+	{
+		float water = 0.0f;
+		float flowX = 0.0f;
+		float flowY = 0.0f;
+	};
+	/// (x, y)（地图坐标，图块）处的河水
+	WaterHere riverWaterAt(float x, float y, int level) const;
 
 	/// 昼夜（2026-11-18）：把本方这一天的进度（见 IMapRendererContext::dayProgress）交给屏幕处理器推动太阳。
 	/// 要查每个英雄的行动力上限，所以每 0.25 秒才算一次，太阳本身在合成器里平滑地走
@@ -162,7 +187,8 @@ class MapViewCache
 	/// 物件带出的逐帧效果（2026-11-18 由局部光扩充）：每帧从可见窗口外加一圈（光能照进来的距离）里看得见的物件收集
 	///   局部光：城镇灯笼、营火、灯塔、传送门和神殿的法光、熔岩装饰、英雄的火把；
 	///   宝物闪光：宝箱、神器、资源、潘多拉魔盒、卷轴、漂流物；炊烟：城镇屋顶；
-	///   英雄：走在沙地、雪地上留下蹄印（trackHero），走在沙、泥、雪、灰、草地上扬尘；
+	///   英雄：走在沙地、雪地上踩出脚印（蹄印），草地上踩倒一溜草、踢起草屑（trackHero），走在沙、泥、雪、灰上扬尘，
+	///   蹚过河水泛起涟漪、溅起水花；
 	///   鼠标悬停的物件：单独画成一张小画布（updateHighlight）。
 	/// 都交给屏幕处理器（setMapObjectEffects）。走地图缓存每个图块的物件表，物件拿走、英雄走动都跟得上
 	void sendObjectEffects(const std::shared_ptr<IMapRendererContext> & context);
@@ -170,17 +196,33 @@ class MapViewCache
 	/// 上一次收集的时刻（算英雄的速度用）
 	std::chrono::steady_clock::time_point lastEffectsTime;
 
-	/// 英雄走过的路：上一帧在哪、上一对蹄印踩在哪，按物件编号记
+	/// 英雄怎么走（2026-12-18）：模组按英雄的地图动画给 config/mapGaits/<动画名>.json（"print": "shoe" 是步行，
+	/// 可选 "stride"、"gauge"、"feet" 覆盖下面的值），没有这个文件的是原版骑马英雄，留一对对马蹄印
+	struct HeroGait
+	{
+		MapFootprint::Shape shape = MapFootprint::Shape::HOOF;
+		float stride = 0.42f; ///< 每走多远（图块）踩一个印：骑马是一对蹄印，步行是一只脚（左右交替）
+		float gauge = 0.0f;   ///< 左右脚离走的那条线多远（图块）；一对蹄印自带左右，为 0
+		float feet = 0.25f;   ///< 脚踩在英雄站的图块中心往下多远（图块）
+	};
+	/// 按地图动画名记下读过的步态（每个动画名只读一次文件）
+	std::unordered_map<std::string, HeroGait> heroGaits;
+	const HeroGait & gaitOf(const CGHeroInstance * hero);
+
+	/// 英雄走过的路：上一帧在哪、离上一个印走了多远、下一脚是左是右，按物件编号记；
+	/// 脚是不是在河水里（踩进水的那一下溅一大片）、站在水里不动多久了（隔一会儿泛一圈涟漪）
 	struct HeroTrail
 	{
 		float x = 0.0f;
 		float y = 0.0f;
-		float printX = 0.0f;
-		float printY = 0.0f;
+		float since = 0.0f;
+		int foot = 1;
 		std::chrono::steady_clock::time_point seen;
+		bool wet = false;
+		float calm = 0.0f;
 	};
 	std::unordered_map<int, HeroTrail> heroTrails;
-	/// 踩下的蹄印：在哪一层、什么时候踩的（浓淡按时间算）
+	/// 踩下的印：在哪一层、什么时候踩的（浓淡按时间算）
 	struct Footprint
 	{
 		MapFootprint print;
@@ -188,9 +230,33 @@ class MapViewCache
 		std::chrono::steady_clock::time_point made;
 	};
 	std::deque<Footprint> footprints;
-	/// 英雄这一帧在 (x, y)（站的图块中心加上走路动画的偏移，地图坐标）：记下走过的路，踩蹄印、扬尘
+	/// 最近一秒里落下的几脚（踢草屑用），编号一直往上加
+	struct Footfall
+	{
+		MapFootfall fall;
+		int level = 0;
+		std::chrono::steady_clock::time_point made;
+	};
+	std::deque<Footfall> footfalls;
+	uint32_t footfallSerial = 0;
+	/// 英雄这一帧在 (x, y)（站的图块中心加上走路动画的偏移，地图坐标）：记下走过的路，按步幅踩印、扬尘
 	void trackHero(const std::shared_ptr<IMapRendererContext> & context, const CGHeroInstance * hero, float x, float y, float dt, std::chrono::steady_clock::time_point now);
-	/// 去掉淡完的蹄印，把当前地图层看得见的交给 objectEffects
+	/// 落下一脚（印的中点在 (x, y)）：看脚下是什么地，留印、踢草屑；在河水里泛涟漪、溅水
+	void plantFoot(const std::shared_ptr<IMapRendererContext> & context, const HeroGait & gait, float x, float y, int level, float dirX, float dirY, int hero, std::chrono::steady_clock::time_point now);
+	/// 河面上 (x, y) 处泛一圈涟漪，顺着 water 的流向漂
+	void addRipple(float x, float y, int level, const WaterHere & water, MapFootprint::Ripple ripple, std::chrono::steady_clock::time_point now);
+	/// 记下落下的一脚（粒子那边按它踢草屑、溅水）
+	void addFootfall(float x, float y, int level, float dirX, float dirY, int hero, MapFootfall::Kind kind, std::chrono::steady_clock::time_point now);
+	/// 蹚水声（2026-12-19）：模组 Sounds/ 里 MAPWADE0、MAPWADE1…（水里走的每一脚）、MAPSPLS0、MAPSPLS1…（踩进水的那一脚），
+	/// 每种随机放一个、不连着放同一个；走的每一脚最密每 wadeSoundGap 秒一声；没有这些文件就不出声。
+	/// 和行走的脚步声循环（HeroMovementController）叠着放
+	void playWadeSound(MapFootfall::Kind kind, std::chrono::steady_clock::time_point now);
+	/// 每种有几个文件（第一次放时查，-1 为还没查）、上一次放的是第几个
+	std::array<int, 2> wadeSoundCount = {-1, -1};
+	std::array<int, 2> wadeSoundLast = {-1, -1};
+	std::chrono::steady_clock::time_point wadeSoundAt;
+	uint32_t wadeSoundSeed = 0x9e3779b9u;
+	/// 去掉淡完的印、过时的落脚，把当前地图层看得见的交给 objectEffects
 	void collectFootprints(const Rect & tiles, std::chrono::steady_clock::time_point now);
 
 	/// 鼠标悬停的物件（2026-11-18）：编号（-1 为没有）与描边颜色，由冒险地图界面在 GUI 线程上设置
@@ -204,6 +270,8 @@ class MapViewCache
 	int highlightDrawnObject = -1;
 	std::chrono::steady_clock::time_point highlightDrawnAt;
 	std::chrono::steady_clock::time_point highlightSince;
+	/// 画布重画了几次（交给合成器，见 MapHighlight::revision）
+	uint32_t highlightRevision = 0;
 	/// 把悬停的物件画进 highlightCanvas，填好 objectEffects.highlight。guardian 是该提示警戒圈的野怪（可为空）：
 	/// 鼠标指着它守的格子时描它；鼠标没指着别的东西、只是路线终点在它的警戒圈里时也描它
 	void updateHighlight(const std::shared_ptr<IMapRendererContext> & context, const CGObjectInstance * guardian, std::chrono::steady_clock::time_point now);
@@ -256,7 +324,7 @@ class MapViewCache
 
 	/// Canvas of the given logical size, drawing onto a GPU render target when this view
 	/// uses the GPU layer and onto a plain surface otherwise
-	std::unique_ptr<Canvas> createCanvas(const Point & size) const;
+	std::unique_ptr<Canvas> createCanvas(const Point & size, int detail = 1) const;
 
 	/// Allocates the canvases on first use. Deferred out of the constructor because that
 	/// runs on the network thread, where creating a texture would steal the GL context

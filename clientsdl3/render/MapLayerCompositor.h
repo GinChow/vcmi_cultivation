@@ -127,10 +127,11 @@ public:
 	/// 局部光分格：可见窗口均分成这么多 × 这么多格，与着色器的 lightGridSize 一致
 	static constexpr int lightGridSize = 16;
 
-	/// 地表材质图集的布局：至多 12 行（材质组：0~7 与 TerrainId 一致，8 阴煞地、9 灵气草甸是特殊地面的材质，2026-11-19；
-	/// 10、11 两行是海面的四张浪纹，不按格排，见着色器 seaTexel，2026-12-07）× 4 列（子材质），每格是正方形，四周 8 像素是环绕的内容。
-	/// 只有前 8 行的旧图集照样能用，那时特殊地面保留贴图；没有海面两行时海面照旧取水面图块原画的明暗
-	static constexpr int materialSets = 12;
+	/// 地表材质图集的布局：至多 20 行（材质组：0~7 与 TerrainId 一致，8 阴煞地、9 灵气草甸是特殊地面的材质，2026-11-19；
+	/// 10、11 两行是海面的四张浪纹，不按格排，见着色器 seaTexel，2026-12-07；12~19 是另 8 种特殊地面，2026-12-18，见着色器 specialSet）
+	/// × 4 列（子材质），每格是正方形，四周 8 像素是环绕的内容。
+	/// 只有前 8 行的旧图集照样能用，那时特殊地面保留贴图；没有海面两行时海面照旧取水面图块原画的明暗；没有后 8 行时那 8 种保留贴图
+	static constexpr int materialSets = 20;
 	static constexpr int baseMaterialSets = 8;
 	static constexpr int materialsPerSet = 4;
 
@@ -275,6 +276,8 @@ private:
 	std::array<SDL_Texture *, 2> fogBoundTextures = {};
 	/// 与 inputsForgotten 同时置位：纹理可能换过（新纹理可能分到旧地址），云雾的渲染状态也要重建
 	std::atomic<bool> fogInputsForgotten{false};
+	/// 同上：后处理也要读物件层（补细节）
+	std::atomic<bool> postInputsForgotten{false};
 	bool ensureFogState(SDL_Renderer * renderer);
 	/// 画覆盖层：云雾着色器可用时先画云、再把覆盖层叠在云上；不可用时直接叠覆盖层。blendMode 是覆盖层叠上去的方式
 	void drawOverlay(SDL_Renderer * renderer, const Inputs & inputs, const std::vector<PresentedRegion> & regions, SDL_BlendMode blendMode);
@@ -283,19 +286,37 @@ private:
 	/// 离屏图：像素数与窗口上逻辑画面实际占的像素相同，逻辑分辨率与窗口相同，地图按与窗口上相同的坐标画进去；
 	/// alpha 是自发光的程度（见 composeWithShader）
 	SDL_Texture * frameTexture = nullptr;
+	/// 补物件细节的系数，与离屏图一样大（见 fitShaderSource）；detailStrength 为 0 时没画、后处理也不查
+	SDL_Texture * fitTexture = nullptr;
+	float detailStrength = 0.0f;
 	Point frameSize;        ///< 像素
 	Point frameLogicalSize; ///< 逻辑尺寸（窗口的逻辑分辨率）
 	/// 辉光：离屏图取自发光缩成 1/4（bloomLevels[0]），再模糊缩成 1/16（bloomLevels[1]）
 	std::array<SDL_Texture *, 2> bloomLevels = {};
 	SDL_GPUShader * bloomShader = nullptr;
+	SDL_GPUShader * fitShader = nullptr;
 	SDL_GPUShader * postShader = nullptr;
 	SDL_GPUShader * highlightShader = nullptr;
+	/// 悬停描边的两遍预处理（2026-12-19）：膨胀 + 量宣纸晕、腐蚀，合起来是闭运算，得到填掉叶缝齿口的平滑轮廓
+	SDL_GPUShader * highlightDilateShader = nullptr;
+	SDL_GPUShader * highlightErodeShader = nullptr;
 	/// 取自发光、模糊各用一个渲染状态（同一个着色器，uniform 不同）；后处理绑两级辉光图和噪声
 	SDL_GPURenderState * extractState = nullptr;
 	SDL_GPURenderState * blurState = nullptr;
+	SDL_GPURenderState * fitState = nullptr;
 	SDL_GPURenderState * postState = nullptr;
 	SDL_GPURenderState * highlightState = nullptr;
-	std::array<SDL_Texture *, 3> postBoundTextures = {};
+	SDL_GPURenderState * highlightDilateState = nullptr;
+	SDL_GPURenderState * highlightErodeState = nullptr;
+	/// 悬停描边的两张工作纹理，与描边画布的纹理一样大：[0] 膨胀（R）、原 alpha（G）、宣纸晕场（B）；[1] 闭运算（R），G、B 照抄
+	std::array<SDL_Texture *, 2> highlightWork = {};
+	Point highlightWorkSize;
+	/// 工作纹理是按哪张画布的第几次重画算的：画布没变就不重算（省两个渲染通道）
+	SDL_Texture * highlightWorkSource = nullptr;
+	uint32_t highlightWorkRevision = 0;
+	std::array<SDL_Texture *, 7> postBoundTextures = {};
+	/// 窗口一个离屏图像素合几个物理像素（Retina 为 2）
+	float frameDensity = 1.0f;
 	/// 这一帧 prepare() 已把地图画进离屏图，compose() 只需画后处理
 	bool framePrepared = false;
 	/// 后处理在这个渲染器上建不起来：照旧把地图直接合成到窗口上（没有辉光、宣纸、暗角，其余特效照常）
@@ -311,14 +332,17 @@ private:
 	/// 合成着色器能用（着色器资源、各张场纹理、材质图集、渲染状态都就绪）
 	bool shaderReady(SDL_Renderer * renderer, const Inputs & inputs);
 	/// 建好或按窗口尺寸重建离屏图（size 像素、logicalSize 逻辑尺寸）、辉光图，以及后处理用的着色器和渲染状态
-	bool ensurePostResources(SDL_Renderer * renderer, const Point & size, const Point & logicalSize);
+	bool ensurePostResources(SDL_Renderer * renderer, const Inputs & inputs, const Point & size, const Point & logicalSize);
 	void destroyPostTargets();
 	/// 把地图画进离屏图并缩出辉光图（prepare() 调用），成功时 framePrepared 为真
 	void renderFrame(SDL_Renderer * renderer, const Inputs & inputs, const std::vector<PresentedRegion> & regions);
 	/// 把离屏图经后处理着色器画到当前渲染目标上
 	void drawPost(SDL_Renderer * renderer, const Inputs & inputs, const std::vector<PresentedRegion> & regions);
-	/// 悬停物件的发光描边，画在粒子之后、云雾之前
+	/// 悬停物件的描边（宣纸晕 + 墨线），画在粒子之后、云雾之前
 	void drawHighlight(SDL_Renderer * renderer, const Inputs & inputs, const std::vector<PresentedRegion> & regions);
+	/// 按描边画布的纹理尺寸建好或重建两张工作纹理
+	bool ensureHighlightWork(SDL_Renderer * renderer, const Point & size);
+	void destroyHighlightWork();
 
 	/// 植被与天气粒子：落叶、飞花、萤火虫、惊鸟、飘雪、余烬、瘴气团、雨丝，在合成之后、覆盖层之前画
 	MapParticles particles;

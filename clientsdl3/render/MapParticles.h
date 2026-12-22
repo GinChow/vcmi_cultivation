@@ -77,6 +77,8 @@ public:
 		std::span<const MapSparkle> sparkles; ///< 会闪光的宝物、资源
 		std::span<const MapChimney> chimneys; ///< 冒炊烟的屋顶
 		std::span<const MapDustSource> dust;  ///< 正在走的英雄脚下
+		std::span<const MapFootfall> footfalls; ///< 英雄最近在草地上、河水里落下的几脚（按编号认，每脚只踢一次草屑、溅一次水）
+		std::span<const MapHeroSpot> heroes;    ///< 看得见的英雄脚下在哪：水珠跟着溅起它的英雄挪
 	};
 
 	MapParticles() = default;
@@ -196,6 +198,42 @@ private:
 	/// 按这一帧的英雄扬起新的尘土、去掉散完的
 	void updateDust(const Frame & frame);
 
+	/// 草地上落脚时踢起的一片草屑（2026-12-18）：从脚边往后、往上抛起，翻着跟头落回地上，躺一会儿淡掉
+	struct GrassBlade
+	{
+		float x = 0.0f;      ///< 踢起处（地图坐标，图块）
+		float y = 0.0f;
+		float vx = 0.0f;     ///< 贴着地面的速度（图块/秒）
+		float vy = 0.0f;
+		float rise = 0.0f;   ///< 往上的初速（图块/秒）
+		float born = 0.0f;
+		float angle = 0.0f;  ///< 起始朝向与翻转的快慢（弧度、弧度/秒）
+		float spin = 0.0f;
+		float size = 0.05f;  ///< 半长（图块）
+		float shade = 1.0f;  ///< 深浅：有的嫩、有的老
+	};
+	std::vector<GrassBlade> grassBlades;
+	/// 河里落脚时溅起的一滴水（2026-12-19）：从脚边往前、往两边、往上溅开，落回水面就没了
+	struct WaterDrop
+	{
+		float x = 0.0f;      ///< 溅起处（地图坐标，图块）
+		float y = 0.0f;
+		float vx = 0.0f;     ///< 贴着水面的速度（图块/秒）
+		float vy = 0.0f;
+		float rise = 0.0f;   ///< 往上的初速（图块/秒）
+		float born = 0.0f;
+		float size = 0.02f;  ///< 半径（图块）
+		int hero = -1;       ///< 溅起它的英雄（-1 为不跟）
+		float anchorX = 0.0f; ///< 溅起时那个英雄脚下在哪
+		float anchorY = 0.0f;
+		float shiftX = 0.0f;  ///< 英雄从那以后挪了多少（水珠跟着挪；英雄看不见了就停在最后的值）
+		float shiftY = 0.0f;
+	};
+	std::vector<WaterDrop> waterDrops;
+	uint32_t lastFootfall = 0; ///< 已经踢过草屑、溅过水的最后一脚的编号
+	/// 按这一帧收到的落脚踢起新的草屑、溅起新的水珠，去掉淡完、落回去的
+	void updateKicks(const Frame & frame);
+
 	/// 这一帧的四边形，按画的先后：鸟影、瘴气、尘土与炊烟、落叶飞花、萤火虫与余烬与宝物闪光、飞鸟、雨丝、飘雪
 	std::vector<SDL_Vertex> shadowVertices;
 	std::vector<SDL_Vertex> miasmaVertices;
@@ -224,6 +262,8 @@ private:
 	void buildSpiritMotes(const Placement & placement, const Frame & frame);
 	void buildRain(const Placement & placement, const Frame & frame);
 	void buildDust(const Placement & placement, const Frame & frame);
+	void buildBlades(const Placement & placement, const Frame & frame);
+	void buildDrops(const Placement & placement, const Frame & frame);
 	void buildSmoke(const Placement & placement, const Frame & frame);
 	void buildSparkles(const Placement & placement, const Frame & frame);
 };
