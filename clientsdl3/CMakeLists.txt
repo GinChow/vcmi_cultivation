@@ -19,6 +19,7 @@ set(vcmisdl3_SRCS
 	media/CMusicHandler.cpp
 	media/CSoundHandler.cpp
 	media/CVideoHandler.cpp
+	render/BattleLight.cpp
 	render/CBitmapHandler.cpp
 	render/Canvas.cpp
 	render/CanvasImage.cpp
@@ -57,6 +58,7 @@ set(vcmisdl3_HEADERS
 	media/IMusicPlayer.h
 	media/ISoundPlayer.h
 	media/IVideoPlayer.h
+	render/BattleLight.h
 	render/MapLayerCompositor.h
 	render/MapParticles.h
 	render/MemoryBudgetedCache.h

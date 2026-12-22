@@ -212,6 +212,8 @@ RenderHandler::AnimationLayoutMap & RenderHandler::getAnimationLayout(const Anim
 		"SPRITES2X/",
 		"SPRITES3X/",
 		"SPRITES4X/",
+		"", // 5x
+		"SPRITES6X/", // 大地图放大时的高清图（2026-12-16）
 	};
 
 	std::string pathString = path.getName();
@@ -400,6 +402,8 @@ std::shared_ptr<SDLImageShared> RenderHandler::loadScaledImage(const ImageLocato
 		"DATA2X/",
 		"DATA3X/",
 		"DATA4X/",
+		"", // 5x
+		"DATA6X/",
 	};
 
 	static constexpr std::array scaledSpritesPath = {
@@ -408,6 +412,8 @@ std::shared_ptr<SDLImageShared> RenderHandler::loadScaledImage(const ImageLocato
 		"SPRITES2X/",
 		"SPRITES3X/",
 		"SPRITES4X/",
+		"", // 5x
+		"SPRITES6X/", // 大地图放大时的高清图（2026-12-16）
 	};
 
 	ImagePath pathToLoad;
@@ -467,6 +473,10 @@ std::shared_ptr<SDLImageShared> RenderHandler::loadScaledImage(const ImageLocato
 	auto imagePath = ImagePath::builtin(imagePathString);
 	auto imagePathSprites = ImagePath::builtin(imagePathString).addPrefix(scaledSpritesPath.at(locator.scalingFactor));
 	auto imagePathData = ImagePath::builtin(imagePathString).addPrefix(scaledDataPath.at(locator.scalingFactor));
+
+	// 高清图只认 Sprites6x 里的文件：没有就返回空，由调用方拉大界面倍数那张，不退回原尺寸的图
+	if(locator.scalingFactor > 4 && !CResourceHandler::get()->existsResource(imagePathSprites))
+		return nullptr;
 
 	std::shared_ptr<SDLImageShared> img = nullptr;
 

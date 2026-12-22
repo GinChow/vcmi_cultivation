@@ -13,8 +13,11 @@
 
 #include "TextTextureCache.h"
 
+#include "render/CanvasMesh.h"
+
 struct SDL_Renderer;
 struct SDL_Texture;
+struct SDL_FRect;
 
 /// 绘制图片时临时改用的混合方式（2026-11-17，大地图风场摇摆、光影）。由 Canvas::drawMapMask 在画一张图期间设置，
 /// SDLImageShared 在把纹理画上去时照此选混合模式，含义见 MapMaskBlend
@@ -60,6 +63,9 @@ class GpuResources
 	/// 只在渲染线程上设置和读取
 	ImageBlendOverride imageBlendOverride = ImageBlendOverride::NONE;
 
+	/// 画图时套上的仿射变换（2.5D 战场的立牌、影子，见 CanvasImageTransformGuard），已换算成渲染目标的像素。只在渲染线程上设置和读取
+	std::optional<CanvasImageTransform> imageTransform;
+
 public:
 	static GpuResources & get();
 
@@ -70,6 +76,12 @@ public:
 
 	ImageBlendOverride getImageBlendOverride() const { return imageBlendOverride; }
 	void setImageBlendOverride(ImageBlendOverride value) { imageBlendOverride = value; }
+
+	const std::optional<CanvasImageTransform> & getImageTransform() const { return imageTransform; }
+	void setImageTransform(const std::optional<CanvasImageTransform> & value) { imageTransform = value; }
+
+	/// 把 source 画到 target 上，套着仿射变换时按变换后的平行四边形画；flip 同 SDL_RenderTextureRotated
+	void renderTexture(SDL_Texture * texture, const SDL_FRect & source, const SDL_FRect & target, bool flipX, bool flipY) const;
 
 	void setRenderer(SDL_Renderer * renderer);
 

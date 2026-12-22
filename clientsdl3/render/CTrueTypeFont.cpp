@@ -38,10 +38,19 @@ float relativeLuminance(const ColorRGBA & color)
 }
 }
 
-std::pair<std::unique_ptr<ui8[]>, ui64> CTrueTypeFont::loadData(const JsonNode & config)
+std::shared_ptr<const CTrueTypeFont::FontData> CTrueTypeFont::loadData(const JsonNode & config)
 {
-	std::string filename = "Data/" + config["file"].String();
-	return CResourceHandler::get()->load(ResourcePath(filename, EResType::TTF_FONT))->readAll();
+	// 每个字号各开一个 CTrueTypeFont，文件内容按路径共用（同 SDL2 版）：中文字体一份十几 MB，原来八个字号就是八份
+	static std::mutex mutex;
+	static std::map<ResourcePath, std::weak_ptr<const FontData>> files;
+	const ResourcePath filename("Data/" + config["file"].String(), EResType::TTF_FONT);
+	std::lock_guard lock(mutex);
+	if(auto existing = files[filename].lock())
+		return existing;
+
+	auto loaded = std::make_shared<FontData>(CResourceHandler::get()->load(filename)->readAll());
+	files[filename] = loaded;
+	return loaded;
 }
 
 int CTrueTypeFont::getPointSize(const JsonNode & config) const
@@ -60,7 +69,7 @@ TTF_Font * CTrueTypeFont::loadFont(const JsonNode &config)
 	if(!TTF_WasInit() && !TTF_Init())
 		throw std::runtime_error(std::string("Failed to initialize true type support: ") + SDL_GetError() + "\n");
 
-	return TTF_OpenFontIO(SDL_IOFromConstMem(data.first.get(), data.second), true, getPointSize(config["size"]));
+	return TTF_OpenFontIO(SDL_IOFromConstMem(data->first.get(), data->second), true, getPointSize(config["size"]));
 }
 
 int CTrueTypeFont::getFontStyle(const JsonNode &config) const

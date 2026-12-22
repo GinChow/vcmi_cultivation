@@ -930,7 +930,7 @@ void ScreenHandler::clearReleasedLayers()
 	SDL_SetRenderTarget(GpuResources::get().renderer(), nullptr);
 }
 
-Canvas ScreenHandler::createOffscreenCanvas(const Point & size) const
+Canvas ScreenHandler::createOffscreenCanvas(const Point & size, int detail) const
 {
 	SDL_Renderer * renderer = GpuResources::get().renderer();
 
@@ -939,7 +939,7 @@ Canvas ScreenHandler::createOffscreenCanvas(const Point & size) const
 	if(!isGpuRenderingEnabled())
 		return Canvas(size, CanvasScalingPolicy::AUTO);
 
-	const Point pixels = size * getScalingFactor();
+	const Point pixels = size * getScalingFactor() * detail;
 	SDL_Texture * target = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, pixels.x, pixels.y);
 
 	if(!target)
@@ -959,7 +959,7 @@ Canvas ScreenHandler::createOffscreenCanvas(const Point & size) const
 	SDL_RenderClear(renderer);
 	SDL_SetRenderTarget(renderer, previousTarget);
 
-	return Canvas::createOwningRenderTarget(target, size, CanvasScalingPolicy::AUTO);
+	return Canvas::createOwningRenderTarget(target, size, CanvasScalingPolicy::AUTO, detail);
 }
 
 int ScreenHandler::maxOffscreenCanvasSize() const

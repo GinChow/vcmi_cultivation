@@ -9,6 +9,7 @@
  */
 #include "StdInc.h"
 #include "Canvas.h"
+#include "BattleLight.h"
 #include "GpuResources.h"
 
 #include "GameEngine.h"
@@ -25,6 +26,8 @@
 #include "CMT.h"
 #include "render/SDLImage.h"
 #include "render/TextTextureCache.h"
+
+#include "../../lib/filesystem/Filesystem.h"
 
 #include <SDL3/SDL_surface.h>
 #include <SDL3/SDL_pixels.h>
@@ -53,6 +56,7 @@ Canvas::Canvas(const Canvas & other):
 	scalingPolicy(other.scalingPolicy),
 	surface(other.surface),
 	renderTarget(other.renderTarget),
+	detail(other.detail),
 	renderArea(other.renderArea)
 {
 	if(surface)
@@ -65,6 +69,7 @@ Canvas::Canvas(Canvas && other):
 	renderTarget(other.renderTarget),
 	ownsRenderTarget(other.ownsRenderTarget),
 	renderTargetGeneration(other.renderTargetGeneration),
+	detail(other.detail),
 	renderArea(other.renderArea)
 {
 	// ownership of a render target moves; the source must not destroy it any more
@@ -82,19 +87,25 @@ Canvas::Canvas(const Canvas & other, const Rect & newClipRect):
 }
 
 Canvas::Canvas(const Point & size, CanvasScalingPolicy scalingPolicy):
+	Canvas(size, scalingPolicy, 1)
+{
+}
+
+Canvas::Canvas(const Point & size, CanvasScalingPolicy scalingPolicy, int detail):
 	scalingPolicy(scalingPolicy),
-	surface(CSDL_Ext::newSurface(size * getScalingFactor())),
+	surface(nullptr),
+	detail(detail),
 	renderArea(Point(0,0), size * getScalingFactor())
 {
+	surface = CSDL_Ext::newSurface(size * getScalingFactor());
 	CSDL_Ext::fillSurface(surface, CSDL_Ext::toSDL(Colors::TRANSPARENCY) );
 	SDL_SetSurfaceBlendMode(surface, SDL_BLENDMODE_NONE);
 }
-
 int Canvas::getScalingFactor() const
 {
 	if (scalingPolicy == CanvasScalingPolicy::IGNORE)
 		return 1;
-	return ENGINE->screenHandler().getScalingFactor();
+	return ENGINE->screenHandler().getScalingFactor() * detail;
 }
 
 Point Canvas::transformPos(const Point & input)
@@ -107,12 +118,13 @@ Point Canvas::transformSize(const Point & input)
 	return input * getScalingFactor();
 }
 
-Canvas::Canvas(SDL_Texture * renderTarget, const Point & size, CanvasScalingPolicy scalingPolicy, bool ownsRenderTarget):
+Canvas::Canvas(SDL_Texture * renderTarget, const Point & size, CanvasScalingPolicy scalingPolicy, bool ownsRenderTarget, int detail):
 	scalingPolicy(scalingPolicy),
 	surface(nullptr),
 	renderTarget(renderTarget),
 	ownsRenderTarget(ownsRenderTarget),
 	renderTargetGeneration(GpuResources::get().generation()),
+	detail(detail),
 	renderArea(Point(0, 0), size * getScalingFactor())
 {
 }
@@ -127,9 +139,9 @@ Canvas Canvas::createFromRenderTarget(SDL_Texture * renderTarget, const Point & 
 	return Canvas(renderTarget, size, scalingPolicy);
 }
 
-Canvas Canvas::createOwningRenderTarget(SDL_Texture * renderTarget, const Point & size, CanvasScalingPolicy scalingPolicy)
+Canvas Canvas::createOwningRenderTarget(SDL_Texture * renderTarget, const Point & size, CanvasScalingPolicy scalingPolicy, int detail)
 {
-	return Canvas(renderTarget, size, scalingPolicy, true);
+	return Canvas(renderTarget, size, scalingPolicy, true, detail);
 }
 
 /// Uploads one region of a surface into the shared texture, which then holds it at its origin.
@@ -195,10 +207,14 @@ void Canvas::copyFromCanvas(const Canvas & image, const Rect & targetArea, uint3
 
 		SDL_SetTextureBlendMode(uploaded, static_cast<SDL_BlendMode>(blendMode));
 		SDL_SetTextureAlphaMod(uploaded, alpha);
-		SDL_SetTextureScaleMode(uploaded, scaleMode);
+		// 套着仿射变换时（2.5D 战场），还没有贴图的图从这里走，落点同样要变换
+		const auto & transform = GpuResources::get().getImageTransform();
+		SDL_SetTextureScaleMode(uploaded, transform ? SDL_SCALEMODE_LINEAR : scaleMode);
+		const uint8_t tint = transform && transform->silhouette ? 0 : 255;
+		SDL_SetTextureColorMod(uploaded, tint, tint, tint);
 
-		if(!SDL_RenderTexture(renderer, uploaded, &source, &target))
-			logGpuIssueOnce(std::string("SDL_RenderTexture failed for uploaded surface: ") + SDL_GetError());
+		GpuResources::get().renderTexture(uploaded, source, target, false, false);
+		SDL_SetTextureColorMod(uploaded, 255, 255, 255);
 
 		if(!shared)
 			SDL_DestroyTexture(uploaded);
@@ -249,7 +265,7 @@ void Canvas::drawViaScratchSurface(const Point & pos, const Point & size, const 
 	if(size.x <= 0 || size.y <= 0)
 		return;
 
-	Canvas scratch(size, scalingPolicy);
+	Canvas scratch(size, scalingPolicy, detail);
 	render(scratch.surface);
 
 	// copyFromCanvas uploads a surface-backed source for us
@@ -482,18 +498,22 @@ void Canvas::drawMapMask(const std::shared_ptr<IImage> & image, const Point & po
 	GpuResources::get().setImageBlendOverride(ImageBlendOverride::NONE);
 }
 
-/// drawMesh 用的贴图：颜色先乘好透明度（平滑取样时轮廓不带黑边），按路径各留一份。只在渲染线程上用。
-/// silhouette 为真时是同一张图的白色剪影，颜色全由顶点给（起伏层用）
-static SDL_Texture * meshTexture(const ImagePath & path, bool silhouette)
+/// drawMesh 留着的贴图，键是（图、是否剪影、是否要高清图集）。画图在渲染线程上，战场离场释放可能在别的线程上，读写都要锁
+struct MeshTexture
 {
-	struct Entry
-	{
-		SDL_Texture * texture = nullptr;
-		uint32_t generation = 0;
-	};
-	static std::map<std::pair<ImagePath, bool>, Entry> cache;
+	SDL_Texture * texture = nullptr;
+	uint32_t generation = 0;
+};
+static std::map<std::tuple<ImagePath, bool, bool>, MeshTexture> meshTextures;
+static std::mutex meshTexturesMutex;
 
-	Entry & entry = cache[{path, silhouette}];
+/// drawMesh 用的贴图：颜色先乘好透明度（平滑取样时轮廓不带黑边），按路径各留一份。调用前要先锁 meshTexturesMutex。
+/// silhouette 为真时是同一张图的白色剪影，颜色全由顶点给（起伏层用）。
+/// detailed：画到比界面倍数更细的画布上（大地图放大时的物件层），模组在 Sprites6x 的同一路径下有高清图集就用它：
+/// 排布和原图集一样、只是整张放大，顶点的贴图坐标是 0~1，不用改；没有就照旧用原图集
+static SDL_Texture * meshTexture(const ImagePath & path, bool silhouette, bool detailed)
+{
+	MeshTexture & entry = meshTextures[{path, silhouette, detailed}];
 	if(entry.generation == GpuResources::get().generation())
 		return entry.texture;
 
@@ -501,7 +521,21 @@ static SDL_Texture * meshTexture(const ImagePath & path, bool silhouette)
 	entry.generation = GpuResources::get().generation();
 	entry.texture = nullptr;
 
-	SDL_Surface * raw = BitmapHandler::loadBitmap(path);
+	ImagePath source = path;
+	if(detailed)
+	{
+		static const std::string commonFolder = "SPRITES/";
+		const std::string name = path.getName();
+		const ImagePath fine = boost::starts_with(name, commonFolder) ? ImagePath::builtin("SPRITES6X/" + name.substr(commonFolder.size())) : ImagePath();
+		if(fine.empty() || !CResourceHandler::get()->existsResource(fine))
+		{
+			entry.texture = meshTexture(path, silhouette, false);
+			return entry.texture;
+		}
+		source = fine;
+	}
+
+	SDL_Surface * raw = BitmapHandler::loadBitmap(source);
 	SDL_Surface * premultiplied = raw ? SDL_ConvertSurface(raw, SDL_PIXELFORMAT_ARGB8888) : nullptr;
 	if(premultiplied && silhouette)
 	{
@@ -517,7 +551,7 @@ static SDL_Texture * meshTexture(const ImagePath & path, bool silhouette)
 	if(entry.texture)
 		SDL_SetTextureScaleMode(entry.texture, SDL_SCALEMODE_LINEAR);
 	else
-		logGpuIssueOnce("cannot load mesh texture " + path.getOriginalName());
+		logGpuIssueOnce("cannot load mesh texture " + source.getOriginalName());
 
 	SDL_DestroySurface(premultiplied);
 	SDL_DestroySurface(raw);
@@ -532,12 +566,36 @@ bool Canvas::canDrawMesh() const
 	return renderTarget != nullptr;
 }
 
+void Canvas::releaseMeshTextures(const std::string & folder)
+{
+	const std::string prefix = boost::to_upper_copy(folder);
+	std::set<SDL_Texture *> released; // 没有高清图集时两个键指着同一张贴图，只能放一次
+
+	std::lock_guard lock(meshTexturesMutex);
+	std::erase_if(meshTextures, [&prefix, &released](const auto & item)
+	{
+		if(!boost::starts_with(std::get<0>(item.first).getName(), prefix))
+			return false;
+		// 渲染器重建过的，贴图已随旧渲染器销毁，只删记录
+		if(item.second.texture && item.second.generation == GpuResources::get().generation())
+			released.insert(item.second.texture);
+		return true;
+	});
+
+	for(SDL_Texture * texture : released)
+		GpuResources::get().destroyTextureDeferred(texture);
+}
+
 void Canvas::drawMesh(const ImagePath & texture, CanvasMeshBlend blend, const std::vector<CanvasMeshVertex> & vertices, const std::vector<int> & indices, const Point & offset, uint8_t alpha)
 {
 	if(!renderTarget || vertices.empty() || indices.empty())
 		return;
 
-	SDL_Texture * source = meshTexture(texture, blend == CanvasMeshBlend::RELIEF);
+	SDL_Texture * source = nullptr;
+	{
+		std::lock_guard lock(meshTexturesMutex);
+		source = meshTexture(texture, blend == CanvasMeshBlend::RELIEF, detail > 1);
+	}
 	if(!source)
 		return;
 
@@ -587,6 +645,56 @@ void Canvas::drawMesh(const ImagePath & texture, CanvasMeshBlend blend, const st
 	if(!SDL_RenderGeometry(renderer, source, converted.data(), static_cast<int>(converted.size()), indices.data(), static_cast<int>(indices.size())))
 		logGpuIssueOnce(std::string("SDL_RenderGeometry failed for a mesh: ") + SDL_GetError());
 	SDL_SetRenderClipRect(renderer, nullptr);
+}
+
+void Canvas::drawCanvasMesh(const Canvas & image, const std::vector<CanvasMeshVertex> & vertices, const std::vector<int> & indices, const Point & offset, uint8_t alpha)
+{
+	if(!renderTarget || !image.renderTarget || vertices.empty() || indices.empty())
+		return;
+
+	SDL_Renderer * renderer = GpuResources::get().renderer();
+	bindRenderTarget();
+
+	float textureWidth = 1;
+	float textureHeight = 1;
+	SDL_GetTextureSize(image.renderTarget, &textureWidth, &textureHeight);
+
+	const float scale = static_cast<float>(getScalingFactor());
+	const float originX = static_cast<float>(renderArea.x) + static_cast<float>(offset.x) * scale;
+	const float originY = static_cast<float>(renderArea.y) + static_cast<float>(offset.y) * scale;
+	const float opacity = static_cast<float>(alpha) / 255.0f;
+
+	std::vector<SDL_Vertex> converted;
+	converted.reserve(vertices.size());
+	for(const CanvasMeshVertex & vertex : vertices)
+	{
+		const float cover = vertex.alpha * opacity;
+		const float color = vertex.shade * cover;
+		const float u = (image.renderArea.x + vertex.u * image.renderArea.w) / textureWidth;
+		const float v = (image.renderArea.y + vertex.v * image.renderArea.h) / textureHeight;
+		converted.push_back({{originX + vertex.x * scale, originY + vertex.y * scale}, SDL_FColor{color, color, color, cover}, {u, v}});
+	}
+
+	SDL_SetTextureBlendMode(image.renderTarget, SDL_BLENDMODE_BLEND_PREMULTIPLIED);
+	SDL_SetTextureScaleMode(image.renderTarget, SDL_SCALEMODE_LINEAR);
+
+	const SDL_Rect clip = CSDL_Ext::toSDL(renderArea);
+	SDL_SetRenderClipRect(renderer, &clip);
+	if(!SDL_RenderGeometry(renderer, image.renderTarget, converted.data(), static_cast<int>(converted.size()), indices.data(), static_cast<int>(indices.size())))
+		logGpuIssueOnce(std::string("SDL_RenderGeometry failed for a canvas mesh: ") + SDL_GetError());
+	SDL_SetRenderClipRect(renderer, nullptr);
+}
+
+void Canvas::drawLit(const Canvas & scene, const CanvasSceneLight & light)
+{
+	if(renderTarget && scene.renderTarget && light.enabled)
+	{
+		bindRenderTarget();
+		const SDL_FRect target = CSDL_Ext::toSDLFloat(Rect(renderArea.topLeft(), scene.renderArea.dimensions()));
+		if(drawBattleLight(GpuResources::get().renderer(), scene.renderTarget, target, light, static_cast<float>(scene.getScalingFactor())))
+			return;
+	}
+	draw(scene, Point(0, 0));
 }
 
 void Canvas::drawPoint(const Point & dest, const ColorRGBA & color)
@@ -937,4 +1045,22 @@ CanvasClipRectGuard::~CanvasClipRectGuard()
 	}
 
 	CSDL_Ext::setClipRect(surf, oldRect);
+}
+
+CanvasImageTransformGuard::CanvasImageTransformGuard(Canvas & canvas, const CanvasImageTransform & transform):
+	previous(GpuResources::get().getImageTransform())
+{
+	// 换算成渲染目标的像素：图的落点是 原点 + 逻辑坐标 × 倍数
+	const float scale = static_cast<float>(canvas.getScalingFactor());
+	const float originX = static_cast<float>(canvas.getRenderArea().x);
+	const float originY = static_cast<float>(canvas.getRenderArea().y);
+	CanvasImageTransform inPixels = transform;
+	inPixels.x0 = originX + transform.x0 * scale - transform.xx * originX - transform.xy * originY;
+	inPixels.y0 = originY + transform.y0 * scale - transform.yx * originX - transform.yy * originY;
+	GpuResources::get().setImageTransform(inPixels);
+}
+
+CanvasImageTransformGuard::~CanvasImageTransformGuard()
+{
+	GpuResources::get().setImageTransform(previous);
 }

@@ -10,6 +10,7 @@
 #include "StdInc.h"
 #include "ScalableImage.h"
 
+#include "GpuResources.h"
 #include "SDLImage.h"
 #include "SDL_Extensions.h"
 
@@ -311,7 +312,10 @@ bool ScalableImageShared::forEachLayer(int scalingFactor, const ScalableImagePar
 	// 模组帧图的 maxScale 限定最多加载到几倍图（模拟器的武侠角色只给到 2 倍，3 倍是没裁过的整张画布）：
 	// 取不超过它的那一档，再拉伸到屏幕倍数去画。drawScaled 按屏幕倍数（调用方传进来的 scalingFactor）计算目标尺寸
 	const int outputScale = scalingFactor;
-	scalingFactor = std::min(scalingFactor, locator.maxScale);
+	// 大地图放大时物件层比界面倍数更细：照界面倍数取图，另看有没有高清的那一档
+	const int interfaceScale = ENGINE->screenHandler().getScalingFactor();
+	const bool detailed = outputScale > interfaceScale && outputScale < scalingSize;
+	scalingFactor = std::min({scalingFactor, interfaceScale, locator.maxScale});
 	const uint8_t overlayAlpha = static_cast<int>(parameters.alphaValue) * parameters.ovelayColorMultiplier.a / 255;
 	const bool overlayVisible = overlayAlpha != ColorRGBA::ALPHA_TRANSPARENT;
 	const auto & drawLayer = [&](const ImageType & image, const ColorRGBA & color, uint8_t alpha, const ImageFlip & layerFlip)
@@ -356,7 +360,20 @@ bool ScalableImageShared::forEachLayer(int scalingFactor, const ScalableImagePar
 	auto & variant = scaled.at(scalingFactor);
 	bool drawn = true;
 
-	if (variant.shadow.at(0))
+	if(detailed && !scaled[outputScale].detailPrepared)
+		loadDetailImages(outputScale);
+
+	// 高清的那一档就是画布的倍数，直接画
+	const auto & drawDetail = [&](FlippedImages & images, const ColorRGBA & color, uint8_t alpha)
+	{
+		return drawNative(pick(images), color, alpha, flip);
+	};
+
+	// 2.5D 战场的立牌（套着仿射变换）另把影子投到地面上，图里自带的斜影不画；投影时只要本体的剪影
+	const auto & transform = GpuResources::get().getImageTransform();
+	const bool silhouette = transform && transform->silhouette;
+
+	if (variant.shadow.at(0) && !transform)
 		drawn = drawLayer(pick(variant.shadow), Colors::WHITE_TRUE, parameters.alphaValue, flip) && drawn;
 
 	if (parameters.player != PlayerColor::CANNOT_DETERMINE && variant.playerColored.at(1 + parameters.player.getNum()))
@@ -366,14 +383,21 @@ bool ScalableImageShared::forEachLayer(int scalingFactor, const ScalableImagePar
 	}
 	else
 	{
-		if (variant.body.at(0))
+		if (detailed && scaled[outputScale].body.at(0))
+			drawn = drawDetail(scaled[outputScale].body, parameters.colorMultiplier, parameters.alphaValue) && drawn;
+		else if (variant.body.at(0))
 			drawn = drawLayer(pick(variant.body), parameters.colorMultiplier, parameters.alphaValue, flip) && drawn;
 
-		if (variant.bodyGrayscale.at(0) && parameters.effectColorMultiplier.a != ColorRGBA::ALPHA_TRANSPARENT)
+		if (!silhouette && variant.bodyGrayscale.at(0) && parameters.effectColorMultiplier.a != ColorRGBA::ALPHA_TRANSPARENT)
 			drawn = drawLayer(pick(variant.bodyGrayscale), parameters.effectColorMultiplier, parameters.alphaValue, flip) && drawn;
 	}
 
-	if (overlayVisible && variant.overlay.at(0))
+	if (silhouette)
+		return drawn;
+
+	if (overlayVisible && detailed && scaled[outputScale].overlay.at(0))
+		drawn = drawDetail(scaled[outputScale].overlay, parameters.ovelayColorMultiplier, overlayAlpha) && drawn;
+	else if (overlayVisible && variant.overlay.at(0))
 		drawn = drawLayer(pick(variant.overlay), parameters.ovelayColorMultiplier, overlayAlpha, flip) && drawn;
 
 	return drawn;
@@ -399,11 +423,13 @@ bool ScalableImageShared::drawTexture(SDL_Renderer * renderer, const Point & des
 	// mirroring during the draw needs the whole image: a source rectangle would have to be
 	// mirrored along with it, so those keep taking the mirrored copy
 	const bool mirrorWhileDrawing = src == nullptr;
+	// 画到比界面倍数更细的画布上时，没有高清图的物件平滑拉大，和原来由合成器线性放大的样子一致
+	const bool smooth = scalingFactor > ENGINE->screenHandler().getScalingFactor();
 
 	return forEachLayer(scalingFactor, parameters, mirrorWhileDrawing,
 		[&](const ImageType & image, const ColorRGBA & color, uint8_t alpha, const ImageFlip & flip)
 		{
-			return image->scaledDrawTexture(renderer, parameters.palette, dimensions() * scalingFactor, dest, src, color, alpha, locator.layer, flip);
+			return image->scaledDrawTexture(renderer, parameters.palette, dimensions() * scalingFactor, dest, src, color, alpha, locator.layer, flip, smooth);
 		},
 		[&](const ImageType & image, const ColorRGBA & color, uint8_t alpha, const ImageFlip & flip)
 		{
@@ -766,6 +792,45 @@ void ScalableImageShared::loadScaledImages(int8_t scalingFactor, PlayerColor col
 			default:
 				break;
 		}
+	}
+}
+
+void ScalableImageShared::loadDetailImages(int8_t scalingFactor)
+{
+	ScaledImage & variant = scaled.at(scalingFactor);
+	variant.detailPrepared = true;
+
+	ImageLocator detailLocator;
+	detailLocator.image = locator.image;
+	detailLocator.defFile = locator.defFile;
+	detailLocator.fullSize = locator.fullSize;
+	detailLocator.margins = locator.margins;
+	detailLocator.defFrame = locator.defFrame;
+	detailLocator.defGroup = locator.defGroup;
+	detailLocator.scalingFactor = scalingFactor;
+
+	const auto load = [&](EImageBlitMode mode) -> ImageType
+	{
+		detailLocator.layer = mode;
+		return ENGINE->renderHandler().loadScaledImage(detailLocator);
+	};
+
+	switch(locator.layer)
+	{
+		case EImageBlitMode::ONLY_SHADOW_HIDE_SELECTION:
+		case EImageBlitMode::ONLY_SHADOW_HIDE_FLAG_COLOR:
+		case EImageBlitMode::ONLY_SELECTION:
+			break;
+		case EImageBlitMode::ONLY_FLAG_COLOR:
+			variant.overlay[0] = load(EImageBlitMode::ONLY_FLAG_COLOR);
+			break;
+		case EImageBlitMode::WITH_SHADOW_AND_FLAG_COLOR:
+			variant.overlay[0] = load(EImageBlitMode::ONLY_FLAG_COLOR);
+			variant.body[0] = load(EImageBlitMode::ONLY_BODY_HIDE_FLAG_COLOR);
+			break;
+		default:
+			variant.body[0] = load(EImageBlitMode::ONLY_BODY_IGNORE_OVERLAY);
+			break;
 	}
 }
 

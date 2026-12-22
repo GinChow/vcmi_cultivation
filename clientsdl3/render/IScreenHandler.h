@@ -114,22 +114,65 @@ struct MapChimney
 	float seed = 0.0f;
 };
 
-/// 英雄在沙地、雪地上留下的一对蹄印（2026-11-18）。地图缓存记下英雄走过的位置，按时间算好浓淡
+/// 英雄走过留下的印（2026-11-18 蹄印；2026-12-18 加步行修士的鞋印、草地上踩倒的草；2026-12-19 加河里的涟漪）。
+/// 地图缓存记下英雄走过的位置，按时间算好浓淡
 struct MapFootprint
 {
-	/// 印在什么地上：颜色、深浅不同
+	/// 印在什么地上：沙地、雪地踩出坑；草地不留坑，踩倒一溜草，十几秒里回弹；
+	/// 河水里不留印，泛开一两圈涟漪、顺流漂走，一两秒散尽（合成器画在河面上，出了水面就截住）
 	enum class Ground : uint8_t
 	{
 		SAND,
-		SNOW
+		SNOW,
+		GRASS,
+		WATER
 	};
 
-	float x = 0.0f;      ///< 这一对蹄印的中点（地图坐标，图块）
+	/// 什么样的印：原版骑马英雄一对马蹄印（中点在两蹄之间）；步行英雄一只鞋印（左右脚交替，中点就在这只脚上）
+	enum class Shape : uint8_t
+	{
+		HOOF,
+		SHOE
+	};
+
+	/// 哪种涟漪（只对 WATER）：走着每一脚一圈；刚踩进水那一脚大一圈、带一团白沫；站在水里不动时隔一会儿泛一圈淡的
+	enum class Ripple : uint8_t
+	{
+		STEP,
+		SPLASH,
+		IDLE
+	};
+
+	float x = 0.0f;      ///< 印的中点（地图坐标，图块）
 	float y = 0.0f;
-	float dirX = 1.0f;   ///< 走的方向（单位向量，地图坐标）
+	float dirX = 1.0f;   ///< 走的方向（单位向量，地图坐标）；WATER 是水流的方向，涟漪顺着它漂
 	float dirY = 0.0f;
-	float alpha = 1.0f;  ///< 浓淡：刚踩下为 1，慢慢淡到 0
+	float alpha = 1.0f;  ///< 浓淡：刚踩下为 1，慢慢淡到 0；WATER 是剩下的寿命比例（按时间线性降，合成器据此算涟漪多大）
 	Ground ground = Ground::SAND;
+	Shape shape = Shape::HOOF;
+	Ripple ripple = Ripple::STEP;
+};
+
+/// 英雄这一帧落下的一脚（2026-12-18）：草地上踢起几片草屑；河里溅起几滴水（2026-12-19）。
+/// 编号一直往上加，同一脚合成器多画几帧也只踢一次
+struct MapFootfall
+{
+	/// 踢起什么：草屑；蹚水时溅几滴；刚踩进水那一脚溅一大片
+	enum class Kind : uint8_t
+	{
+		GRASS,
+		WADE,
+		SPLASH
+	};
+
+	float x = 0.0f;     ///< 落脚处（地图坐标，图块）
+	float y = 0.0f;
+	float dirX = 1.0f;  ///< 走的方向（单位向量，地图坐标）
+	float dirY = 0.0f;
+	/// 谁落的脚（英雄编号）：溅起的水珠跟着这个英雄走（MapObjectEffects::heroes）
+	int hero = -1;
+	uint32_t serial = 0;
+	Kind kind = Kind::GRASS;
 };
 
 /// 正在走的英雄脚下（2026-11-18）：扬起尘土、雪沫。速度为 0 时不起尘
@@ -153,10 +196,11 @@ struct MapDustSource
 	int id = 0;      ///< 英雄的物件编号：同一个英雄每帧的尘土接着上一帧算
 };
 
-/// 鼠标悬停的物件（2026-11-18）：地图缓存把它单独画进一张小画布（透明底），合成器按画布的 alpha 描一圈发光的边
+/// 鼠标悬停的物件（2026-11-18）：地图缓存把它单独画进一张小画布（透明底），合成器按画布的 alpha 描边。
+/// 2026-12-19 起是“宣纸晕 + 墨线”（用户选的甲方案）：沿平滑后的轮廓一道有提按的墨线，外面托一层宣纸晕，不再发光
 struct MapHighlight
 {
-	/// 描边的颜色：自己的（青）、中立的宝物与建筑（金）、敌人（朱砂）
+	/// 描边的色调：自己的（石青晕、深石青线）、中立的宝物与建筑（米白宣纸晕、浓墨线）、敌人（淡朱晕、赭朱线）
 	enum class Tone : uint8_t
 	{
 		NEUTRAL,
@@ -171,6 +215,7 @@ struct MapHighlight
 	float height = 0.0f;
 	Tone tone = Tone::NEUTRAL;
 	float strength = 1.0f;           ///< 刚移上去时淡入
+	uint32_t revision = 0;           ///< 画布每重画一次加一：合成器据此判断要不要重算平滑轮廓
 };
 
 /// 野怪的警戒圈（2026-12-11）：走进野怪四周一圈就会开打，鼠标指到那里、或路线终点落在那里时，合成器在地上晕一层朱砂
@@ -183,6 +228,14 @@ struct MapGuardZone
 };
 
 /// 地图缓存每帧从看得见的物件收集、交给合成器的东西（2026-11-18）：局部光、宝物闪光、炊烟、脚印、扬尘、悬停描边
+/// 这一帧看得见的英雄脚下在哪（2026-12-19）：溅起的水珠跟着英雄挪，英雄走它跟着走、英雄停下它也不再往前冲
+struct MapHeroSpot
+{
+	int hero = -1;
+	float x = 0.0f; ///< 脚下（地图坐标，图块）
+	float y = 0.0f;
+};
+
 struct MapObjectEffects
 {
 	std::vector<MapLight> lights;
@@ -190,6 +243,8 @@ struct MapObjectEffects
 	std::vector<MapChimney> chimneys;
 	std::vector<MapFootprint> footprints;
 	std::vector<MapDustSource> dust;
+	std::vector<MapFootfall> footfalls; ///< 最近落下的几脚（草地上的），按编号从旧到新
+	std::vector<MapHeroSpot> heroes;
 	MapHighlight highlight;
 	MapGuardZone guardZone;
 };
@@ -267,7 +322,8 @@ public:
 
 	/// Offscreen canvas of the given logical size. Drawn by the GPU where this backend
 	/// supports it, into a plain surface otherwise. The canvas owns whatever backs it.
-	virtual Canvas createOffscreenCanvas(const Point & size) const = 0;
+	/// detail 大于 1 时像素比界面缩放倍数再细 detail 倍（大地图放大时的物件层）
+	virtual Canvas createOffscreenCanvas(const Point & size, int detail = 1) const = 0;
 
 	/// Largest render target the GPU driver will create, in pixels along one dimension.
 	/// A caller sizing an offscreen canvas from map or window state should stay under this,
@@ -329,8 +385,9 @@ public:
 	virtual void setMapAtmosphereField(const std::vector<uint8_t> & rgba, const Point & size) = 0;
 
 	/// 地形场（2026-11-17，2026-11-18 加天气）：rgba 按行存放 size.x × size.y 个地图图块。
-	/// R 的低四位是该图块的地形（TerrainId 0~9：泥地、沙地、草地、雪地、沼泽、碎石、地下、岩浆、水、岩石；0~7 也是地表材质组，15 为模组新增的地形），
-	/// 高四位的低三位是盖在这里的特殊地面（2026-11-19：0 没有或没有配材质，1 被诅咒的大地，2 魔法平原；材质组为 7 + 种类），
+	/// R 的低 7 位是 地形 + 11 × 特殊地面种类（2026-12-18 起）。地形是 TerrainId 0~9：泥地、沙地、草地、雪地、沼泽、碎石、地下、岩浆、水、岩石
+	/// （0~7 也是地表材质组），10 为模组新增的地形；特殊地面种类 0~10（2026-11-19 起：0 没有，1 被诅咒的大地，2 魔法平原，
+	/// 2026-12-18 加 3 三叶草地，4 邪恶迷雾，5 顺风，6 火焰之地，7 神圣之地，8 清澈池塘，9 魔法云，10 岩石地带；材质图集的行见合成着色器 specialSet）。
 	/// 最高位是小岛标记（2026-12-06：这格是小岛，或离它最近的陆地是小岛，着色器据此给岛边的海换岛边色带与墨笔碎浪）；
 	/// G 热浪多少（沙地、岩浆），B 瘴气多少（沼泽），A 熔岩的红光照到这里多少，三者都向四周晕开一两个图块。
 	/// 换地图或切换地上地下时由地图缓存调用

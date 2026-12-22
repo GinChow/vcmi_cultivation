@@ -198,7 +198,7 @@ public:
 	Canvas getLayerCanvas(GpuRenderLayer layer) final;
 	void releaseLayer(GpuRenderLayer layer) final;
 	void clearReleasedLayers() final;
-	Canvas createOffscreenCanvas(const Point & size) const final;
+	Canvas createOffscreenCanvas(const Point & size, int detail = 1) const final;
 	int maxOffscreenCanvasSize() const final;
 	void flushRenderCommands() final;
 	void presentFromCanvas(GpuRenderLayer layer, const Canvas & source, const std::vector<PresentedRegion> & regions) final;

@@ -205,6 +205,37 @@ void SDLImageShared::dropTexture() const
 		GpuResources::get().destroyTextureDeferred(texture);
 
 	texture = nullptr;
+
+	if(smoothTexture && smoothTextureGeneration == GpuResources::get().generation())
+		GpuResources::get().destroyTextureDeferred(smoothTexture);
+
+	smoothTexture = nullptr;
+}
+
+SDL_Texture * SDLImageShared::getSmoothTexture() const
+{
+	SDL_Renderer * renderer = GpuResources::get().renderer();
+
+	if(upscalingInProgress || surf == nullptr || renderer == nullptr)
+		return nullptr;
+
+	if(smoothTexture && smoothTextureGeneration == GpuResources::get().generation())
+		return smoothTexture;
+
+	smoothTexture = nullptr;
+	SDL_Surface * premultiplied = SDL_ConvertSurface(surf, SDL_PIXELFORMAT_ARGB8888);
+	if(!premultiplied)
+		return nullptr;
+
+	if(premultipliedAlpha || SDL_PremultiplySurfaceAlpha(premultiplied, false))
+		smoothTexture = SDL_CreateTextureFromSurface(renderer, premultiplied);
+	SDL_DestroySurface(premultiplied);
+
+	if(smoothTexture == nullptr)
+		logGlobal->error("Failed to create a smooth texture from image! %s", SDL_GetError());
+
+	smoothTextureGeneration = GpuResources::get().generation();
+	return smoothTexture;
 }
 
 SDL_Texture * SDLImageShared::getTexture(SDL_Palette * palette) const
@@ -246,7 +277,7 @@ SDL_Texture * SDLImageShared::getTexture(SDL_Palette * palette) const
 	return texture;
 }
 
-bool SDLImageShared::scaledDrawTexture(SDL_Renderer * renderer, SDL_Palette * palette, const Point & scaleTo, const Point & dest, const Rect * src, const ColorRGBA & colorMultiplier, uint8_t alpha, EImageBlitMode mode, const ImageFlip & flip) const
+bool SDLImageShared::scaledDrawTexture(SDL_Renderer * renderer, SDL_Palette * palette, const Point & scaleTo, const Point & dest, const Rect * src, const ColorRGBA & colorMultiplier, uint8_t alpha, EImageBlitMode mode, const ImageFlip & flip, bool smooth) const
 {
 	if(upscalingInProgress)
 		return false;
@@ -257,7 +288,11 @@ bool SDLImageShared::scaledDrawTexture(SDL_Renderer * renderer, SDL_Palette * pa
 	if(!surf)
 		return true;
 
-	SDL_Texture * source = getTexture(palette);
+	// 遮罩层有自己的混合方式，不走平滑；带调色板的图颜色会变，也照旧
+	// 套着仿射变换（2.5D 战场）时贴图不再逐像素对齐，也要平滑
+	const auto & transform = GpuResources::get().getImageTransform();
+	const bool smoothDraw = (smooth || transform) && !CSDL_Ext::getPalette(surf) && GpuResources::get().getImageBlendOverride() == ImageBlendOverride::NONE;
+	SDL_Texture * source = smoothDraw ? getSmoothTexture() : getTexture(palette);
 	if(!source)
 		return false;
 
@@ -300,17 +335,25 @@ bool SDLImageShared::scaledDrawTexture(SDL_Renderer * renderer, SDL_Palette * pa
 	if(sourceRect.w <= 0 || sourceRect.h <= 0 || destScale.x <= 0 || destScale.y <= 0)
 		return true;
 
-	SDL_SetTextureColorMod(source, colorMultiplier.r, colorMultiplier.g, colorMultiplier.b);
+	// 预乘的纹理要把整体透明度也乘进颜色
+	if(smoothDraw)
+		SDL_SetTextureColorMod(source, colorMultiplier.r * alpha / 255, colorMultiplier.g * alpha / 255, colorMultiplier.b * alpha / 255);
+	else
+		SDL_SetTextureColorMod(source, colorMultiplier.r, colorMultiplier.g, colorMultiplier.b);
+	if(transform && transform->silhouette)
+		SDL_SetTextureColorMod(source, 0, 0, 0);
 	SDL_SetTextureAlphaMod(source, alpha);
 
 	// Sprites must not inherit the renderer-wide scale quality: a smoothed stand-in would
 	// visibly differ from the nearest-scaled xBRZ image that replaces it.
-	SDL_SetTextureScaleMode(source, SDL_SCALEMODE_NEAREST);
+	SDL_SetTextureScaleMode(source, smoothDraw || transform ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
 
 	// Unlike the surface path this cannot test the alpha mask: SDL_CreateTextureFromSurface turns
 	// a paletted surface's color key into real alpha, so only a truly opaque image may skip blending
 	const ImageBlendOverride blendOverride = GpuResources::get().getImageBlendOverride();
-	if(blendOverride != ImageBlendOverride::NONE)
+	if(smoothDraw)
+		SDL_SetTextureBlendMode(source, SDL_BLENDMODE_BLEND_PREMULTIPLIED);
+	else if(blendOverride != ImageBlendOverride::NONE)
 		SDL_SetTextureBlendMode(source, mapMaskBlendMode(blendOverride, premultipliedAlpha));
 	else if(alpha != SDL_ALPHA_OPAQUE || mode != EImageBlitMode::OPAQUE)
 		SDL_SetTextureBlendMode(source, premultipliedAlpha ? SDL_BLENDMODE_BLEND_PREMULTIPLIED : SDL_BLENDMODE_BLEND);
@@ -320,13 +363,7 @@ bool SDLImageShared::scaledDrawTexture(SDL_Renderer * renderer, SDL_Palette * pa
 	SDL_FRect sdlSource = CSDL_Ext::toSDLFloat(sourceRect);
 	SDL_FRect sdlTarget = CSDL_Ext::toSDLFloat(Rect(destShift, destScale));
 
-	if(flip.any())
-	{
-		const auto flipMode = static_cast<SDL_FlipMode>((flip.x ? SDL_FLIP_HORIZONTAL : 0) | (flip.y ? SDL_FLIP_VERTICAL : 0));
-		SDL_RenderTextureRotated(renderer, source, &sdlSource, &sdlTarget, 0.0, nullptr, flipMode);
-	}
-	else
-		SDL_RenderTexture(renderer, source, &sdlSource, &sdlTarget);
+	GpuResources::get().renderTexture(source, sdlSource, sdlTarget, flip.x, flip.y);
 
 	return true;
 }
@@ -335,7 +372,7 @@ bool SDLImageShared::drawTexture(SDL_Renderer * renderer, SDL_Palette * palette,
 {
 	// drawing at native size is the scaled path with a scale of one, and the geometry
 	// there reduces exactly to the unscaled case
-	return scaledDrawTexture(renderer, palette, dimensions(), dest, src, colorMultiplier, alpha, mode, flip);
+	return scaledDrawTexture(renderer, palette, dimensions(), dest, src, colorMultiplier, alpha, mode, flip, false);
 }
 
 void SDLImageShared::draw(SDL_Surface * where, SDL_Palette * palette, const Point & dest, const Rect * src, const ColorRGBA & colorMultiplier, uint8_t alpha, EImageBlitMode mode) const
@@ -483,6 +520,8 @@ size_t SDLImageShared::bytesUsed() const
 	size_t textureBytes = 0;
 	if(texture != nullptr)
 		textureBytes = static_cast<size_t>(surf->w) * surf->h * 4;
+	if(smoothTexture != nullptr)
+		textureBytes += static_cast<size_t>(surf->w) * surf->h * 4;
 
 	return pixelBytes + paletteBytes + textureBytes + sizeof(SDLImageShared);
 }

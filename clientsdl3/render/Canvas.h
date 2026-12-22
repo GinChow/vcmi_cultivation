@@ -71,6 +71,9 @@ class Canvas
 	/// queues it when this still matches, same as SDLImage/CanvasImage do for their textures
 	uint32_t renderTargetGeneration = 0;
 
+	/// 这张画布比界面缩放倍数再细几倍（2026-12-16，大地图放大时物件层用 2，即 3 倍图的界面下按 6 倍画）
+	int detail = 1;
+
 	/// Current rendering area, all rendering operations will be moved into selected area
 	Rect renderArea;
 
@@ -78,7 +81,10 @@ class Canvas
 	explicit Canvas(SDL_Surface * surface, CanvasScalingPolicy scalingPolicy);
 
 	/// constructs canvas drawing onto a GPU render target. Caller maintains ownership
-	Canvas(SDL_Texture * renderTarget, const Point & size, CanvasScalingPolicy scalingPolicy, bool ownsRenderTarget = false);
+	Canvas(SDL_Texture * renderTarget, const Point & size, CanvasScalingPolicy scalingPolicy, bool ownsRenderTarget = false, int detail = 1);
+
+	/// 自带表面的画布，比界面缩放倍数再细 detail 倍（给 drawViaScratchSurface 用）
+	Canvas(const Point & size, CanvasScalingPolicy scalingPolicy, int detail);
 
 	/// Makes the renderer draw onto this canvas' target, if it is not already doing so
 	void bindRenderTarget() const;
@@ -118,7 +124,7 @@ public:
 	static Canvas createFromRenderTarget(SDL_Texture * renderTarget, const Point & size, CanvasScalingPolicy scalingPolicy);
 
 	/// Same, but the returned canvas destroys the render target when it dies
-	static Canvas createOwningRenderTarget(SDL_Texture * renderTarget, const Point & size, CanvasScalingPolicy scalingPolicy);
+	static Canvas createOwningRenderTarget(SDL_Texture * renderTarget, const Point & size, CanvasScalingPolicy scalingPolicy, int detail = 1);
 
 	/// True when this canvas draws with the GPU rather than into a surface
 	bool isRenderTarget() const { return renderTarget != nullptr; }
@@ -171,6 +177,16 @@ public:
 	/// 贴图按路径在显存里留一份，平滑取样。只能画在 GPU 画布上（canDrawMesh）
 	bool canDrawMesh() const;
 	void drawMesh(const ImagePath & texture, CanvasMeshBlend blend, const std::vector<CanvasMeshVertex> & vertices, const std::vector<int> & indices, const Point & offset, uint8_t alpha);
+
+	/// 放掉 drawMesh 为某个目录（例如 "Data3x/"）下的图留的贴图，下次再画会重新读。2.5D 战场离场时用，哪个线程调都行
+	static void releaseMeshTextures(const std::string & folder);
+
+	/// 把另一张画布当贴图，按网格铺到本画布上（2026-12-21，2.5D 战场的格子层、影子层，见 BattleScene）。
+	/// image 从透明底画起，颜色已是预乘 alpha；贴图坐标 0~1 对应 image 的整个绘制区。只能画在 GPU 画布上
+	void drawCanvasMesh(const Canvas & image, const std::vector<CanvasMeshVertex> & vertices, const std::vector<int> & indices, const Point & offset, uint8_t alpha);
+
+	/// 把画好的整张场景（与本画布同尺寸、从 0,0 起）过一遍光影着色器贴过来，着色器用不了时原样贴
+	void drawLit(const Canvas & scene, const CanvasSceneLight & light);
 
 	/// 一次把 image 的多块区域缩放拷到本画布（覆盖，不混合）：每项是 {image 内的区域, 本画布内的目标区域}，逻辑坐标。
 	/// GPU 上合成一次几何绘制，免得逐块拷贝时每块都要重设一遍纹理状态、单独提交（大地图缩到最小时每帧要拷上千块）
@@ -232,4 +248,15 @@ class CanvasClipRectGuard : boost::noncopyable
 public:
 	CanvasClipRectGuard(Canvas & canvas, const Rect & rect);
 	~CanvasClipRectGuard();
+};
+
+/// 作用期内画到 canvas 上的图都套上这个仿射变换（2026-12-21，2.5D 战场，见 BattleScene）。
+/// 变换按画布的逻辑坐标写；可以嵌套，析构时恢复外面那一层
+class CanvasImageTransformGuard : boost::noncopyable
+{
+	std::optional<CanvasImageTransform> previous;
+
+public:
+	CanvasImageTransformGuard(Canvas & canvas, const CanvasImageTransform & transform);
+	~CanvasImageTransformGuard();
 };

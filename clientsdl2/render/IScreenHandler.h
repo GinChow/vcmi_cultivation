@@ -149,7 +149,8 @@ public:
 	void clearReleasedLayers() {}
 
 	/// Offscreen canvas of the given logical size, always a software surface in this backend
-	virtual Canvas createOffscreenCanvas(const Point & size) const = 0;
+	/// detail 只有 SDL3 版用（大地图放大时的物件层），本后端忽略
+	virtual Canvas createOffscreenCanvas(const Point & size, int detail = 1) const = 0;
 
 	/// A software surface has no GPU-imposed size limit
 	int maxOffscreenCanvasSize() const { return INT_MAX; }

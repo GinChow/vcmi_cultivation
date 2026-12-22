@@ -187,6 +187,19 @@ void Canvas::drawMesh(const ImagePath &, CanvasMeshBlend, const std::vector<Canv
 {
 }
 
+void Canvas::releaseMeshTextures(const std::string &)
+{
+}
+
+void Canvas::drawCanvasMesh(const Canvas &, const std::vector<CanvasMeshVertex> &, const std::vector<int> &, const Point &, uint8_t)
+{
+}
+
+void Canvas::drawLit(const Canvas & scene, const CanvasSceneLight &)
+{
+	draw(scene, Point(0, 0));
+}
+
 void Canvas::drawPoint(const Point & dest, const ColorRGBA & color)
 {
 	Point point = transformPos(dest);
@@ -241,6 +254,11 @@ void Canvas::drawText(const Point & position, const EFonts & font, const ColorRG
 	}
 }
 
+void Canvas::clear(const ColorRGBA & color)
+{
+	drawColor(Rect(Point(0, 0), renderArea.dimensions()), color);
+}
+
 void Canvas::drawColor(const Rect & target, const ColorRGBA & color)
 {
 	Rect realTarget = target * getScalingFactor() + renderArea.topLeft();
@@ -291,4 +309,8 @@ CanvasClipRectGuard::CanvasClipRectGuard(Canvas & canvas, const Rect & rect): su
 CanvasClipRectGuard::~CanvasClipRectGuard()
 {
 	CSDL_Ext::setClipRect(surf, oldRect);
+}
+
+CanvasImageTransformGuard::CanvasImageTransformGuard(Canvas &, const CanvasImageTransform &)
+{
 }

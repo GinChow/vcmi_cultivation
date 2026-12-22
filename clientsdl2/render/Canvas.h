@@ -128,6 +128,11 @@ public:
 	/// 贴图按路径在显存里留一份，平滑取样。SDL2 版不支持，调用方照旧画逐帧动画
 	bool canDrawMesh() const;
 	void drawMesh(const ImagePath & texture, CanvasMeshBlend blend, const std::vector<CanvasMeshVertex> & vertices, const std::vector<int> & indices, const Point & offset, uint8_t alpha);
+	static void releaseMeshTextures(const std::string & folder);
+
+	/// 2.5D 战场（见 BattleScene）用的两个函数，SDL2 版画不了网格，场景不会启用，这里只是空桩
+	void drawCanvasMesh(const Canvas & image, const std::vector<CanvasMeshVertex> & vertices, const std::vector<int> & indices, const Point & offset, uint8_t alpha);
+	void drawLit(const Canvas & scene, const CanvasSceneLight & light);
 
 	/// 一次把 image 的多块区域缩放拷到本画布（覆盖）：每项是 {image 内的区域, 本画布内的目标区域}。本后端逐块拷
 	void drawScaledBatch(const Canvas & image, const std::vector<std::pair<Rect, Rect>> & regions);
@@ -153,6 +158,9 @@ public:
 	/// fills selected area with solid color
 	void drawColor(const Rect & target, const ColorRGBA & color);
 
+	/// 整张画布填成纯色；SDL2 没有整张清空的快路，就是整块 drawColor
+	void clear(const ColorRGBA & color);
+
 	/// fills selected area with blended color
 	void drawColorBlended(const Rect & target, const ColorRGBA & color);
 
@@ -176,4 +184,11 @@ class CanvasClipRectGuard : boost::noncopyable
 public:
 	CanvasClipRectGuard(Canvas & canvas, const Rect & rect);
 	~CanvasClipRectGuard();
+};
+
+/// 2.5D 战场的仿射变换，SDL2 版不支持，场景不会启用
+class CanvasImageTransformGuard : boost::noncopyable
+{
+public:
+	CanvasImageTransformGuard(Canvas & canvas, const CanvasImageTransform & transform);
 };

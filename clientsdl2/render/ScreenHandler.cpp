@@ -708,7 +708,7 @@ Canvas ScreenHandler::getLayerCanvas(GpuRenderLayer)
 	throw std::runtime_error("SDL2 backend has no GPU layers");
 }
 
-Canvas ScreenHandler::createOffscreenCanvas(const Point & size) const
+Canvas ScreenHandler::createOffscreenCanvas(const Point & size, int /*detail*/) const
 {
 	return Canvas(size, CanvasScalingPolicy::AUTO);
 }

@@ -91,3 +91,31 @@ size_t GpuResources::processPendingTextureDestruction()
 
 	return destroyed;
 }
+
+void GpuResources::renderTexture(SDL_Texture * texture, const SDL_FRect & source, const SDL_FRect & target, bool flipX, bool flipY) const
+{
+	if(!imageTransform)
+	{
+		const auto flipMode = static_cast<SDL_FlipMode>((flipX ? SDL_FLIP_HORIZONTAL : 0) | (flipY ? SDL_FLIP_VERTICAL : 0));
+		if(flipMode == SDL_FLIP_NONE)
+			SDL_RenderTexture(mainRenderer, texture, &source, &target);
+		else
+			SDL_RenderTextureRotated(mainRenderer, texture, &source, &target, 0.0, nullptr, flipMode);
+		return;
+	}
+
+	const CanvasImageTransform & to = *imageTransform;
+	const auto place = [&to](float x, float y)
+	{
+		return SDL_FPoint{to.xx * x + to.xy * y + to.x0, to.yx * x + to.yy * y + to.y0};
+	};
+	// 翻转就是贴图的左右（上下）两边对调着落
+	const float left = flipX ? target.x + target.w : target.x;
+	const float right = flipX ? target.x : target.x + target.w;
+	const float top = flipY ? target.y + target.h : target.y;
+	const float bottom = flipY ? target.y : target.y + target.h;
+	const SDL_FPoint origin = place(left, top);
+	const SDL_FPoint rightTop = place(right, top);
+	const SDL_FPoint leftBottom = place(left, bottom);
+	SDL_RenderTextureAffine(mainRenderer, texture, &source, &origin, &rightTop, &leftBottom);
+}

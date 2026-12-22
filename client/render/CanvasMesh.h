@@ -29,3 +29,39 @@ struct CanvasMeshVertex
 	float alpha = 1;
 	float height = 0; ///< RELIEF：起伏图 B 通道的值（离地高度，0~1）
 };
+
+/// 画图时临时套上的仿射变换（2026-12-21，2.5D 战场，见 BattleScene）：图照平面坐标画，落点按下式换到屏幕，逻辑坐标、可带小数。
+///   x' = xx·x + xy·y + x0      y' = yx·x + yy·y + y0
+/// 套上以后贴图平滑取样；兵种帧里自带的旧影子不画（另投到地面上）
+struct CanvasImageTransform
+{
+	float xx = 1;
+	float xy = 0;
+	float x0 = 0;
+	float yx = 0;
+	float yy = 1;
+	float y0 = 0;
+	bool silhouette = false; ///< 只画本体的黑色剪影（投影用）
+};
+
+/// 2.5D 战场最后一遍光影着色器的参数（Canvas::drawLit），屏幕逻辑坐标
+struct CanvasSceneLight
+{
+	bool enabled = false;
+	float time = 0;           ///< 秒，云影和光柱慢慢挪
+	float horizon = 0;        ///< 地面后缘所在的屏幕行：以上是远景
+	float groundScale = 1;    ///< 地面一个平面像素在中间那行合多少屏幕像素（云影大小）
+	float sunX = 0;           ///< 太阳在屏幕上的位置（可在屏幕外）
+	float sunY = 0;
+	float sun[3] = {1, 1, 1}; ///< 阳光颜色
+	float shade[3] = {1, 1, 1}; ///< 背光、阴影处的颜色
+	float haze[3] = {1, 1, 1};  ///< 远处的雾色
+	float hazeAmount = 0;
+	float beams = 0;          ///< 光柱
+	float clouds = 0;         ///< 地面上的云影
+	float bloom = 0;          ///< 亮处的光晕
+	float vignette = 0;       ///< 四角压暗
+	float grade = 0;          ///< 冷暖分离
+	float blurFar = 0;        ///< 远景虚化（像素）
+	float blurNear = 0;       ///< 画面最下沿虚化
+};

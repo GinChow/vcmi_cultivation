@@ -48,7 +48,7 @@ struct ScalableImageParameters : boost::noncopyable
 
 class ScalableImageShared final : public ICacheableAsset, public std::enable_shared_from_this<ScalableImageShared>, boost::noncopyable
 {
-	static constexpr int scalingSize = 5; // 0-4 range. TODO: switch to 1-4 since there is no '0' scaling
+	static constexpr int scalingSize = 7; // 0-4 为界面倍数，6 为大地图放大时的高清图（Sprites6x）。TODO: switch to 1-4 since there is no '0' scaling
 	static constexpr int maxFlips = 4;
 
 	using ImageType = std::shared_ptr<const ISharedImage>;
@@ -67,6 +67,8 @@ class ScalableImageShared final : public ICacheableAsset, public std::enable_sha
 		FlippedImages overlay;
 		/// 选中描边（悬停兵种时的轮廓）按需加载过没有：平时不画就不加载，省下兵种每帧一张描边图的内存
 		bool selectionOverlayPrepared = false;
+		/// 高清图（Sprites6x）找过没有：多数物件没有，找一次就记住
+		bool detailPrepared = false;
 
 		/// Upscaled grayscale version of body, for special effects in combat (e.g clone / petrify / berserk)
 		FlippedImages bodyGrayscale;
@@ -103,6 +105,8 @@ class ScalableImageShared final : public ICacheableAsset, public std::enable_sha
 	bool anyVariantLoading(int scalingFactor, const ScalableImageParameters & parameters, bool overlayVisible) const;
 
 	void loadScaledImages(int8_t scalingFactor, PlayerColor color);
+	/// 第一次画到比界面倍数更细的画布上时，读高清的本体、玩家旗（没有文件就留空）。影子本来就虚，不另做高清
+	void loadDetailImages(int8_t scalingFactor);
 
 public:
 	ScalableImageShared(const SharedImageLocator & locator, const std::shared_ptr<const ISharedImage> & baseImage);
