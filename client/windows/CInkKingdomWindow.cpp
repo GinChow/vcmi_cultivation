@@ -47,12 +47,14 @@
 #include "../../lib/entities/faction/CFaction.h"
 #include "../../lib/entities/faction/CTown.h"
 #include "../../lib/entities/ResourceTypeHandler.h"
+#include "../../lib/filesystem/Filesystem.h"
 #include "../../lib/json/JsonNode.h"
 #include "../../lib/mapObjectConstructors/CObjectClassesHandler.h"
 #include "../../lib/mapObjectConstructors/CommonConstructors.h"
 #include "../../lib/mapObjects/CGHeroInstance.h"
 #include "../../lib/mapObjects/CGTownInstance.h"
 #include "../../lib/mapObjects/MiscObjects.h"
+#include "../../lib/mapObjects/ObjectTemplate.h"
 #include "../../lib/mapping/TerrainTile.h"
 #include "../../lib/texts/CGeneralTextHandler.h"
 #include "../../lib/texts/MetaString.h"
@@ -64,6 +66,21 @@ namespace
 const JsonNode & inkLayout()
 {
 	return WidgetLayout::cached("config/widgets/gameWindows.json")["kingdom"]["ink"];
+}
+
+/// 城景用哪张图。宗门主城改成山以后（外观模板 sect-<派><档>），换成那座山的横幅图：
+/// 和城镇背景同目录的 view-<外观名>.png（cultivation-town 的 Data、Data2x、Data3x，146×79 逻辑像素）；
+/// 不是山、或者没有这张图（旧存档里的城池、别的阵营），照旧裁城镇整屏背景
+ImagePath townViewImage(const CGTownInstance * town)
+{
+	const ImagePath background = town->getTown()->clientInfo.townBackground;
+	if(background.empty() || !town->appearance || !boost::starts_with(town->appearance->stringID, "sect-"))
+		return background;
+	const std::string & path = background.getOriginalName();
+	const auto slash = path.rfind('/');
+	const std::string dir = slash == std::string::npos ? std::string() : path.substr(0, slash + 1);
+	const ImagePath view = ImagePath::builtin(dir + "view-" + town->appearance->stringID);
+	return CResourceHandler::get()->existsResource(view.addPrefix("DATA/")) ? view : background;
 }
 
 std::string inkText(const std::string & key)
@@ -457,9 +474,9 @@ void CInkKingdomWindow::buildTownRow(const CGTownInstance * town, const Point & 
 	const JsonNode & rows = inkLayout()["townRows"];
 	parts.push_back(std::make_shared<CPicture>(ImagePath::fromJson(selected ? rows["on"] : rows["off"]), at));
 
-	// 城景（城镇整屏背景缩小裁切）、名字、阵营印
+	// 城景（宗门的山用自己的横幅图，否则城镇整屏背景缩小裁切）、名字、阵营印
 	const JsonNode & view = rows["view"];
-	const ImagePath background = town->getTown()->clientInfo.townBackground;
+	const ImagePath background = townViewImage(town);
 	if(!background.empty())
 		parts.push_back(std::make_shared<CCoverImage>(ENGINE->renderHandler().loadImage(background, EImageBlitMode::OPAQUE),
 			Rect(at + WidgetLayout::point(view, Point()), Point(number(view["w"], 146), number(view["h"], 79)))));
