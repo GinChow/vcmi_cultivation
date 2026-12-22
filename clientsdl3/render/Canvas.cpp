@@ -30,6 +30,7 @@
 #include "../../lib/filesystem/Filesystem.h"
 
 #include <SDL3/SDL_surface.h>
+#include <tbb/parallel_for.h>
 #include <SDL3/SDL_pixels.h>
 #include <SDL3/SDL_render.h>
 
@@ -505,7 +506,32 @@ struct MeshTexture
 	uint32_t generation = 0;
 };
 static std::map<std::tuple<ImagePath, bool, bool>, MeshTexture> meshTextures;
+/// 解好码、还没上传的图（prepareMeshTextures），上传后就删
+static std::map<ImagePath, SDL_Surface *> decodedMeshImages;
 static std::mutex meshTexturesMutex;
+
+/// 读一张图并把颜色乘好透明度，读不到返回空
+static SDL_Surface * loadPremultiplied(const ImagePath & source, bool silhouette)
+{
+	SDL_Surface * raw = BitmapHandler::loadBitmap(source);
+	SDL_Surface * premultiplied = raw ? SDL_ConvertSurface(raw, SDL_PIXELFORMAT_ARGB8888) : nullptr;
+	SDL_DestroySurface(raw);
+	if(premultiplied && silhouette)
+	{
+		for(int y = 0; y < premultiplied->h; ++y)
+		{
+			auto * row = reinterpret_cast<uint32_t *>(static_cast<uint8_t *>(premultiplied->pixels) + static_cast<size_t>(y) * premultiplied->pitch);
+			for(int x = 0; x < premultiplied->w; ++x)
+				row[x] |= 0x00FFFFFFu;
+		}
+	}
+	if(premultiplied && !SDL_PremultiplySurfaceAlpha(premultiplied, false))
+	{
+		SDL_DestroySurface(premultiplied);
+		return nullptr;
+	}
+	return premultiplied;
+}
 
 /// drawMesh 用的贴图：颜色先乘好透明度（平滑取样时轮廓不带黑边），按路径各留一份。调用前要先锁 meshTexturesMutex。
 /// silhouette 为真时是同一张图的白色剪影，颜色全由顶点给（起伏层用）。
@@ -535,18 +561,17 @@ static SDL_Texture * meshTexture(const ImagePath & path, bool silhouette, bool d
 		source = fine;
 	}
 
-	SDL_Surface * raw = BitmapHandler::loadBitmap(source);
-	SDL_Surface * premultiplied = raw ? SDL_ConvertSurface(raw, SDL_PIXELFORMAT_ARGB8888) : nullptr;
-	if(premultiplied && silhouette)
+	SDL_Surface * premultiplied = nullptr;
+	const auto decoded = silhouette ? decodedMeshImages.end() : decodedMeshImages.find(source);
+	if(decoded != decodedMeshImages.end())
 	{
-		for(int y = 0; y < premultiplied->h; ++y)
-		{
-			auto * row = reinterpret_cast<uint32_t *>(static_cast<uint8_t *>(premultiplied->pixels) + static_cast<size_t>(y) * premultiplied->pitch);
-			for(int x = 0; x < premultiplied->w; ++x)
-				row[x] |= 0x00FFFFFFu;
-		}
+		premultiplied = decoded->second;
+		decodedMeshImages.erase(decoded);
 	}
-	if(premultiplied && SDL_PremultiplySurfaceAlpha(premultiplied, false))
+	else
+		premultiplied = loadPremultiplied(source, silhouette);
+
+	if(premultiplied)
 		entry.texture = SDL_CreateTextureFromSurface(GpuResources::get().renderer(), premultiplied);
 	if(entry.texture)
 		SDL_SetTextureScaleMode(entry.texture, SDL_SCALEMODE_LINEAR);
@@ -554,8 +579,34 @@ static SDL_Texture * meshTexture(const ImagePath & path, bool silhouette, bool d
 		logGpuIssueOnce("cannot load mesh texture " + source.getOriginalName());
 
 	SDL_DestroySurface(premultiplied);
-	SDL_DestroySurface(raw);
 	return entry.texture;
+}
+
+void Canvas::prepareMeshTextures(const std::set<ImagePath> & textures)
+{
+	std::vector<ImagePath> pending;
+	{
+		std::lock_guard lock(meshTexturesMutex);
+		for(const auto & path : textures)
+		{
+			const auto found = meshTextures.find({path, false, false});
+			const bool uploaded = found != meshTextures.end() && found->second.texture && found->second.generation == GpuResources::get().generation();
+			if(!uploaded && !decodedMeshImages.count(path))
+				pending.push_back(path);
+		}
+	}
+
+	// 解码时不占锁，画图的线程照常画
+	std::vector<SDL_Surface *> decoded(pending.size(), nullptr);
+	tbb::parallel_for(size_t(0), pending.size(), [&](size_t i)
+	{
+		decoded[i] = loadPremultiplied(pending[i], false);
+	});
+
+	std::lock_guard lock(meshTexturesMutex);
+	for(size_t i = 0; i < pending.size(); ++i)
+		if(decoded[i] && !decodedMeshImages.emplace(pending[i], decoded[i]).second)
+			SDL_DestroySurface(decoded[i]);
 }
 
 /// 起伏图 R 通道里修仙建筑的记号，与合成着色器 vividMark、地形模组 export_mod.py 的 VIVID_MARK 一致
@@ -566,15 +617,22 @@ bool Canvas::canDrawMesh() const
 	return renderTarget != nullptr;
 }
 
-void Canvas::releaseMeshTextures(const std::string & folder)
+void Canvas::releaseMeshTextures(const std::string & folder, const std::set<ImagePath> & keep)
 {
 	const std::string prefix = boost::to_upper_copy(folder);
 	std::set<SDL_Texture *> released; // 没有高清图集时两个键指着同一张贴图，只能放一次
 
 	std::lock_guard lock(meshTexturesMutex);
-	std::erase_if(meshTextures, [&prefix, &released](const auto & item)
+	std::erase_if(decodedMeshImages, [&prefix, &keep](const auto & item)
 	{
-		if(!boost::starts_with(std::get<0>(item.first).getName(), prefix))
+		if(!boost::starts_with(item.first.getName(), prefix) || keep.count(item.first))
+			return false;
+		SDL_DestroySurface(item.second);
+		return true;
+	});
+	std::erase_if(meshTextures, [&prefix, &released, &keep](const auto & item)
+	{
+		if(!boost::starts_with(std::get<0>(item.first).getName(), prefix) || keep.count(std::get<0>(item.first)))
 			return false;
 		// 渲染器重建过的，贴图已随旧渲染器销毁，只删记录
 		if(item.second.texture && item.second.generation == GpuResources::get().generation())

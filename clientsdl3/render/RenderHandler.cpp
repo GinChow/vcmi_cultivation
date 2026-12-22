@@ -74,8 +74,16 @@ uint32_t RenderHandler::getPlaceholderDrawCount() const
 	return placeholderDraws;
 }
 
+void RenderHandler::pauseReclaim(bool pause)
+{
+	reclaimPauses += pause ? 1 : -1;
+}
+
 void RenderHandler::reclaimEvictedAssets()
 {
+	if(reclaimPauses > 0)
+		return;
+
 	for(const auto & asset : retainedAssets.takeEvicted())
 		asset->releaseMemory();
 }
@@ -376,7 +384,7 @@ void RenderHandler::preloadPaletteShiftedFrames()
 			loaded[tile].push_back(loadImageImpl(locator));
 
 			// cache must not drop upscaled frames - they would be made again by the frame that draws them
-			loaded[tile].back()->setPermanent();
+			loaded[tile].back()->setPermanent(true);
 		}
 	});
 
@@ -519,7 +527,7 @@ std::shared_ptr<SDLImageShared> RenderHandler::loadScaledImage(const ImageLocato
 	return img;
 }
 
-std::shared_ptr<IImage> RenderHandler::loadImage(const ImageLocator & locator)
+ImageLocator RenderHandler::resolveLocator(const ImageLocator & locator) const
 {
 	ImageLocator adjustedLocator = locator;
 
@@ -537,17 +545,50 @@ std::shared_ptr<IImage> RenderHandler::loadImage(const ImageLocator & locator)
 		}
 	}
 
-	std::shared_ptr<ScalableImageInstance> result;
-
 	if (adjustedLocator.scalingFactor == 0)
-	{
-		auto scaledLocator = adjustedLocator;
-		scaledLocator.scalingFactor = getScalingFactor();
+		adjustedLocator.scalingFactor = getScalingFactor();
 
-		result = loadImageImpl(scaledLocator)->createImageReference();
+	return adjustedLocator;
+}
+
+void RenderHandler::keepImages(const std::string & group, const std::vector<ImageLocator> & locators)
+{
+	// 同一张图只派一个线程去读
+	std::map<SharedImageLocator, ImageLocator> unique;
+	for(const auto & locator : locators)
+	{
+		const ImageLocator resolved = resolveLocator(locator);
+		unique.emplace(resolved, resolved);
 	}
-	else
-		result = loadImageImpl(adjustedLocator)->createImageReference();
+
+	std::vector<ImageLocator> pending;
+	for(const auto & item : unique)
+		pending.push_back(item.second);
+
+	std::vector<std::shared_ptr<ScalableImageShared>> loaded(pending.size());
+	tbb::parallel_for(size_t(0), pending.size(), [&](size_t i)
+	{
+		loaded[i] = loadImageImpl(pending[i]);
+	});
+
+	std::vector<std::shared_ptr<ScalableImageShared>> previous;
+	{
+		std::lock_guard lock(keptImagesMutex);
+		previous.swap(keptImages[group]);
+		keptImages[group] = loaded;
+
+		const std::set<std::shared_ptr<ScalableImageShared>> kept(loaded.begin(), loaded.end());
+		for(const auto & image : previous)
+			if(!kept.count(image))
+				image->setPermanent(false);
+		for(const auto & image : loaded)
+			image->setPermanent(true);
+	}
+}
+
+std::shared_ptr<IImage> RenderHandler::loadImage(const ImageLocator & locator)
+{
+	std::shared_ptr<ScalableImageInstance> result = loadImageImpl(resolveLocator(locator))->createImageReference();
 
 	if (locator.horizontalFlip)
 		result->horizontalFlip();

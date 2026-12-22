@@ -137,6 +137,8 @@ class BattleStacksController
 	bool shouldAttackFacingRight(const CStack * attacker, const CStack * defender);
 
 public:
+	/// 当前行动者脚下的光圈动画，每帧都读好；模组没有就是空
+	static std::shared_ptr<CAnimation> loadActiveUnitMarker();
 	BattleStacksController(BattleInterface & owner);
 
 	bool shouldRotate(const CStack * stack, const BattleHex & oldPos, const BattleHex & nextHex) const;

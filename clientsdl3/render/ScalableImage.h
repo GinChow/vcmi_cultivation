@@ -88,7 +88,7 @@ class ScalableImageShared final : public ICacheableAsset, public std::enable_sha
 	bool variantsReleased = false;
 
 	/// If set, releaseMemory() keeps everything
-	bool permanent = false;
+	std::atomic<bool> permanent = false;
 
 	std::shared_ptr<const ISharedImage> loadOrGenerateImage(EImageBlitMode mode, int8_t scalingFactor, PlayerColor color, ImageType upscalingSource) const;
 
@@ -125,7 +125,7 @@ public:
 	void releaseMemory() override;
 
 	/// Makes the image keep all its variants when cache drops it
-	void setPermanent();
+	void setPermanent(bool on);
 
 	std::shared_ptr<ScalableImageInstance> createImageReference();
 

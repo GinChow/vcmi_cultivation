@@ -592,6 +592,7 @@ void CClient::battleStarted(const BattleID & battleID)
 	{
 		if(att || def)
 		{
+			const auto prepared = BattleInterface::prepareAssets(*info);
 			CPlayerInterface::battleInt = std::make_shared<BattleInterface>(info->getBattleID(), leftSide.getArmy(), rightSide.getArmy(), leftSide.getHero(), rightSide.getHero(), att, def);
 		}
 		else if(settings["session"]["spectate"].Bool() && !settings["session"]["spectate-skip-battle"].Bool())

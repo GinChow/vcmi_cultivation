@@ -24,6 +24,8 @@
 
 #include <numbers>
 
+#include <tbb/parallel_invoke.h>
+
 namespace
 {
 /// 配置里的屏幕坐标（远景、镜头中心行）都按这个大小写
@@ -99,27 +101,129 @@ void readColor(const JsonNode & node, float (&color)[3])
 }
 }
 
+/// 全部场景的配置，读一次就留着（换模组要重开游戏，不会过期）
+static const JsonNode & sceneConfigs()
+{
+	static const JsonNode configs = []()
+	{
+		const auto path = JsonPath::builtin("config/battleScenes.json");
+		return CResourceHandler::get()->existsResource(path) ? JsonNode(path) : JsonNode();
+	}();
+	return configs;
+}
+
+static const JsonNode * findScene(const ImagePath & battlefield)
+{
+	if(!battlefield.empty())
+		for(const auto & entry : sceneConfigs().Struct())
+			if(ImagePath::builtin(entry.first) == battlefield)
+				return &entry.second;
+	return nullptr;
+}
+
+bool BattleScene::exists(const ImagePath & battlefield)
+{
+	return findScene(battlefield) != nullptr;
+}
+
 std::unique_ptr<BattleScene> BattleScene::create(const ImagePath & battlefield, const Point & screenSize)
 {
-	const auto path = JsonPath::builtin("config/battleScenes.json");
-	if(!CResourceHandler::get()->existsResource(path))
+	const JsonNode * config = findScene(battlefield);
+	if(!config)
 		return nullptr;
 
-	const JsonNode config(path);
-	for(const auto & entry : config.Struct())
+	std::unique_ptr<BattleScene> result(new BattleScene(*config, screenSize));
+	logGlobal->info("2.5D battle scene '%s' ready: %d backdrop layers, %d props", battlefield.getOriginalName(), result->layers.size(), result->props.size());
+	return result;
+}
+
+/// prepare 替下一场备好的网格贴图里，不属于战场本身的那些（障碍物、护山大阵）。场景建好以前别放掉
+static std::set<ImagePath> preparedMeshes;
+
+/// 护山大阵的配置里到处是图名，整个翻一遍
+static void collectImages(const JsonNode & node, std::vector<ImagePath> & plain, std::set<ImagePath> & meshes)
+{
+	if(node.isString() && node.String().find('/') != std::string::npos)
 	{
-		if(ImagePath::builtin(entry.first) != battlefield)
-			continue;
-		std::unique_ptr<BattleScene> result(new BattleScene(entry.second, screenSize));
-		logGlobal->info("2.5D battle scene '%s' ready: %d backdrop layers, %d props", entry.first, result->layers.size(), result->props.size());
-		return result;
+		plain.push_back(ImagePath::fromJson(node));
+		meshes.insert(fineTexture(node));
 	}
-	return nullptr;
+	else if(node.isVector())
+		for(const auto & item : node.Vector())
+			collectImages(item, plain, meshes);
+	else if(node.isStruct())
+		for(const auto & item : node.Struct())
+			collectImages(item.second, plain, meshes);
+}
+
+void BattleScene::prepare(const ImagePath & battlefield, const std::vector<std::string> & obstacleImages)
+{
+	const JsonNode * config = findScene(battlefield);
+	if(!config)
+		return;
+
+	preparedMeshes.clear();
+	for(const auto & image : obstacleImages)
+	{
+		const auto path = JsonPath::builtin("config/battleObstacles/" + obstacleStem(image) + ".json");
+		if(!CResourceHandler::get()->existsResource(path))
+			continue;
+		const JsonNode obstacle(path);
+		for(const auto & part : obstacle["parts"].Vector())
+			preparedMeshes.insert(fineTexture(part["image"]));
+	}
+	std::vector<ImagePath> siegeImages;
+	collectImages((*config)["siege"], siegeImages, preparedMeshes);
+	std::vector<ImageLocator> plain;
+	for(const auto & image : siegeImages)
+		if(CResourceHandler::get()->existsResource(image.addPrefix("DATA/")) || CResourceHandler::get()->existsResource(image.addPrefix("SPRITES/"))) // 光幕那几张只有大图
+			plain.emplace_back(image, EImageBlitMode::SIMPLE);
+	ENGINE->renderHandler().keepImages("battleSiege", plain); // 野战时是空的，正好把上一场攻城的放掉
+	preload(*config, preparedMeshes);
+}
+
+std::set<ImagePath> BattleScene::preload(const JsonNode & config, const std::set<ImagePath> & extraMeshes)
+{
+	std::set<ImagePath> meshImages;
+	std::vector<ImageLocator> images;
+	const auto addImage = [&images](const JsonNode & node)
+	{
+		if(node.isString())
+			images.emplace_back(ImagePath::fromJson(node), EImageBlitMode::SIMPLE);
+	};
+
+	meshImages.insert(ImagePath::fromJson(config["ground"]["image"]));
+	for(const auto & node : config["backdrop"].Vector())
+	{
+		addImage(node["image"]);
+		if(!node["trees"].Vector().empty() || node["flow"].isStruct())
+			meshImages.insert(fineTexture(node["image"]));
+	}
+	for(const auto & node : config["props"].Vector())
+	{
+		addImage(node["image"]);
+		if(node["wind"].isStruct())
+			meshImages.insert(fineTexture(node["image"]));
+		if(node["ember"].isString())
+			meshImages.insert(fineTexture(node["ember"]));
+	}
+	addImage(config["shadow"]["contact"]);
+
+	std::set<ImagePath> needed = meshImages;
+	needed.insert(extraMeshes.begin(), extraMeshes.end());
+	Canvas::releaseMeshTextures(fineFolder, needed); // 上一场留着的，换了战场就放掉
+	tbb::parallel_invoke(
+		[&images]() { ENGINE->renderHandler().keepImages("battleScene", images); },
+		[&needed]() { Canvas::prepareMeshTextures(needed); });
+	return meshImages;
 }
 
 BattleScene::BattleScene(const JsonNode & config, const Point & screenSize):
 	screen(screenSize)
 {
+	meshImages = preload(config, preparedMeshes);
+	preparedMeshes.clear();
+
 	const float scale = std::min(static_cast<float>(screen.x) / referenceScreen.x, static_cast<float>(screen.y) / referenceScreen.y);
 
 	// 相机：俯角、前后排大小比（最前一排 ÷ 最后一排）、中间那行的倍数、中间那行离屏幕底多远
@@ -233,8 +337,8 @@ BattleScene::BattleScene(const JsonNode & config, const Point & screenSize):
 
 BattleScene::~BattleScene()
 {
-	// 地面、草木、水火和攻城大阵的网格贴图只有这一场用，不放掉就会一场场攒在显存里
-	Canvas::releaseMeshTextures(fineFolder);
+	// 障碍物、攻城大阵的网格贴图只有这一场用，不放掉就会一场场攒在显存里；战场自己的图留到换战场
+	Canvas::releaseMeshTextures(fineFolder, meshImages);
 }
 
 void BattleScene::row(float y, float & screenY, float & factor) const

@@ -17,6 +17,7 @@
 #include "lib/entities/faction/CFaction.h"
 #include "lib/entities/faction/CTown.h"
 #include "lib/entities/faction/CTownHandler.h"
+#include "lib/AsyncRunner.h"
 #include "lib/CRandomGenerator.h"
 #include "lib/TerrainHandler.h"
 #include "lib/filesystem/Filesystem.h"
@@ -175,6 +176,8 @@ void CMusicHandler::queueNext(std::unique_ptr<MusicEntry> queued)
 		current.reset(next.release());
 		current->play();
 	}
+	else
+		next->prepare();
 }
 
 void CMusicHandler::queueNext(CMusicHandler * owner, const std::string & setName, const AudioPath & musicURI, bool looped, bool fromStart)
@@ -272,6 +275,60 @@ MusicEntry::~MusicEntry()
 	logGlobal->trace("Del-ing music file %s", currentName.getOriginalName());
 	if(music)
 		MIX_DestroyAudio(music);
+	if(prepared.valid())
+		if(MIX_Audio * unused = prepared.get())
+			MIX_DestroyAudio(unused);
+}
+
+AudioPath MusicEntry::resolveName(const AudioPath & musicURI)
+{
+	return CResourceHandler::get()->existsResource(musicURI) ? musicURI : musicURI.addPrefix("MUSIC/");
+}
+
+MIX_Audio * MusicEntry::loadAudio(MIX_Mixer * mixer, const AudioPath & name)
+{
+	logGlobal->trace("Loading music file %s", name.getOriginalName());
+
+	MIX_Audio * result = nullptr;
+	try
+	{
+		std::unique_ptr<CInputStream> stream = CResourceHandler::get()->load(name);
+
+		if(boost::algorithm::iends_with(name.getName(), "BLADEFWCAMPAIGN")) // handle defect MP3 file - ffprobe says: Skipping 52 bytes of junk at 0.
+			stream->seek(52);
+
+		auto * musicFile = MakeSDLIOStream(std::move(stream));
+		// music is streamed from the file rather than predecoded, same as SDL2_mixer did
+		result = MIX_LoadAudio_IO(mixer, musicFile, false, true);
+	}
+	catch(const std::exception & e)
+	{
+		logGlobal->error("Failed to load music. musicURI=%s", name.getOriginalName());
+		logGlobal->error("Exception: %s", e.what());
+		return nullptr;
+	}
+
+	if(result == nullptr)
+		logGlobal->warn("Warning: Cannot open %s: %s", name.getOriginalName(), SDL_GetError());
+	return result;
+}
+
+void MusicEntry::prepare()
+{
+	if(setName.empty() || music || prepared.valid())
+		return;
+
+	const auto & set = owner->musicsSet[setName];
+	if(set.empty())
+		return;
+
+	preparedName = resolveName(*RandomGeneratorUtil::nextItem(set, CRandomGenerator::getDefault()));
+	const auto task = std::make_shared<std::packaged_task<MIX_Audio *()>>([mixer = owner->getMixer(), name = preparedName]()
+	{
+		return loadAudio(mixer, name);
+	});
+	prepared = task->get_future().share();
+	ENGINE->async().run([task]() { (*task)(); });
 }
 
 void MusicEntry::load(const AudioPath & musicURI)
@@ -280,43 +337,12 @@ void MusicEntry::load(const AudioPath & musicURI)
 	{
 		logGlobal->trace("Del-ing music file %s", currentName.getOriginalName());
 		MIX_DestroyAudio(music);
-		music = nullptr;
 	}
 
-	if(CResourceHandler::get()->existsResource(musicURI))
-		currentName = musicURI;
-	else
-		currentName = musicURI.addPrefix("MUSIC/");
-
-	music = nullptr;
-
-	logGlobal->trace("Loading music file %s", currentName.getOriginalName());
-
-	try
-	{
-		std::unique_ptr<CInputStream> stream = CResourceHandler::get()->load(currentName);
-
-		if(musicURI.getName() == "BLADEFWCAMPAIGN") // handle defect MP3 file - ffprobe says: Skipping 52 bytes of junk at 0.
-			stream->seek(52);
-
-		auto * musicFile = MakeSDLIOStream(std::move(stream));
-		// music is streamed from the file rather than predecoded, same as SDL2_mixer did
-		music = MIX_LoadAudio_IO(owner->getMixer(), musicFile, false, true);
-	}
-	catch(const std::exception & e)
-	{
-		logGlobal->error("Failed to load music. setName=%s\tmusicURI=%s", setName, currentName.getOriginalName());
-		logGlobal->error("Exception: %s", e.what());
-	}
-
-	if(!music)
-	{
-		logGlobal->warn("Warning: Cannot open %s: %s", currentName.getOriginalName(), SDL_GetError());
-		return;
-	}
+	currentName = resolveName(musicURI);
+	music = loadAudio(owner->getMixer(), currentName);
 }
 
-/// Starts the loaded track on the shared music track, optionally fading in and seeking
 bool MusicEntry::playTrack(int fadeInMs, int startPositionMs)
 {
 	MIX_Track * track = owner->getMusicTrack();
@@ -350,9 +376,19 @@ bool MusicEntry::play()
 	// Keep the initially selected battle track for subsequent loops.
 	if(!setName.empty() && (setName != "battle" || currentName.empty()))
 	{
-		const auto & set = owner->musicsSet[setName];
-		const auto & iter = RandomGeneratorUtil::nextItem(set, CRandomGenerator::getDefault());
-		load(*iter);
+		if(prepared.valid())
+		{
+			// 排队时已经在后台读好了（万一还没读完就等一下）
+			music = prepared.get();
+			currentName = preparedName;
+			prepared = {};
+		}
+		else
+		{
+			const auto & set = owner->musicsSet[setName];
+			const auto & iter = RandomGeneratorUtil::nextItem(set, CRandomGenerator::getDefault());
+			load(*iter);
+		}
 	}
 
 	logGlobal->trace("Playing music file %s", currentName.getOriginalName());

@@ -19,6 +19,9 @@
 #include "render/ColorFilter.h"
 #include "render/Colors.h"
 #include "render/IRenderHandler.h"
+#include "render/ImageLocator.h"
+
+#include <tbb/parallel_for.h>
 
 static const ColorRGBA creatureBlueBorder = { 0, 255, 255, 255 };
 static const ColorRGBA creatureGoldBorder = { 255, 255, 0, 255 };
@@ -230,6 +233,54 @@ void CreatureAnimation::setType(ECreatureAnimType type)
 	speed = speedController(this, type);
 }
 
+/// 一直留着的几组动作，建兵种时就全部备好
+static constexpr std::array residentGroups = { ECreatureAnimType::HOLDING, ECreatureAnimType::MOUSEON, ECreatureAnimType::MOVING,
+	ECreatureAnimType::MOVE_START, ECreatureAnimType::MOVE_END,
+	ECreatureAnimType::TURN_L, ECreatureAnimType::TURN_R };
+
+static ColorRGBA residentOverlay(ECreatureAnimType group)
+{
+	return group == ECreatureAnimType::HOLDING || group == ECreatureAnimType::MOUSEON ? Colors::WHITE_TRUE : Colors::TRANSPARENCY;
+}
+
+/// 多线程读好这几组的每一帧，连镜像、选中描边一起备好（各往 1×1 的画布上画一次）。
+/// 返回值拿着期间，之后 getImage 直接命中缓存
+static std::vector<std::shared_ptr<IImage>> prepareResidentFrames(const std::vector<std::shared_ptr<CAnimation>> & animations)
+{
+	struct Use
+	{
+		ImageLocator locator;
+		ColorRGBA overlay;
+	};
+	// 几组动作可能共用同一张图，正反两面也共用：同一张只交给一个线程
+	std::map<SharedImageLocator, std::vector<Use>> frames;
+	for(const auto group : residentGroups)
+		for(const auto & animation : animations)
+			for(size_t frame = 0; frame < animation->size(size_t(group)); ++frame)
+			{
+				const ImageLocator locator = animation->getImageLocator(frame, size_t(group));
+				frames[locator].push_back({locator, residentOverlay(group)});
+			}
+
+	std::vector<const std::vector<Use> *> tasks;
+	for(const auto & item : frames)
+		tasks.push_back(&item.second);
+
+	std::vector<std::shared_ptr<IImage>> prepared(tasks.size());
+	tbb::parallel_for(size_t(0), tasks.size(), [&](size_t i)
+	{
+		Canvas canvas(Point(1, 1), CanvasScalingPolicy::AUTO);
+		for(const Use & use : *tasks[i])
+		{
+			const auto image = ENGINE->renderHandler().loadImage(use.locator);
+			image->setOverlayColor(use.overlay);
+			canvas.draw(image, Point(0, 0));
+			prepared[i] = image;
+		}
+	});
+	return prepared;
+}
+
 CreatureAnimation::CreatureAnimation(const AnimationPath & name_, TSpeedController controller)
 	: name(name_),
 	  speed(0.1f),
@@ -295,24 +346,23 @@ CreatureAnimation::CreatureAnimation(const AnimationPath & name_, TSpeedControll
 	reverse->verticalFlip();
 
 	// Keep common loops resident; other actions retain a sliding frame window.
-	Canvas preloadCanvas(Point(1, 1), CanvasScalingPolicy::AUTO);
 	const auto preloadStart = std::chrono::steady_clock::now();
-	for (const auto group : { ECreatureAnimType::HOLDING, ECreatureAnimType::MOUSEON, ECreatureAnimType::MOVING,
-		ECreatureAnimType::MOVE_START, ECreatureAnimType::MOVE_END,
-		ECreatureAnimType::TURN_L, ECreatureAnimType::TURN_R })
+	static std::map<AnimationPath, std::weak_ptr<const std::vector<std::shared_ptr<IImage>>>> sharedFrames;
+	static std::mutex sharedFramesMutex;
 	{
-		for (size_t frame = 0; frame < forward->size(size_t(group)); ++frame)
-		{
-			const auto overlay = group == ECreatureAnimType::HOLDING || group == ECreatureAnimType::MOUSEON
-				? Colors::WHITE_TRUE : Colors::TRANSPARENCY;
-			for(const auto & animation : {forward, reverse})
-			{
-				auto image = animation->getImage(frame, size_t(group));
-				image->setOverlayColor(overlay);
-				preloadCanvas.draw(image, Point(0, 0));
-			}
-		}
+		std::lock_guard lock(sharedFramesMutex);
+		residentFrames = sharedFrames[name].lock();
 	}
+	if(!residentFrames)
+	{
+		residentFrames = std::make_shared<const std::vector<std::shared_ptr<IImage>>>(prepareResidentFrames({forward, reverse}));
+		std::lock_guard lock(sharedFramesMutex);
+		sharedFrames[name] = residentFrames;
+	}
+	for (const auto group : residentGroups)
+		for (size_t frame = 0; frame < forward->size(size_t(group)); ++frame)
+			for(const auto & animation : {forward, reverse})
+				animation->getImage(frame, size_t(group))->setOverlayColor(residentOverlay(group));
 
 	logGlobal->debug("Prepared battle animation %s in %.3f ms", name_.getOriginalName(),
 		std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - preloadStart).count());

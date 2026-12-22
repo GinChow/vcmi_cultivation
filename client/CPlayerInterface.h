@@ -254,6 +254,7 @@ public: // public interface for use by client via GAME->interface() access
 	~CPlayerInterface();
 
 private:
+	friend class BattleInterface; // 开战前备图时要用 IgnoreEvents
 	struct IgnoreEvents
 	{
 		CPlayerInterface & owner;

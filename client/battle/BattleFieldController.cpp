@@ -136,7 +136,10 @@ static const std::map<int, int> hexEdgeMaskToFrameIndex =
     { HexMasks::topLeftCorner, 18 }
 };
 
-BattleFieldController::BattleFieldController(BattleInterface & owner):
+/// 平面战场底图的大小（逻辑像素），原版和模组的都一样
+static const Point flatFieldSize(800, 556);
+
+BattleFieldController::BattleFieldController(BattleInterface & owner, bool sceneComing):
 	owner(owner)
 {
 	OBJECT_CONSTRUCTION;
@@ -183,6 +186,7 @@ BattleFieldController::BattleFieldController(BattleInterface & owner):
 	cellReachShade = themedCell("hexReach", cellAttackShade); // 功法射程（P5）
 	cellReachBorder = themedCell("hexReachBorder", cellAttackBorder);
 	cellSpellBorder = themedCell("hexSpellBorder", cellActiveBorder);
+	keepRegionEdges();
 	rangeEdges = loadRegionEdges("Range");
 	attackEdges = loadRegionEdges("Attack");
 	spellEdges = loadRegionEdges("Spell");
@@ -208,22 +212,28 @@ BattleFieldController::BattleFieldController(BattleInterface & owner):
 		if(bfieldType == BattleField::NONE)
 			logGlobal->error("Invalid battlefield returned for current battle");
 		else
-			background = ENGINE->renderHandler().loadImage(bfieldType.getInfo()->graphics, EImageBlitMode::OPAQUE);
+			backgroundPath = bfieldType.getInfo()->graphics;
 	}
 	else
-	{
-		auto backgroundName = owner.siegeController->getBattleBackgroundName();
-		background = ENGINE->renderHandler().loadImage(backgroundName, EImageBlitMode::OPAQUE);
-	}
+		backgroundPath = owner.siegeController->getBattleBackgroundName();
 
-	pos.w = background->width();
-	pos.h = background->height();
+	// 场景铺开后会改成整块屏幕，这里只用来排平面战场的位置
+	const Point fieldSize = sceneComing ? flatFieldSize : backgroundImage()->dimensions();
+	pos.w = fieldSize.x;
+	pos.h = fieldSize.y;
 
 	updateAccessibleHexes();
 	addUsedEvents(LCLICK | SHOW_POPUP | MOVE | TIME | GESTURE);
 }
 
 BattleFieldController::~BattleFieldController() = default;
+
+const std::shared_ptr<IImage> & BattleFieldController::backgroundImage()
+{
+	if(!background)
+		background = ENGINE->renderHandler().loadImage(backgroundPath, EImageBlitMode::OPAQUE);
+	return background;
+}
 
 bool BattleFieldController::enableScene(const ImagePath & battlefield, const Rect & area)
 {
@@ -450,7 +460,7 @@ void BattleFieldController::showBackgroundImage(Canvas & canvas)
 {
 	// 2.5D 场景里地面另画，这一层只有贴在地上的东西
 	if(!scene)
-		canvas.draw(background, Point(0, 0));
+		canvas.draw(backgroundImage(), Point(0, 0));
 
 	owner.obstacleController->showAbsoluteObstacles(canvas);
 	if ( owner.siegeController )
@@ -495,7 +505,7 @@ void BattleFieldController::ensureBackgroundCanvas()
 		return;
 
 	backgroundOnGpu = useGpu;
-	const Point size = scene ? scene->groundCanvas().getRenderArea().dimensions() / ENGINE->screenHandler().getScalingFactor() : background->dimensions();
+	const Point size = scene ? scene->groundCanvas().getRenderArea().dimensions() / ENGINE->screenHandler().getScalingFactor() : backgroundImage()->dimensions();
 
 	// createOffscreenCanvas already picks a render target or a plain surface depending on the backend
 	backgroundWithHexes = std::make_unique<Canvas>(ENGINE->screenHandler().createOffscreenCanvas(size));
@@ -539,7 +549,7 @@ void BattleFieldController::rebuildBackgroundWithHexes()
 	if(scene)
 		backgroundWithHexes->clear(Colors::TRANSPARENCY);
 	else
-		backgroundWithHexes->draw(background, Point(0,0));
+		backgroundWithHexes->draw(backgroundImage(), Point(0,0));
 	owner.obstacleController->showAbsoluteObstacles(*backgroundWithHexes);
 	if(owner.siegeController)
 		owner.siegeController->showAbsoluteObstacles(*backgroundWithHexes);
@@ -699,6 +709,27 @@ void BattleFieldController::rebuildBackgroundWithHexes()
 	if(cellEnemyBorder)
 		for(const auto & hex : enemyHexes)
 			backgroundWithHexes->draw(cellEnemyBorder, hexPositionLocal(hex).topLeft() - Point(2, 2));
+}
+
+void BattleFieldController::keepRegionEdges()
+{
+	// 三百多张小图，每场都要用：头一场多线程读进来，之后一直留着
+	std::vector<ImageLocator> brushes;
+	const std::function<void(const JsonNode &)> collect = [&](const JsonNode & node)
+	{
+		if(node.isString())
+			brushes.emplace_back(ImagePath::fromJson(node), EImageBlitMode::SIMPLE);
+		else if(node.isVector())
+			for(const auto & item : node.Vector())
+				collect(item);
+		else if(node.isStruct())
+			for(const auto & item : node.Struct())
+				collect(item.second);
+	};
+	for(const auto & item : BattleTheme::config()["theme"]["images"].Struct())
+		if(boost::starts_with(item.first, "hex"))
+			collect(item.second);
+	ENGINE->renderHandler().keepImages("battleHexes", brushes);
 }
 
 BattleFieldController::RegionEdgeStyle BattleFieldController::loadRegionEdges(const std::string & kind)
@@ -1467,6 +1498,7 @@ void BattleFieldController::replaceBackground(const ImagePath & image)
 	if(!replacement)
 		return;
 	background = replacement;
+	backgroundPath = image;
 	backgroundNeedsRebuild = true;
 	// 带格子的离屏底图下次画的时候按新图重建（建离屏画布要在界面线程）
 	backgroundWithHexes.reset();

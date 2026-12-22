@@ -47,6 +47,7 @@ class BattleSiegeController;
 class BattleObstacleController;
 class BattleFieldController;
 class BattleRenderer;
+class BattleInfo;
 class BattleWindow;
 class BattleStacksController;
 class BattleActionsController;
@@ -117,6 +118,14 @@ class BattleInterface
 
 	void startBattleMusicAndUnlockInterface();
 public:
+	/// 开战前备好的东西，拿到界面建完为止
+	using PreparedAssets = std::vector<std::shared_ptr<void>>;
+	/// 把这一场要用的图读好。读图时放开界面锁，大地图照常动、只是不收点击；读完再建界面就是一眨眼。
+	/// 必须在网络线程里、拿着界面锁时调用
+	static PreparedAssets prepareAssets(const BattleInfo & battle);
+	/// 正在备图：大地图别停画
+	static bool isPreparing();
+
 	/// copy of initial armies (for result window)
 	const CCreatureSet *army1;
 	const CCreatureSet *army2;

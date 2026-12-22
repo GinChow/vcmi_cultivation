@@ -29,6 +29,9 @@ JsonNode load(const JsonPath & path)
 
 const JsonNode & cached(const std::string & path)
 {
+	// 开战前后台备图时也会来查，和主线程可能撞上
+	static std::recursive_mutex mutex;
+	std::lock_guard lock(mutex);
 	static std::map<std::string, JsonNode> cache;
 	auto it = cache.find(path);
 	if(it == cache.end())

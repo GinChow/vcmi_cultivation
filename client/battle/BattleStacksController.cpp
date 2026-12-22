@@ -118,6 +118,18 @@ static void onAnimationFinished(const CStack *stack, std::weak_ptr<CreatureAnima
 	animation->onAnimationReset += std::bind(&onAnimationFinished, stack, anim);
 }
 
+std::shared_ptr<CAnimation> BattleStacksController::loadActiveUnitMarker()
+{
+	const auto markerPath = AnimationPath::builtin("cultivation/active-unit");
+	if(!CResourceHandler::get()->existsResource(markerPath.addPrefix("SPRITES/").toType<EResType::JSON>()))
+		return nullptr;
+
+	auto marker = ENGINE->renderHandler().loadAnimation(markerPath, EImageBlitMode::SIMPLE);
+	for(size_t frame = 0; frame < marker->size(0); ++frame)
+		marker->getImage(frame, 0);
+	return marker;
+}
+
 BattleStacksController::BattleStacksController(BattleInterface & owner):
 	owner(owner),
 	activeStack(nullptr),
@@ -141,13 +153,7 @@ BattleStacksController::BattleStacksController(BattleInterface & owner):
 	if(!bars["capImage"].isNull())
 		unitCap = ENGINE->renderHandler().loadImage(ImagePath::fromJson(bars["capImage"]), EImageBlitMode::COLORKEY);
 
-	const auto markerPath = AnimationPath::builtin("cultivation/active-unit");
-	if(CResourceHandler::get()->existsResource(markerPath.addPrefix("SPRITES/").toType<EResType::JSON>()))
-	{
-		activeUnitMarker = ENGINE->renderHandler().loadAnimation(markerPath, EImageBlitMode::SIMPLE);
-		for(size_t frame = 0; frame < activeUnitMarker->size(0); ++frame)
-			activeUnitMarker->getImage(frame, 0);
-	}
+	activeUnitMarker = loadActiveUnitMarker();
 
 	std::vector<const CStack*> stacks = owner.getBattle()->battleGetAllStacks(true);
 	for(const CStack * s : stacks)

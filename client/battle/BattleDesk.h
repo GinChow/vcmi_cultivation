@@ -71,7 +71,8 @@ class BattleDeskBackdrop
 
 	ImagePath widePath;
 	ImagePath sepiaPath;
-	std::shared_ptr<IImage> texture;
+	ImagePath texturePath;
+	mutable std::shared_ptr<IImage> texture; ///< 平铺底纹，要画时才读
 	Point wideSize;
 	int sepiaWidth = 0;
 	std::vector<Piece> pieces;       ///< 底图：战场四周几块

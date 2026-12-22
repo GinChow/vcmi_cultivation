@@ -9,6 +9,7 @@
  */
 #include "StdInc.h"
 #include "BattleInterface.h"
+#include "BattleScene.h"
 
 #include "BattleActionsController.h"
 #include "BattleAnimationClasses.h"
@@ -22,6 +23,7 @@
 #include "BattleResultWindow.h"
 #include "BattleSiegeController.h"
 #include "BattleStacksController.h"
+#include "BattleTheme.h"
 #include "BattleWindow.h"
 #include "CreatureAnimation.h"
 
@@ -37,16 +39,23 @@
 #include "render/Canvas.h"
 #include "../windows/CTutorialWindow.h"
 
+#include "../render/CAnimation.h"
+#include "../render/IRenderHandler.h"
+
 #include "../../lib/BattleFieldHandler.h"
+#include "../../lib/ObstacleHandler.h"
 #include "../../lib/CConfigHandler.h"
 #include "../../lib/CStack.h"
 #include "../../lib/CThreadHelper.h"
 #include "../../lib/GameLibrary.h"
 #include "../../lib/TerrainHandler.h"
 #include "../../lib/UnlockGuard.h"
+#include "../../lib/battle/BattleInfo.h"
+#include "../../lib/battle/CObstacleInstance.h"
 #include "../../lib/battle/CPlayerBattleCallback.h"
 #include "../../lib/callback/CCallback.h"
 #include "../../lib/entities/hero/CHero.h"
+#include "../../lib/filesystem/Filesystem.h"
 #include "../../lib/gameState/InfoAboutArmy.h"
 #include "../../lib/mapObjects/CGHeroInstance.h"
 #include "../../lib/mapObjects/CGTownInstance.h"
@@ -107,6 +116,86 @@ BattleInterface::BattleInterface(const BattleID & battleID, const CCreatureSet *
 	windowObject->updateQueue();
 
 	startBattleMusicAndUnlockInterface();
+}
+
+static std::atomic<bool> preparingAssets = false;
+
+bool BattleInterface::isPreparing()
+{
+	return preparingAssets;
+}
+
+/// 战斗界面布局里写到的图和按键，读一遍
+static void prepareLayoutImages(const JsonNode & node, BattleInterface::PreparedAssets & prepared)
+{
+	if(node.isVector())
+		for(const auto & item : node.Vector())
+			prepareLayoutImages(item, prepared);
+	else if(node.isStruct())
+	{
+		for(const auto & item : node.Struct())
+			if(item.first != "wide" && item.first != "keys" && item.first != "logWindow") // 平面战场的大底图、点了才开的窗
+				prepareLayoutImages(item.second, prepared);
+	}
+	else if(node.isString() && node.String().find('/') != std::string::npos)
+	{
+		const auto image = ImagePath::fromJson(node);
+		const auto animation = AnimationPath::fromJson(node);
+		const auto * files = CResourceHandler::get();
+		if(files->existsResource(image.addPrefix("DATA/")) || files->existsResource(image.addPrefix("SPRITES/")))
+			prepared.push_back(ENGINE->renderHandler().loadImage(image, EImageBlitMode::COLORKEY));
+		else if(files->existsResource(animation.addPrefix("SPRITES/")) || files->existsResource(animation.addPrefix("SPRITES/").toType<EResType::JSON>()))
+		{
+			const auto frames = ENGINE->renderHandler().loadAnimation(animation, EImageBlitMode::COLORKEY);
+			for(size_t i = 0; i < frames->size(0); ++i)
+				prepared.push_back(frames->getImage(i));
+		}
+	}
+}
+
+BattleInterface::PreparedAssets BattleInterface::prepareAssets(const BattleInfo & battle)
+{
+	PreparedAssets prepared;
+	if(ENGINE->amIGuiThread() || !GAME->interface())
+		return prepared; // 放开锁也没有别的线程替着画
+
+	const auto start = std::chrono::steady_clock::now();
+	std::set<const CCreature *> creatures;
+	for(const auto & stack : battle.stacks)
+		if(!(stack->initialPosition < 0)) // 箭塔里的射手另说
+			creatures.insert(stack->unitType());
+
+	std::vector<std::string> obstacleImages;
+	std::vector<std::shared_ptr<CObstacleInstance>> obstacles = battle.obstacles;
+	for(const auto & obstacle : obstacles)
+		if(obstacle->obstacleType == CObstacleInstance::USUAL || obstacle->obstacleType == CObstacleInstance::ABSOLUTE_OBSTACLE)
+			obstacleImages.push_back(obstacle->getInfo().animation.getOriginalName());
+	const ImagePath scene = BattleWindow::plannedScene(battle.getDefendedTown(), battle.getBattlefieldType());
+
+	ENGINE->renderHandler().pauseReclaim(true);
+	{
+		CPlayerInterface::IgnoreEvents ignore(*GAME->interface());
+		preparingAssets = true;
+		auto unlockInterface = vstd::makeUnlockGuard(ENGINE->interfaceMutex);
+
+		BattleFieldController::keepRegionEdges();
+		prepareLayoutImages(BattleTheme::config()["desk"], prepared);
+		prepared.push_back(BattleStacksController::loadActiveUnitMarker());
+		BattleScene::prepare(scene, obstacleImages);
+		for(const CCreature * creature : creatures)
+			prepared.push_back(AnimationControls::getAnimation(creature));
+		for(const auto & obstacle : obstacles)
+		{
+			if(obstacle->obstacleType == CObstacleInstance::ABSOLUTE_OBSTACLE)
+				prepared.push_back(ENGINE->renderHandler().loadImage(obstacle->getAnimation().toType<EResType::IMAGE>(), EImageBlitMode::SIMPLE));
+			else
+				prepared.push_back(ENGINE->renderHandler().loadAnimation(obstacle->getAnimation(), EImageBlitMode::SIMPLE)->getImage(0));
+		}
+	}
+	preparingAssets = false;
+	ENGINE->renderHandler().pauseReclaim(false);
+	logGlobal->debug("Prepared battle assets in %.0f ms", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+	return prepared;
 }
 
 bool BattleInterface::isInTacticsMode()

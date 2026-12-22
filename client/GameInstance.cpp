@@ -11,6 +11,7 @@
 #include "GameInstance.h"
 
 #include "CPlayerInterface.h"
+#include "battle/BattleInterface.h"
 #include "CMT.h"
 #include "CServerHandler.h"
 #include "GameEngine.h"
@@ -132,6 +133,10 @@ bool GameInstance::wantsFrameRendered()
 		return true;
 
 	if (!adventureInt || !ENGINE->windows().isTopWindow(adventureInt))
+		return true;
+
+	// 开战前在后台备图：英雄还算在走，但大地图要接着动，别定住
+	if (BattleInterface::isPreparing())
 		return true;
 
 	// between two steps of a walking hero nothing moves, and rendering it only delays the

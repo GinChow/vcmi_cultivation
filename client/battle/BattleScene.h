@@ -27,6 +27,10 @@ class IImage;
 class BattleScene
 {
 public:
+	/// 这块战场（或宗门）有没有配场景
+	static bool exists(const ImagePath & battlefield);
+	/// 开战前把这块战场（或宗门）和这一场的障碍物要用的图都读好；随后 create 同一块战场就不用再读。哪个线程都行
+	static void prepare(const ImagePath & battlefield, const std::vector<std::string> & obstacleImages);
 	/// 有配置、后端画得了网格时返回场景，否则返回空
 	static std::unique_ptr<BattleScene> create(const ImagePath & battlefield, const Point & screenSize);
 
@@ -191,6 +195,9 @@ private:
 
 	BattleScene(const JsonNode & config, const Point & screenSize);
 
+	/// 多线程把这块战场的图都读好，并留在内存里，换别的战场时才放：同一种地形接着打不用重读
+	static std::set<ImagePath> preload(const JsonNode & config, const std::set<ImagePath> & extraMeshes);
+
 	/// 平面第 y 行：屏幕行与缩放倍数
 	void row(float y, float & screenY, float & factor) const;
 	/// 平面坐标里的一块矩形按透视铺开的网格；贴图坐标铺满 0~1（逐格仿射，分得够细就看不出折）。
@@ -235,6 +242,7 @@ private:
 	float backdropScale = 1; ///< 远景按 1067×600 的屏幕配的，别的分辨率等比放大、后缘对齐
 	std::shared_ptr<IImage> contact;
 
+	std::set<ImagePath> meshImages; ///< 按网格画的大图，离场也留着
 	ImagePath groundImage;
 	Rect groundArea;
 	std::vector<Layer> layers;

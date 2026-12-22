@@ -178,8 +178,10 @@ public:
 	bool canDrawMesh() const;
 	void drawMesh(const ImagePath & texture, CanvasMeshBlend blend, const std::vector<CanvasMeshVertex> & vertices, const std::vector<int> & indices, const Point & offset, uint8_t alpha);
 
-	/// 放掉 drawMesh 为某个目录（例如 "Data3x/"）下的图留的贴图，下次再画会重新读。2.5D 战场离场时用，哪个线程调都行
-	static void releaseMeshTextures(const std::string & folder);
+	/// 放掉 drawMesh 为某个目录（例如 "Data3x/"）下的图留的贴图，下次再画会重新读；keep 里的留着。2.5D 战场离场时用，哪个线程调都行
+	static void releaseMeshTextures(const std::string & folder, const std::set<ImagePath> & keep = {});
+	/// 多线程先把 drawMesh 要用的图解好码，第一次画时只剩上传显存。已经在显存里的跳过
+	static void prepareMeshTextures(const std::set<ImagePath> & textures);
 
 	/// 把另一张画布当贴图，按网格铺到本画布上（2026-12-21，2.5D 战场的格子层、影子层，见 BattleScene）。
 	/// image 从透明底画起，颜色已是预乘 alpha；贴图坐标 0~1 对应 image 的整个绘制区。只能画在 GPU 画布上

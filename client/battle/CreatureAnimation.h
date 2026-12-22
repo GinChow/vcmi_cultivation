@@ -72,6 +72,8 @@ private:
 	AnimationPath name;
 
 	/// animation for rendering stack in default orientation - facing right
+	/// 常驻动作的每一帧（备好的）。同一种兵的几队共用一份，后来的不用再备
+	std::shared_ptr<const std::vector<std::shared_ptr<IImage>>> residentFrames;
 	std::shared_ptr<CAnimation> forward;
 
 	/// animation that has all its frames flipped for rendering stack facing left

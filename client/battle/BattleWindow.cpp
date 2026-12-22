@@ -19,6 +19,7 @@
 #include "BattleInterface.h"
 #include "BattleLogScroll.h"
 #include "BattleLogWindow.h"
+#include "BattleScene.h"
 #include "BattleSiegeController.h"
 #include "BattleStacksController.h"
 #include "HeroInfoWindow.h"
@@ -160,7 +161,7 @@ BattleWindow::BattleWindow(BattleInterface & Owner)
 		owner.console = console;
 	}
 
-	owner.fieldController.reset( new BattleFieldController(owner));
+	owner.fieldController.reset( new BattleFieldController(owner, !plannedScene(owner.getBattle()->battleGetDefendedTown(), owner.getBattle()->battleGetBattlefieldType()).empty()));
 	owner.fieldController->createHeroes();
 
 	// 整案模式的书案、悬停说明、卷轴战报、书案上的按钮要在战场之后建，画的时候才盖在战场上
@@ -186,6 +187,25 @@ BattleWindow::BattleWindow(BattleInterface & Owner)
 
 BattleWindow::~BattleWindow() = default;
 
+ImagePath BattleWindow::plannedScene(const CGTownInstance * town, const BattleField & battlefield)
+{
+	// 只有整案模式的布局给 2.5D 场景留了位置
+	static const bool hasDesk = !JsonNode(JsonPath::builtin("config/widgets/BattleWindow2.json"))["desk"].isNull();
+	if(!hasDesk || !ENGINE->screenHandler().isGpuRenderingEnabled())
+		return ImagePath();
+
+	// 守的是修仙宗门：换成那一派的宗门场景（没建大阵的也用，只是没有光幕）
+	const auto sectScene = BattleSiegeController::sceneName(town);
+	if(BattleScene::exists(sectScene))
+		return sectScene;
+
+	const bool siege = town && town->fortificationsLevel().wallsHealth > 0;
+	if(!siege && battlefield != BattleField::NONE && BattleScene::exists(battlefield.getInfo()->graphics))
+		return battlefield.getInfo()->graphics;
+
+	return ImagePath();
+}
+
 void BattleWindow::createDesk()
 {
 	OBJECT_CONSTRUCTION;
@@ -201,18 +221,12 @@ void BattleWindow::createDesk()
 	field->pos.h = screen.y - deskHeight - fieldAt.y;
 
 	// 2.5D 场景：战场控件铺满书案以上的整块屏幕，格子按相机投影（没配场景的战场返回 false，照旧）
-	bool sceneEnabled = false;
 	const Rect sceneArea(0, 0, screen.x, screen.y - deskHeight);
-	// 守的是修仙宗门：换成那一派的宗门场景（没建大阵的也用，只是没有光幕）
-	if(const auto sectScene = BattleSiegeController::sceneName(owner.getBattle()->battleGetDefendedTown()); !sectScene.empty())
-		sceneEnabled = field->enableScene(sectScene, sceneArea);
-	if(!sceneEnabled && !owner.siegeController)
-		if(const auto battlefield = owner.getBattle()->battleGetBattlefieldType(); battlefield != BattleField::NONE)
-			sceneEnabled = field->enableScene(battlefield.getInfo()->graphics, sceneArea);
+	const bool sceneEnabled = field->enableScene(plannedScene(owner.getBattle()->battleGetDefendedTown(), owner.getBattle()->battleGetBattlefieldType()), sceneArea);
 
-	// 宽幅底图：按这块战场的底图名在 "wide" 表里找（攻城、原版地形没有，平铺底纹）
+	// 宽幅底图：按这块战场的底图名在 "wide" 表里找（攻城、原版地形没有，平铺底纹）。2.5D 场景自己铺满屏幕，用不着
 	JsonNode wide;
-	if(!owner.siegeController)
+	if(!sceneEnabled && !owner.siegeController)
 	{
 		const auto battlefield = owner.getBattle()->battleGetBattlefieldType();
 		if(battlefield != BattleField::NONE)

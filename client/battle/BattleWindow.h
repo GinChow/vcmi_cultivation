@@ -144,6 +144,8 @@ public:
 
 	/// 整案模式（书案底栏、卷轴战报）
 	bool isDeskMode() const { return deskMode; }
+	/// 这一场要用的 2.5D 场景名，用不了就是空。town 是守的城（野战为空）
+	static ImagePath plannedScene(const CGTownInstance * town, const BattleField & battlefield);
 	/// 一句战报转成字：整案模式交给卷轴按配色上色，否则原样
 	std::string formatBattleLog(const MetaString & line) const;
 	/// 打开整份战报大窗口（点卷轴画心、点底部说明栏都走这里）：整案模式开青金大窗口（desk.logWindow），否则原版

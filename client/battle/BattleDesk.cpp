@@ -145,7 +145,7 @@ void mapEdge(int s0, int sw, int t0, int tw, bool nearEnd, int & outS0, int & ou
 
 BattleDeskBackdrop::BattleDeskBackdrop(const JsonNode & wide, const ImagePath & fallbackTexture, const Rect & field, const Point & screen)
 {
-	texture = ENGINE->renderHandler().loadImage(fallbackTexture, EImageBlitMode::OPAQUE);
+	texturePath = fallbackTexture;
 
 	if(wide.isNull())
 		return;
@@ -266,6 +266,8 @@ void BattleDeskBackdrop::paint(Canvas & to, const Rect & clip) const
 {
 	if(!hasWide() || !ENGINE->screenHandler().isGpuRenderingEnabled())
 	{
+		if(!texture)
+			texture = ENGINE->renderHandler().loadImage(texturePath, EImageBlitMode::OPAQUE);
 		Canvas area(to, clip);
 		area.fillTexture(texture);
 	}

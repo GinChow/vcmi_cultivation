@@ -15,6 +15,7 @@
 #include "lib/CConfigHandler.h"
 
 #include <SDL3_mixer/SDL_mixer.h>
+#include <future>
 
 class CMusicHandler;
 
@@ -34,6 +35,13 @@ class MusicEntry : boost::noncopyable
 	bool fromStart;
 	bool playing;
 
+	/// 在后台读着的曲子（prepare），轮到播放时取用；没有就是空
+	std::shared_future<MIX_Audio *> prepared;
+	AudioPath preparedName;
+
+	/// 只读文件，不碰成员以外的东西，哪个线程都行
+	static MIX_Audio * loadAudio(MIX_Mixer * mixer, const AudioPath & name);
+	static AudioPath resolveName(const AudioPath & musicURI);
 	void load(const AudioPath & musicURI);
 	bool playTrack(int fadeInMs, int startPositionMs);
 
@@ -45,6 +53,8 @@ public:
 	bool isTrack(const AudioPath & trackName);
 	bool isPlaying() const;
 
+	/// 选好曲子，在后台读。排在上一首后面等它淡出时用，轮到播放就不占主线程
+	void prepare();
 	bool play();
 	bool stop(int fade_ms = 0);
 };

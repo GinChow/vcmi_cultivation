@@ -57,28 +57,53 @@ void SDLImageOptimizer::optimizeSurface(SDL_Surface * formatSourceSurface)
 	}
 	else
 	{
-		// hoisted out of the loop, resolving the format for every pixel is not free
 		const SDL_PixelFormatDetails * format = CSDL_Ext::getFormat(surf);
 
-		for (int y = 0; y < surf->h; ++y)
+		if (format->Amask == 0)
 		{
-			for (int x = 0; x < surf->w; ++x)
+			// 没有透明通道：整张都算有内容
+			left = 0;
+			top = 0;
+			right = surf->w - 1;
+			bottom = surf->h - 1;
+		}
+		else if (format->bytes_per_pixel == 4)
+		{
+			// 只要外框：每行从两头往里找，碰到第一个不透明的像素就停，中间不用看
+			for (int y = 0; y < surf->h; ++y)
 			{
-				// getPixel resolves the format for every pixel, which is a locked lookup in SDL
-				const uint32_t pixel = format->bytes_per_pixel == 4
-					? *reinterpret_cast<const uint32_t *>(static_cast<const uint8_t *>(surf->pixels) + y * surf->pitch + x * 4)
-					: CSDL_Ext::getPixel(surf, x, y);
+				const auto * row = reinterpret_cast<const uint32_t *>(static_cast<const uint8_t *>(surf->pixels) + static_cast<size_t>(y) * surf->pitch);
 
-				uint8_t alpha;
-				SDL_GetRGBA(pixel, format, nullptr, nullptr, nullptr, nullptr, &alpha);
+				int first = 0;
+				while (first < surf->w && (row[first] & format->Amask) == 0)
+					++first;
 
-				if (alpha != SDL_ALPHA_TRANSPARENT)
+				if (first == surf->w)
+					continue;
+
+				int last = surf->w - 1;
+				while (last > right && (row[last] & format->Amask) == 0)
+					--last;
+
+				top = std::min(top, y);
+				bottom = y;
+				left = std::min(left, first);
+				right = std::max(right, last);
+			}
+		}
+		else
+		{
+			for (int y = 0; y < surf->h; ++y)
+			{
+				for (int x = 0; x < surf->w; ++x)
 				{
-					// opaque
-					top = std::min(top, y);
-					left = std::min(left, x);
-					right = std::max(right, x);
-					bottom = std::max(bottom, y);
+					if ((CSDL_Ext::getPixel(surf, x, y) & format->Amask) != 0)
+					{
+						top = std::min(top, y);
+						left = std::min(left, x);
+						right = std::max(right, x);
+						bottom = std::max(bottom, y);
+					}
 				}
 			}
 		}

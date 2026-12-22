@@ -64,6 +64,16 @@ class RenderHandler final : public IRenderHandler
 
 	std::vector<std::shared_ptr<ScalableImageShared>> paletteShiftedFrames;
 
+	/// 有几处正在界面锁外备图（pauseReclaim）
+	std::atomic<int> reclaimPauses = 0;
+
+	/// keepImages 留着的图，按组名
+	std::map<std::string, std::vector<std::shared_ptr<ScalableImageShared>>> keptImages;
+	std::mutex keptImagesMutex;
+
+	/// 补全定位："deffile.def:0:5" 这种写法拆开，没指定倍数的用界面倍数
+	ImageLocator resolveLocator(const ImageLocator & locator) const;
+
 	std::shared_ptr<ISharedImage> loadImageFromFileUncached(const ImageLocator & locator);
 
 	ImageLocator getLocatorForAnimationFrame(const AnimationPath & path, int frame, int group, int scaling, EImageBlitMode mode);
@@ -76,6 +86,8 @@ public:
 
 	uint32_t getPlaceholderDrawCount() const override;
 	void reclaimEvictedAssets() override;
+	void pauseReclaim(bool pause) override;
+	void keepImages(const std::string & group, const std::vector<ImageLocator> & locators) override;
 
 	RenderHandler();
 	~RenderHandler();

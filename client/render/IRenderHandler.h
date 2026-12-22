@@ -63,4 +63,10 @@ public:
 	/// Hands assets the memory cache gave up back what they can rebuild. Rendering thread only,
 	/// since freeing an image touches the same data a draw would read.
 	virtual void reclaimEvictedAssets() {}
+	/// 别的线程在界面锁外读图、备图期间先不回收，免得主线程正好在放同一张图的数据。开始时必须拿着界面锁；可以套着用
+	virtual void pauseReclaim(bool pause) {}
+
+	/// 多线程把一批图读进内存，并以 group 为名一直留着（内存缓存清不掉），到同名的下一批来替换为止。
+	/// 之后按同样的定位去取就直接命中。不支持的后端什么都不做，调用方照旧一张张读
+	virtual void keepImages(const std::string & group, const std::vector<ImageLocator> & locators) {}
 };

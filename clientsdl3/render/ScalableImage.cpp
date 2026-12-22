@@ -437,9 +437,9 @@ bool ScalableImageShared::drawTexture(SDL_Renderer * renderer, const Point & des
 		});
 }
 
-void ScalableImageShared::setPermanent()
+void ScalableImageShared::setPermanent(bool on)
 {
-	permanent = true;
+	permanent = on;
 }
 
 void ScalableImageShared::releaseMemory()

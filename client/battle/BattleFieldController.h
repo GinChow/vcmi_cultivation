@@ -29,7 +29,10 @@ class BattleFieldController : public CIntObject
 {
 	BattleInterface & owner;
 
+	/// 平面战场的底图。2.5D 场景用不着它，所以真要画时才读（见 backgroundImage）
+	ImagePath backgroundPath;
 	std::shared_ptr<IImage> background;
+	const std::shared_ptr<IImage> & backgroundImage();
 	std::shared_ptr<IImage> cellBorder;
 	std::shared_ptr<IImage> cellActiveBorder;
 	std::shared_ptr<IImage> cellUnitMovementHighlight;
@@ -192,7 +195,10 @@ class BattleFieldController : public CIntObject
 	bool receiveEvent(const Point & position, int eventType) const override;
 
 public:
-	BattleFieldController(BattleInterface & owner);
+	/// 把格子的笔墨图一次读好并留在内存里
+	static void keepRegionEdges();
+	/// sceneComing：随后会换上 2.5D 场景，平面底图先不读
+	BattleFieldController(BattleInterface & owner, bool sceneComing);
 	~BattleFieldController();
 
 	/// 这块战场配了 2.5D 场景就启用（见 BattleScene::create），战场控件改成铺满 area；没配时返回 false，照旧画平面战场

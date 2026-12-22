@@ -187,7 +187,11 @@ void Canvas::drawMesh(const ImagePath &, CanvasMeshBlend, const std::vector<Canv
 {
 }
 
-void Canvas::releaseMeshTextures(const std::string &)
+void Canvas::releaseMeshTextures(const std::string &, const std::set<ImagePath> &)
+{
+}
+
+void Canvas::prepareMeshTextures(const std::set<ImagePath> &)
 {
 }
 

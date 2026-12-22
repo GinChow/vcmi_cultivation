@@ -128,7 +128,9 @@ public:
 	/// 贴图按路径在显存里留一份，平滑取样。SDL2 版不支持，调用方照旧画逐帧动画
 	bool canDrawMesh() const;
 	void drawMesh(const ImagePath & texture, CanvasMeshBlend blend, const std::vector<CanvasMeshVertex> & vertices, const std::vector<int> & indices, const Point & offset, uint8_t alpha);
-	static void releaseMeshTextures(const std::string & folder);
+	static void releaseMeshTextures(const std::string & folder, const std::set<ImagePath> & keep = {});
+	/// 多线程先把 drawMesh 要用的图解好码，第一次画时只剩上传显存。已经在显存里的跳过
+	static void prepareMeshTextures(const std::set<ImagePath> & textures);
 
 	/// 2.5D 战场（见 BattleScene）用的两个函数，SDL2 版画不了网格，场景不会启用，这里只是空桩
 	void drawCanvasMesh(const Canvas & image, const std::vector<CanvasMeshVertex> & vertices, const std::vector<int> & indices, const Point & offset, uint8_t alpha);
