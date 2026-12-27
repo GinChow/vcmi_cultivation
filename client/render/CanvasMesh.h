@@ -42,6 +42,8 @@ struct CanvasImageTransform
 	float yy = 1;
 	float y0 = 0;
 	bool silhouette = false; ///< 只画本体的黑色剪影（投影用）
+	/// 图里自带的影子层照画（大地图立牌透视，2026-12-22）。战场立牌另把影子投到地面上，所以默认不画
+	bool keepShadow = false;
 };
 
 /// 2.5D 战场最后一遍光影着色器的参数（Canvas::drawLit），屏幕逻辑坐标

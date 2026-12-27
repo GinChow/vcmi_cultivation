@@ -231,6 +231,7 @@ bool prepare(LightResources & own, SDL_Renderer * renderer, SDL_Texture * scene)
 		width = std::max(1, (width + 1) / 2);
 		height = std::max(1, (height + 1) / 2);
 		level = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, width, height);
+		GpuResources::get().noteTextureCreated(level, TextureStatCategory::BATTLE);
 		if(!level)
 		{
 			own.unavailable = true;

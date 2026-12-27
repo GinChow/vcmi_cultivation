@@ -44,6 +44,9 @@ public:
 	/// layer 为 OCCLUDER、RELIEF 时画的是部件在遮挡遮罩、起伏层上的剪影，形状与本体上的是同一步
 	void draw(Canvas & target, const Rect & area, uint32_t step, uint32_t seed, uint8_t alpha, CanvasMeshBlend layer = CanvasMeshBlend::NORMAL);
 
+	/// 部件图集的路径（预读用，2026-12-22）
+	const ImagePath & atlasPath() const { return atlas; }
+
 private:
 	enum class Kind : uint8_t
 	{

@@ -25,6 +25,8 @@
 
 namespace xbrz
 {
+/// 小内存设备（2026-12-27）：false 时不建 64 MB 的颜色距离查找表，改为每次现算（放大慢约三成）。要在第一次放大前设
+void setDistanceTableAllowed(bool allowed);
 /*
 -------------------------------------------------------------------------
 | xBRZ: "Scale by rules" - high quality image upscaling filter by Zenju |

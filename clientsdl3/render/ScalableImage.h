@@ -90,6 +90,12 @@ class ScalableImageShared final : public ICacheableAsset, public std::enable_sha
 	/// If set, releaseMemory() keeps everything
 	std::atomic<bool> permanent = false;
 
+public:
+	/// 诊断：累计被缓存放掉多少次、放掉后又被画到而重建多少次
+	static std::atomic<int64_t> releasedTotal;
+	static std::atomic<int64_t> rebuiltTotal;
+private:
+
 	std::shared_ptr<const ISharedImage> loadOrGenerateImage(EImageBlitMode mode, int8_t scalingFactor, PlayerColor color, ImageType upscalingSource) const;
 
 	/// Picks the variant matching the requested flips, generating it on first use
@@ -105,6 +111,22 @@ class ScalableImageShared final : public ICacheableAsset, public std::enable_sha
 	bool anyVariantLoading(int scalingFactor, const ScalableImageParameters & parameters, bool overlayVisible) const;
 
 	void loadScaledImages(int8_t scalingFactor, PlayerColor color);
+
+public:
+	/// 各层读哪种模式的图（loadScaledImages 和预读共用一张表，2026-12-22）
+	static std::optional<EImageBlitMode> bodyModeFor(EImageBlitMode layer);
+	static std::optional<EImageBlitMode> shadowModeFor(EImageBlitMode layer);
+	static std::optional<EImageBlitMode> overlayModeFor(EImageBlitMode layer);
+	/// 读某一档放大图、高清图时交给 RenderHandler::loadScaledImage 的定位，与真读时拼得一模一样（预读区按它对号）
+	static ImageLocator makeLoadingLocator(const SharedImageLocator & base, EImageBlitMode mode, int8_t scalingFactor, PlayerColor color);
+	static ImageLocator makeDetailLocator(const SharedImageLocator & base, EImageBlitMode mode, int8_t scalingFactor);
+	/// 预读：loadScaledImages / loadDetailImages 头一次会读哪几张
+	static std::vector<ImageLocator> plannedScaledLocators(const SharedImageLocator & base, int8_t scalingFactor);
+	static std::vector<ImageLocator> plannedDetailLocators(const SharedImageLocator & base, int8_t scalingFactor);
+	/// 预读：下次画这一档时还要不要读放大图 / 高清图。只在渲染线程上调（和画图读写的是同一些成员）
+	bool needsScaledImages(int8_t scalingFactor) const;
+	bool needsDetailImages(int8_t scalingFactor) const;
+private:
 	/// 第一次画到比界面倍数更细的画布上时，读高清的本体、玩家旗（没有文件就留空）。影子本来就虚，不另做高清
 	void loadDetailImages(int8_t scalingFactor);
 

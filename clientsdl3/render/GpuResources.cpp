@@ -69,6 +69,67 @@ SDL_Texture * GpuResources::acquireUploadTexture(const Point & size)
 	return uploadTexture;
 }
 
+static const char * statProperty = "vcmi.stat";
+
+namespace
+{
+struct TextureStatTag
+{
+	GpuResources * owner;
+	int category;
+	int64_t bytes;
+};
+
+void SDLCALL releaseTextureStat(void *, void * value)
+{
+	auto * tag = static_cast<TextureStatTag *>(value);
+	tag->owner->forgetTexture(tag->category, tag->bytes);
+	delete tag;
+}
+}
+
+void GpuResources::noteTextureCreated(SDL_Texture * texture, TextureStatCategory category)
+{
+	if(!texture)
+		return;
+
+	float width = 0;
+	float height = 0;
+	SDL_GetTextureSize(texture, &width, &height);
+	const int64_t bytes = static_cast<int64_t>(width) * static_cast<int64_t>(height) * 4;
+
+	// 诊断：整屏一类的大贴图逐张记下尺寸
+	static const bool logBig = std::getenv("VCMI_MEMSTATS") != nullptr;
+	if(logBig && category != TextureStatCategory::IMAGE && category != TextureStatCategory::SMOOTH && category != TextureStatCategory::MESH && bytes >= 4 * 1024 * 1024)
+		logGlobal->info("MEMSTATS texture cat=%d %dx%d %.1f MB", static_cast<int>(category), static_cast<int>(width), static_cast<int>(height), bytes / 1048576.0);
+
+	// 挂在贴图属性上：贴图销毁时属性跟着销毁，回调扣回（直接 SDL_DestroyTexture 的也算得上）
+	auto * tag = new TextureStatTag{this, static_cast<int>(category), bytes};
+	statCount[static_cast<size_t>(category)] += 1;
+	statBytes[static_cast<size_t>(category)] += bytes;
+	if(!SDL_SetPointerPropertyWithCleanup(SDL_GetTextureProperties(texture), statProperty, tag, releaseTextureStat, nullptr))
+	{
+		// 设不上时 SDL 已经调过清理回调，账已扣回
+	}
+}
+
+void GpuResources::forgetTexture(int category, int64_t bytes)
+{
+	statCount[static_cast<size_t>(category)] -= 1;
+	statBytes[static_cast<size_t>(category)] -= bytes;
+}
+
+std::pair<int64_t, int64_t> GpuResources::textureStats(TextureStatCategory category) const
+{
+	return {statCount[static_cast<size_t>(category)].load(), statBytes[static_cast<size_t>(category)].load()};
+}
+
+size_t GpuResources::pendingTextureCount()
+{
+	std::lock_guard lock(pendingTextureMutex);
+	return pendingTextureDestruction.size();
+}
+
 void GpuResources::destroyTextureDeferred(SDL_Texture * texture)
 {
 	if(!texture)
@@ -85,7 +146,9 @@ size_t GpuResources::processPendingTextureDestruction()
 	const size_t destroyed = pendingTextureDestruction.size();
 
 	for(SDL_Texture * texture : pendingTextureDestruction)
+	{
 		SDL_DestroyTexture(texture);
+	}
 
 	pendingTextureDestruction.clear();
 

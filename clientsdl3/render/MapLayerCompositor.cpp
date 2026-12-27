@@ -8,12 +8,16 @@
  *
  */
 #include "StdInc.h"
+#include "GpuResources.h"
 #include "MapLayerCompositor.h"
 
 #include "SDL_Extensions.h"
 #include "Canvas.h"
+#include "GameEngine.h"
+#include "render/IRenderHandler.h"
 
 #include "lib/CConfigHandler.h"
+#include "lib/filesystem/Filesystem.h"
 
 #include <SDL3/SDL.h>
 #include <SDL3_image/SDL_image.h>
@@ -69,6 +73,9 @@ struct Params
 	float4 riverFlow;      // 河水流动：x 水纹顺流走过多少图块（已按一周期取模）；y 水纹层在河道纹理里的上边（像素，左边同河带）；z 流速（图块/秒，0 为没有水纹层）；
 	                       // w 坐标场第二层（最近的另一条河）在河道纹理里的左边（像素，上边为 0），0 为没有第二层
 	float4 guard;          // 野怪的警戒圈：xy 野怪那一格左上角的地图坐标；z 3×3 里染哪些格（第 (dy + 1) × 3 + (dx + 1) 位）；w 浓淡，0 为不画
+	float4 parallax;       // 立牌透视（2026-12-22）：x 俯仰 t（0 为不透视）；y 地图视图半高 H（图块）；z 地面纵向压扁 s；w 物件四层是不是屏幕空间的（1 是）
+	float4 parallaxCenter; // xy：镜头，即地图视图正中的地图坐标
+	float4 objectMap;      // 物件四层是屏幕空间时：xy 左上角在缓存窗口坐标里的位置（图块，相对 world.xy）；zw 横竖各盖多少图块
 };
 
 struct main0_in
@@ -95,6 +102,29 @@ static inline float2 windowToUV(float2 position, float2 slots, float2 slotOrigin
 	float2 clamped = clamp(position, float2(0.001), slots - 0.001);
 	float2 uv = (clamped + slotOrigin) / slots;
 	return uv - floor(uv);
+}
+
+// 立牌透视（2026-12-22，见 MapParallax.h）：地面上一点的窗口坐标 → 物件四层的坐标。
+// 物件四层是屏幕空间时按透视投到屏幕上；否则它们与地面同一排布，原样返回
+static inline float2 groundToObject(float2 rel, constant Params & P)
+{
+	if(P.parallax.w < 0.5)
+		return rel;
+	float2 q = P.world.xy + rel - P.parallaxCenter.xy;
+	float k = 1.0 / (1.0 - P.parallax.x * P.parallax.z * q.y / P.parallax.y);
+	return P.parallaxCenter.xy + float2(k * q.x, k * P.parallax.z * q.y) - P.world.xy - P.objectMap.xy;
+}
+
+// 倒影在物件四层里的取样点。q 是按地面算出的镜像点、axis 是镜面（岸）所在的行、rel 是这一点，都是窗口坐标。
+// 物件四层是屏幕空间时，立着的物件在屏幕上按 k 竖着放、地面按 k·s 压扁，所以改在屏幕上按岸线翻转：
+// 岸线投到屏幕上，这一点在它下方多远，镜像点就在它上方多远（再加上按地面算的水波错动）
+static inline float2 mirrorToObject(float2 q, float2 rel, float axis, constant Params & P)
+{
+	if(P.parallax.w < 0.5)
+		return q;
+	float2 shore = groundToObject(float2(q.x, axis), P);
+	float2 here = groundToObject(float2(q.x, rel.y), P);
+	return float2(shore.x, 2.0 * shore.y - here.y + (q.y - (2.0 * axis - rel.y)));
 }
 
 // ---- 风场摇摆（2026-11-17） ----
@@ -1317,13 +1347,22 @@ constant float seaTexPxPerTile = 128.0;
 constant float2 seaTexSize = float2(768.0, 512.0); // 四张都是这么大，tools/sea_detail.py 的 SIZE
 
 // 一张浪纹第 lvl 级在 uv（以这张浪纹的周期为单位）处的值；index 是第几张（0~3），sizePx 是原尺寸的宽高
+// 图集相对原尺寸的倍数（2026-12-27）：小内存档图集长宽减半，格子四周环绕边（原尺寸 8 像素）跟着传进来，按它换算上面这些像素常数
+static inline float atlasScale(constant Params & P)
+{
+	return P.atlas.w / 8.0;
+}
+
 static inline float3 seaTexel(texture2d<float> atlasTex, sampler atlasSmp, constant Params & P, int index, float2 sizePx, int lvl, float2 uv)
 {
-	float x = seaTexPad;
+	float s = atlasScale(P);
+	float pad = seaTexPad * s;
+	float2 size = sizePx * s;
+	float x = pad;
 	for(int k = 0; k < lvl; ++k)
-		x += sizePx.x / float(1 << k) + 2.0 * seaTexPad;
-	float2 origin = float2(float(index % 2) * 2.0, 10.0 + float(index / 2)) * P.atlas.z + float2(x, seaTexPad);
-	return atlasTex.sample(atlasSmp, (origin + fract(uv) * (sizePx / float(1 << lvl))) / P.atlas.xy, level(0.0)).rgb;
+		x += size.x / float(1 << k) + 2.0 * pad;
+	float2 origin = float2(float(index % 2) * 2.0, 10.0 + float(index / 2)) * P.atlas.z + float2(x, pad);
+	return atlasTex.sample(atlasSmp, (origin + fract(uv) * (size / float(1 << lvl))) / P.atlas.xy, level(0.0)).rgb;
 }
 
 // 六边形随机铺贴（同 hexMaterial），格子按地图坐标排、几张浪纹共用：三个顶点各给一个随机错位（图块），权重按到顶点的距离
@@ -1896,6 +1935,30 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 	float2 rel = windowPosition(uv, slots, slotOrigin);
 	float2 world = P.world.xy + rel;
 
+	// 立牌透视（2026-12-22）：缓存仍按平铺贴到屏幕上，所以这时的 rel、world 是“屏幕上这一点按平铺算”的坐标。
+	// 物件四层是屏幕空间的，按它直接取（orel 等）；地面类各层按透视反算出这一点下面是地图哪一点，再按反算的坐标取
+	float2 orel = rel;          // 物件四层（物件、摇摆、风场遮罩、起伏）与光照图的取样坐标
+	float2 oslots = slots;
+	float2 oorigin = slotOrigin;
+	float2 ouv = uv;
+	float2 oworld = P.world.xy; // 物件四层坐标 0 处的地图坐标：叶片抖动的相位按它跟着地图走
+	if(P.parallax.w > 0.5)
+	{
+		orel = rel - P.objectMap.xy;
+		oslots = max(P.objectMap.zw, float2(0.01));
+		oorigin = float2(0.0);
+		ouv = windowToUV(orel, oslots, oorigin);
+		oworld = P.world.xy + P.objectMap.xy;
+	}
+	if(P.parallax.x > 0.0)
+	{
+		float2 p = world - P.parallaxCenter.xy;
+		float k = 1.0 + P.parallax.x * p.y / P.parallax.y;
+		world = P.parallaxCenter.xy + float2(p.x, p.y / P.parallax.z) / k;
+		rel = world - P.world.xy;
+		uv = windowToUV(rel, slots, slotOrigin);
+	}
+
 	// 世界之外是装裱的绫和隔水边框（MapRendererBorder），不带天气和光照特效，在世界边界上齐齐收住（2026-11-20）。
 	// 各种场按地图坐标取样、地图外夹到边缘的值：边上是岩浆、沼泽时，熔岩红光、热浪、瘴气会铺满整片绫
 	float2 beyondWorld = max(-world, world - max(P.misc.zw, float2(1.0)));
@@ -2332,7 +2395,7 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 			float2 seaPos = world + ripple * (0.035 + 0.035 * deep) * seaWarp;
 			float2 flowing = seaPos + float2(0.185, 0.046) * t;
 			// 输出一像素对应原尺寸几个纹素（log2）：缩放 32、界面 200% 时一图块 64 像素，取缩小一半那级
-			float lod = clamp(log2(seaTexPxPerTile * screenPixel), 0.0, 2.0);
+			float lod = clamp(log2(seaTexPxPerTile * atlasScale(P) * screenPixel), 0.0, 2.0);
 			seaInkGain = inkSeaLine * mix(1.0, inkSeaLineBlur, saturate(lod));
 			// 几张之间不交叉淡化：两层淡墨线叠在一起就成了一团（2026-12-07 实机）。按不流动的低频噪声把分界扭一扭，分界附近窄窄地换过去
 			float4 jitter = noiseTex.sample(noiseSmp, world * 0.37 + float2(0.61, 0.27)) - 0.5;
@@ -2468,20 +2531,21 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 			float mirrorY = axis - dist;
 			float sway = (ripple.x * 0.09 + sin((P.world.y + mirrorY) * 15.0 + t * 2.3) * 0.012) * (0.35 + dist) * mix(1.0, 0.5, lakeShare);
 			float2 q = float2(rel.x + sway, mirrorY + ripple.y * 0.03);
+			float2 qo = mirrorToObject(q, rel, axis, P); // 在物件四层里的镜像点
 			// 竖向取两点平均，倒影略软，不像贴上去的硬图。树木的倒影也随风摆（只按镜像点自己的权重挪一步，够用）
 			float4 r = float4(0.0);
 			for(int k = 0; k < 2; ++k)
 			{
-				float2 qk = q - float2(0.0, 0.04 * float(k));
-				float2 quv = windowToUV(qk, slots, slotOrigin);
+				float2 qk = qo - float2(0.0, 0.04 * float(k));
+				float2 quv = windowToUV(qk, oslots, oorigin);
 				float4 qm = windTex.sample(windSmp, quv);
-				float4 qTree = qm.b > 0.002 ? swayTex.sample(swaySmp, windowToUV(qk - windShift * windWeight(qm), slots, slotOrigin)) : float4(0.0);
+				float4 qTree = qm.b > 0.002 ? swayTex.sample(swaySmp, windowToUV(qk - windShift * windWeight(qm), oslots, oorigin)) : float4(0.0);
 				r += 0.5 * stackObjects(objectTex.sample(objectSmp, quv), qTree, qm.a);
 			}
 			float body = smoothstep(0.45, 0.9, r.a); // 半透明的阴影不倒映，只要物件本体
 			float fade = pow(1.0 - smoothstep(0.0, 2.6, dist), 1.3);
 			// 镜像位置落到窗口上边之外时，缓存里没有那里的物件：在边上渐隐、出界不画
-			fade *= smoothstep(0.0, 0.5, q.y);
+			fade *= smoothstep(0.0, 0.5, qo.y);
 			float strength = body * fade * mix(1.0, seaReflect, seaShare);
 			// 倒影所在处先把水面的白浪压平一些，否则倒影淹没在碎白浪里看不出来
 			fx = mix(fx, calm, strength * 0.35);
@@ -2676,7 +2740,7 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 		{
 			for(int k = 1; k <= 8; ++k)
 			{
-				float2 probeUV = windowToUV(rel - float2(0.0, 0.4 * float(k)), slots, slotOrigin);
+				float2 probeUV = windowToUV(groundToObject(rel, P) - float2(0.0, 0.4 * float(k)), oslots, oorigin);
 				uprightAbove = max(uprightAbove, max(objectTex.sample(objectSmp, probeUV).a, windTex.sample(windSmp, probeUV).b));
 			}
 		}
@@ -2713,18 +2777,19 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 				// 再加一道细密的横纹抖动（相位按地图坐标，滚动时不跳）。离镜面越远晃得越厉害
 				float sway = (riverStrip.ripple * 0.8 + sin((axis - dist) * 15.0 + t * 2.3) * 0.01) * (0.4 + dist);
 				float2 q = float2(rel.x + sway, rel.y - 2.0 * dist + riverStrip.ripple * 0.12);
+				float2 qo = mirrorToObject(q, rel, axis - P.world.y, P); // 在物件四层里的镜像点
 				// 竖向取两点平均，倒影略软；树木的倒影也随风摆（同水面倒影）
 				float4 mirrored = float4(0.0);
 				for(int k = 0; k < 2; ++k)
 				{
-					float2 qk = q - float2(0.0, 0.04 * float(k));
-					float2 quv = windowToUV(qk, slots, slotOrigin);
+					float2 qk = qo - float2(0.0, 0.04 * float(k));
+					float2 quv = windowToUV(qk, oslots, oorigin);
 					float4 qm = windTex.sample(windSmp, quv);
-					float4 qTree = qm.b > 0.002 ? swayTex.sample(swaySmp, windowToUV(qk - windShift * windWeight(qm), slots, slotOrigin)) : float4(0.0);
+					float4 qTree = qm.b > 0.002 ? swayTex.sample(swaySmp, windowToUV(qk - windShift * windWeight(qm), oslots, oorigin)) : float4(0.0);
 					mirrored += 0.5 * stackObjects(objectTex.sample(objectSmp, quv), qTree, qm.a);
 				}
 				float body = smoothstep(0.45, 0.9, mirrored.a); // 半透明的阴影不倒映，只要物件本体
-				float fade = pow(1.0 - smoothstep(0.0, riverReflectReach, dist), 1.3) * smoothstep(0.0, 0.5, q.y);
+				float fade = pow(1.0 - smoothstep(0.0, riverReflectReach, dist), 1.3) * smoothstep(0.0, 0.5, qo.y);
 				float strength = riverReflect * body * fade * riverStrip.water;
 				// 倒影偏暗、带一点水色；水纹照旧压在上面（倒影只盖六成），水面还是在流
 				float3 reflected = mirrored.rgb / max(mirrored.a, 0.001);
@@ -2747,13 +2812,13 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 	world = worldTrue;
 
 	// 物件层、摇摆层、覆盖层都是画在透明底上的，颜色已是预乘 alpha
-	float4 objects = objectTex.sample(objectSmp, uv);
+	float4 objects = objectTex.sample(objectSmp, ouv);
 	// 起伏层：最上面那件物件表面的法线和高度。树被吹离原位时改取它原位处的值
-	float4 relief = reliefTex.sample(reliefSmp, uv);
+	float4 relief = reliefTex.sample(reliefSmp, ouv);
 
 	// 风场摇摆。附近（本点，或上风方向一个满摆幅处）有摇摆物件才算
-	float4 m0 = windTex.sample(windSmp, uv);
-	float4 lead = windTex.sample(windSmp, windowToUV(rel - windShift, slots, slotOrigin));
+	float4 m0 = windTex.sample(windSmp, ouv);
+	float4 lead = windTex.sample(windSmp, windowToUV(orel - windShift, oslots, oorigin));
 	float treeShare = 0.0;  // 这一点看得见的颜色有多少来自摇摆层（树、灌木、花丛）
 	float treeCover = 0.0;  // 这一点的摇摆层有多不透明，不管前面有没有东西盖住
 	float4 treeRelief = float4(0.0); // 那棵树原位处的起伏
@@ -2767,17 +2832,17 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 		// 退而用甲的第一步——那里落在树外就是透明，露出后面的东西，落在树内就近似拉伸一下，不会开洞
 		float tolerance = 0.75 * pixel;
 
-		float2 firstA = rel - windShift * windWeight(m0);
-		float4 mA = windTex.sample(windSmp, windowToUV(firstA, slots, slotOrigin));
-		float2 sA = rel - windShift * windWeight(mA);
-		mA = windTex.sample(windSmp, windowToUV(sA, slots, slotOrigin));
-		bool solvedA = length(sA + windShift * windWeight(mA) - rel) < tolerance;
+		float2 firstA = orel - windShift * windWeight(m0);
+		float4 mA = windTex.sample(windSmp, windowToUV(firstA, oslots, oorigin));
+		float2 sA = orel - windShift * windWeight(mA);
+		mA = windTex.sample(windSmp, windowToUV(sA, oslots, oorigin));
+		bool solvedA = length(sA + windShift * windWeight(mA) - orel) < tolerance;
 
-		float2 sB = rel - windShift * windWeight(lead);
-		float4 mB = windTex.sample(windSmp, windowToUV(sB, slots, slotOrigin));
-		sB = rel - windShift * windWeight(mB);
-		mB = windTex.sample(windSmp, windowToUV(sB, slots, slotOrigin));
-		bool solvedB = mB.b > 0.02 && length(sB + windShift * windWeight(mB) - rel) < tolerance;
+		float2 sB = orel - windShift * windWeight(lead);
+		float4 mB = windTex.sample(windSmp, windowToUV(sB, oslots, oorigin));
+		sB = orel - windShift * windWeight(mB);
+		mB = windTex.sample(windSmp, windowToUV(sB, oslots, oorigin));
+		bool solvedB = mB.b > 0.02 && length(sB + windShift * windWeight(mB) - orel) < tolerance;
 
 		float2 source = solvedB ? sB : (solvedA ? sA : firstA);
 		float4 sourceMask = solvedB ? mB : mA;
@@ -2786,7 +2851,7 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 		// 相位按树上那一点（source，不是屏幕上这一点）取：树被吹弯时叶簇带着自己的相位走，不会滑过相位场而翻腾。
 		// 相位只用粗噪声（R、G），一簇之内几乎同相，叶簇之间平滑错开（见 leafFlutter 的说明）
 		float leaf = sourceMask.g / max(sourceMask.b, 0.02);
-		float2 leafWorld = (P.world.xy + source) * leafPhaseScale;
+		float2 leafWorld = (oworld + source) * leafPhaseScale;
 		float phaseX = noiseTex.sample(noiseSmp, leafWorld + float2(0.13, 0.71)).g * 6.283;
 		float phaseY = noiseTex.sample(noiseSmp, leafWorld + float2(0.58, 0.22)).r * 6.283;
 		float flick = t * (9.0 * leafFlutterRate) + phaseX;
@@ -2795,7 +2860,7 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 		// 叶簇摆动（2026-12-09 用户：树叶和树干的摆动幅度应该不一样）：树冠里的叶子在整体弯曲之外各自再摆，
 		// 比树干快（3.4、5.3 rad/s 对整体 2.5、4.1），以顺风方向为主、略带横摆；树干、树根处遮罩 G 为 0，只随整体弯。
 		// 相位按树上原位取粗噪声、每图块 leafSwayScale：一个树冠大致同相，相邻的树明显错开（梯度见 leafSway 的说明）
-		float2 crownWorld = (P.world.xy + source) * leafSwayScale;
+		float2 crownWorld = (oworld + source) * leafSwayScale;
 		float swayPhase = noiseTex.sample(noiseSmp, crownWorld + float2(0.71, 0.29)).g * 6.283;
 		float crossPhase = noiseTex.sample(noiseSmp, crownWorld + float2(0.19, 0.83)).r * 6.283;
 		float along = sin(t * 3.4 + swayPhase) * 0.65 + sin(t * 5.3 + swayPhase * 1.6) * 0.35;
@@ -2805,7 +2870,7 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 			* (leafSway * leaf * (0.3 + 0.7 * wind.strength) * P.misc.y);
 
 		float2 shown = source + flutter - leafShift;
-		float4 tree = swayTex.sample(swaySmp, windowToUV(shown, slots, slotOrigin));
+		float4 tree = swayTex.sample(swaySmp, windowToUV(shown, oslots, oorigin));
 		tree.rgb *= 1.0 + leaf * wind.strength * leafShimmer * (0.5 + 0.5 * sin(flick)) * P.misc.y;
 
 		objects = stackObjects(objects, tree, m0.a);
@@ -2815,7 +2880,7 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 		treeCover = tree.a;
 		if(treeShare > 0.002)
 		{
-			float2 shownUV = windowToUV(shown, slots, slotOrigin);
+			float2 shownUV = windowToUV(shown, oslots, oorigin);
 			treeRelief = reliefTex.sample(reliefSmp, shownUV);
 			float4 shownMask = windTex.sample(windSmp, shownUV);
 			treeFront = shownMask.a;
@@ -2831,7 +2896,7 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 
 	// 2D 打光：物件按法线重新打光、加边缘光（平地不变）
 	// 建筑、英雄压在树、山上的轮廓处先把两边拆开，各按各的算、按占几成混（见 splitReliefEdge）
-	ReliefEdge edge = splitReliefEdge(relief, m0.a, treeCover, rel, pixel, slots, slotOrigin, reliefTex, reliefSmp);
+	ReliefEdge edge = splitReliefEdge(relief, m0.a, treeCover, orel, pixel, oslots, oorigin, reliefTex, reliefSmp);
 	treeRelief = withoutFront(treeRelief, treeFront);
 	float covered = edge.share > 0.0 ? edge.share : 1.0; // 下面的记号在这一点占几成
 	Relief surface = decodeRelief(mix(edge.natural, treeRelief, saturate(treeShare / max(1.0 - edge.share, 0.05))));
@@ -2875,7 +2940,7 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 		surface.height = mix(surface.height, buildingHeight, building);
 		if(P.misc.y > 0.001)
 		{
-			float side = buildingSide(rel, slots, slotOrigin, reliefTex, reliefSmp);
+			float side = buildingSide(orel, oslots, oorigin, reliefTex, reliefSmp);
 			float3 toned = matchBuildingTone(objects.rgb / max(objects.a, 0.001)) * objects.a;
 			float shadeHeight = buildingHeight * mix(1.0, buildingCastFootScale, castsMark(relief));
 			objects.rgb = mix(objects.rgb, shadeBuilding(toned, side, shadeHeight, color, sunlit, P), building * P.misc.y);
@@ -2898,7 +2963,7 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 	// 英雄影子盖在建筑上的地方仍算建筑里面（underMark）
 	if(P.misc.y > 0.001)
 	{
-		float foot = lightTex.sample(lightSmp, windowToUV(rel, slots, slotOrigin)).g;
+		float foot = lightTex.sample(lightSmp, windowToUV(orel, oslots, oorigin)).g;
 		if(foot > 0.002)
 		{
 			float room = (1.0 - max(mark, underMark(relief))) * buildingProbe(relief).y * inWorld;
@@ -2911,14 +2976,14 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 	// 再用一层细噪声把影子打散成深浅不一的斑驳（树冠透光），不再是一整块平涂的直边长条（2026-11-17 用户反馈雪地树影假）
 	float4 nShadow = noiseTex.sample(noiseSmp, world * 0.21 + float2(0.17, 0.53));
 	float2 shadowWarp = (nShadow.rg - 0.5) * 0.3;
-	float sunShadow = lightTex.sample(lightSmp, windowToUV(rel + shadowWarp, slots, slotOrigin)).r * P.shade.w * P.misc.y;
+	float sunShadow = lightTex.sample(lightSmp, windowToUV(orel + shadowWarp, oslots, oorigin)).r * P.shade.w * P.misc.y;
 	sunShadow *= 0.72 + 0.28 * smoothstep(0.15, 0.85, noiseTex.sample(noiseSmp, world * 0.7).b);
 	// 大块云影里没有直射阳光，长投影也就淡了
 	sunShadow *= sunlit;
 	color *= mix(float3(1.0), P.shade.rgb * 0.6, sunShadow);
 	// 建筑的实时投影（光照图 B）：实心的影子，不像树影那样打散成斑驳（那是树冠透光），边也只弯一点；
 	// 落在会投影的建筑自己身上的只留一部分（建筑要比地面亮、跳出来）
-	float castShadow = lightTex.sample(lightSmp, windowToUV(rel + shadowWarp * buildingCastWarp, slots, slotOrigin)).b * P.shade.w * P.misc.y * sunlit;
+	float castShadow = lightTex.sample(lightSmp, windowToUV(orel + shadowWarp * buildingCastWarp, oslots, oorigin)).b * P.shade.w * P.misc.y * sunlit;
 	castShadow *= mix(1.0, buildingCastShade, building * castsMark(relief));
 	color *= mix(float3(1.0), P.shade.rgb * buildingCastDark, castShadow);
 
@@ -3299,6 +3364,8 @@ struct Params
 	float4 sun;    // xyz：指向太阳的方向（屏幕坐标：x 右、y 上、z 朝镜头）；w：天黑的程度
 	float4 grade;  // rgb：整幅画面的时段色调；w：夜里颜色褪掉多少
 	float4 style;  // x：地下（1）还是地上（0）
+	float4 parallax;       // 立牌透视（见主着色器）：x 俯仰 t（0 为不透视）；y 地图视图半高 H（图块）；z 地面纵向压扁 s
+	float4 parallaxCenter; // xy：镜头，即地图视图正中的地图坐标
 };
 
 struct main0_in
@@ -3406,8 +3473,19 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 	texture2d<float> noiseTex [[texture(2)]], sampler noiseSmp [[sampler(2)]])
 {
 	main0_out out;
-	float4 over = overlayTex.sample(overlaySmp, in.uv);
 	float2 world = P.world.xy + windowPosition(in.uv, P.cache.zw, P.world.zw);
+	float2 overUV = in.uv;
+	// 立牌透视：覆盖层（路径、原版迷雾）贴在地面上，按透视反算出这一点下面的地面再取；云雾也按那一点的地图坐标算
+	if(P.parallax.x > 0.0)
+	{
+		float2 p = world - P.parallaxCenter.xy;
+		float k = 1.0 + P.parallax.x * p.y / P.parallax.y;
+		world = P.parallaxCenter.xy + float2(p.x, p.y / P.parallax.z) / k;
+		float2 clamped = clamp(world - P.world.xy, float2(0.001), P.cache.zw - 0.001);
+		float2 wrapped = (clamped + P.world.zw) / P.cache.zw;
+		overUV = wrapped - floor(wrapped);
+	}
+	float4 over = overlayTex.sample(overlaySmp, overUV);
 	float2 size = P.misc.zw;
 	float t = P.misc.x;
 
@@ -4030,6 +4108,9 @@ struct MapUniforms
 	float riverStrip[4];
 	float riverFlow[4];
 	float guard[4];
+	float parallax[4];
+	float parallaxCenter[4];
+	float objectMap[4];
 };
 
 /// 与长投影预处理着色器的 Params 一一对应
@@ -4049,6 +4130,8 @@ struct FogUniforms
 	float sun[4];
 	float grade[4];
 	float style[4];
+	float parallax[4];
+	float parallaxCenter[4];
 };
 
 /// 云雾着色器：主纹理（覆盖层）加云雾场、噪声
@@ -4282,7 +4365,28 @@ std::vector<uint8_t> generateNoisePixels()
 	return pixels;
 }
 
-/// 屏幕中心的地图坐标（云层视差用）：第一块区域正是可见窗口左上角图块所在的那一块，从它的屏幕位置推算
+/// 屏幕上一个图块多少像素（屏幕像素，含缩放倍数）
+float tilePixelsOnScreen(const MapLayerCompositor::Inputs & inputs, const std::vector<PresentedRegion> & regions, float cacheWidth)
+{
+	if(inputs.projection.tilePixels > 0.0f)
+		return inputs.projection.tilePixels;
+	if(regions.empty() || regions.front().source.w <= 0 || inputs.slots.x <= 0)
+		return 32.0f;
+	return static_cast<float>(regions.front().target.w) / static_cast<float>(regions.front().source.w) * cacheWidth / static_cast<float>(inputs.slots.x);
+}
+
+/// worldOrigin 那一格的左上角按平铺落在屏幕上的位置（屏幕像素）。不透视时它就是第一块区域的左上角；
+/// 立牌透视时缓存比屏幕大，那一格在屏幕外，由地图缓存算好传来（见 MapProjection）
+std::array<float, 2> mapOriginOnScreen(const MapLayerCompositor::Inputs & inputs, const std::vector<PresentedRegion> & regions)
+{
+	if(inputs.projection.tilePixels > 0.0f)
+		return {inputs.projection.originX, inputs.projection.originY};
+	if(regions.empty())
+		return {0.0f, 0.0f};
+	return {static_cast<float>(regions.front().target.x), static_cast<float>(regions.front().target.y)};
+}
+
+/// 屏幕中心的地图坐标（云层视差用），按平铺从各区域在屏幕上合起来的中心推算
 std::array<float, 2> screenCenterTile(const MapLayerCompositor::Inputs & inputs, const std::vector<PresentedRegion> & regions, float cacheWidth)
 {
 	std::array<float, 2> center = {static_cast<float>(inputs.worldOrigin.x), static_cast<float>(inputs.worldOrigin.y)};
@@ -4292,20 +4396,53 @@ std::array<float, 2> screenCenterTile(const MapLayerCompositor::Inputs & inputs,
 	Rect bounds = regions.front().target;
 	for(const PresentedRegion & region : regions)
 		bounds = bounds.include(region.target);
-	const float cachePerScreen = static_cast<float>(regions.front().source.w) / static_cast<float>(regions.front().target.w);
-	const float tileSize = cacheWidth / static_cast<float>(inputs.slots.x);
-	const Point offset = bounds.center() - regions.front().target.topLeft();
-	center[0] += static_cast<float>(offset.x) * cachePerScreen / tileSize;
-	center[1] += static_cast<float>(offset.y) * cachePerScreen / tileSize;
+	const auto origin = mapOriginOnScreen(inputs, regions);
+	const float tilePixels = tilePixelsOnScreen(inputs, regions, cacheWidth);
+	center[0] += (static_cast<float>(bounds.center().x) - origin[0]) / tilePixels;
+	center[1] += (static_cast<float>(bounds.center().y) - origin[1]) / tilePixels;
 	return center;
 }
 
-/// 屏幕上一个图块多少像素（屏幕像素，含缩放倍数）
-float tilePixelsOnScreen(const MapLayerCompositor::Inputs & inputs, const std::vector<PresentedRegion> & regions, float cacheWidth)
+/// 物件四层在屏幕上怎么摆（补物件细节用）：左上角（屏幕像素）、一个图块多少像素、横竖几格、环形存放的起点、左上角的地图坐标
+struct ObjectLayerPlacement
 {
-	if(regions.empty() || regions.front().source.w <= 0 || inputs.slots.x <= 0)
-		return 32.0f;
-	return static_cast<float>(regions.front().target.w) / static_cast<float>(regions.front().source.w) * cacheWidth / static_cast<float>(inputs.slots.x);
+	float x = 0.0f;
+	float y = 0.0f;
+	float tilePixels = 32.0f;
+	float tilesX = 1.0f;
+	float tilesY = 1.0f;
+	float slotX = 0.0f;
+	float slotY = 0.0f;
+	float worldX = 0.0f;
+	float worldY = 0.0f;
+};
+
+ObjectLayerPlacement objectLayerPlacement(const MapLayerCompositor::Inputs & inputs, const std::vector<PresentedRegion> & regions, float cacheWidth)
+{
+	ObjectLayerPlacement placement;
+	const auto origin = mapOriginOnScreen(inputs, regions);
+	placement.tilePixels = tilePixelsOnScreen(inputs, regions, cacheWidth);
+	const MapProjection & projection = inputs.projection;
+	if(projection.cards)
+	{
+		// 立牌透视：物件四层与地图视图同大、不环形存放
+		placement.x = origin[0] + projection.objectOriginX * placement.tilePixels;
+		placement.y = origin[1] + projection.objectOriginY * placement.tilePixels;
+		placement.tilesX = projection.objectTilesX;
+		placement.tilesY = projection.objectTilesY;
+		placement.worldX = static_cast<float>(inputs.worldOrigin.x) + projection.objectOriginX;
+		placement.worldY = static_cast<float>(inputs.worldOrigin.y) + projection.objectOriginY;
+		return placement;
+	}
+	placement.x = origin[0];
+	placement.y = origin[1];
+	placement.tilesX = static_cast<float>(inputs.slots.x);
+	placement.tilesY = static_cast<float>(inputs.slots.y);
+	placement.slotX = static_cast<float>(inputs.slotOrigin.x);
+	placement.slotY = static_cast<float>(inputs.slotOrigin.y);
+	placement.worldX = static_cast<float>(inputs.worldOrigin.x);
+	placement.worldY = static_cast<float>(inputs.worldOrigin.y);
+	return placement;
 }
 
 SDL_GPUDevice * deviceOf(SDL_Renderer * renderer)
@@ -4459,6 +4596,7 @@ bool MapLayerCompositor::ensureShaderResources(SDL_Renderer * renderer)
 	clampSampler = SDL_CreateGPUSampler(device, &samplerInfo);
 
 	noise = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, noiseSize, noiseSize);
+	GpuResources::get().noteTextureCreated(noise, TextureStatCategory::COMPOSITOR);
 	if(noise)
 	{
 		const std::vector<uint8_t> pixels = generateNoisePixels();
@@ -4509,6 +4647,7 @@ bool MapLayerCompositor::ensureMaskLevels(SDL_Renderer * renderer, SDL_Texture *
 	{
 		size = Point(std::max(1, size.x / 2), std::max(1, size.y / 2));
 		level = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, size.x, size.y);
+		GpuResources::get().noteTextureCreated(level, TextureStatCategory::COMPOSITOR);
 		if(!level)
 		{
 			logGlobal->error("Failed to create a %dx%d water mask level: %s", size.x, size.y, SDL_GetError());
@@ -4557,6 +4696,7 @@ bool MapLayerCompositor::ensureReliefLevels(SDL_Renderer * renderer, SDL_Texture
 	auto create = [&](const Point & size)
 	{
 		SDL_Texture * texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, size.x, size.y);
+		GpuResources::get().noteTextureCreated(texture, TextureStatCategory::COMPOSITOR);
 		if(texture)
 		{
 			SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_NONE);
@@ -4744,10 +4884,12 @@ void MapLayerCompositor::renderLightMap(SDL_Renderer * renderer, const Inputs & 
 	ShadowUniforms uniforms = {};
 	uniforms.cache[0] = width;
 	uniforms.cache[1] = height;
-	uniforms.cache[2] = static_cast<float>(inputs.slots.x);
-	uniforms.cache[3] = static_cast<float>(inputs.slots.y);
-	uniforms.window[0] = static_cast<float>(inputs.slotOrigin.x);
-	uniforms.window[1] = static_cast<float>(inputs.slotOrigin.y);
+	// 起伏层在立牌透视时是屏幕空间的（与地图视图同大、不环形存放）
+	const bool cards = inputs.projection.cards;
+	uniforms.cache[2] = cards ? inputs.projection.objectTilesX : static_cast<float>(inputs.slots.x);
+	uniforms.cache[3] = cards ? inputs.projection.objectTilesY : static_cast<float>(inputs.slots.y);
+	uniforms.window[0] = cards ? 0.0f : static_cast<float>(inputs.slotOrigin.x);
+	uniforms.window[1] = cards ? 0.0f : static_cast<float>(inputs.slotOrigin.y);
 	uniforms.window[2] = reliefHeightRange;
 	uniforms.sun[0] = sun.shadow[0];
 	uniforms.sun[1] = sun.shadow[1];
@@ -4936,9 +5078,13 @@ bool MapLayerCompositor::ensurePostResources(SDL_Renderer * renderer, const Inpu
 		const Point nearSize((size.x + 3) / 4, (size.y + 3) / 4);
 		const Point farSize((nearSize.x + 3) / 4, (nearSize.y + 3) / 4);
 		frameTexture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, size.x, size.y);
+		GpuResources::get().noteTextureCreated(frameTexture, TextureStatCategory::COMPOSITOR);
 		fitTexture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, size.x, size.y);
+		GpuResources::get().noteTextureCreated(fitTexture, TextureStatCategory::COMPOSITOR);
 		bloomLevels[0] = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, nearSize.x, nearSize.y);
+		GpuResources::get().noteTextureCreated(bloomLevels[0], TextureStatCategory::COMPOSITOR);
 		bloomLevels[1] = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, farSize.x, farSize.y);
+		GpuResources::get().noteTextureCreated(bloomLevels[1], TextureStatCategory::COMPOSITOR);
 		if(!frameTexture || !fitTexture || !bloomLevels[0] || !bloomLevels[1])
 		{
 			logGlobal->error("Failed to create the %dx%d map frame for post-processing: %s - drawing the map without it", size.x, size.y, SDL_GetError());
@@ -5061,10 +5207,11 @@ void MapLayerCompositor::renderFrame(SDL_Renderer * renderer, const Inputs & inp
 		SDL_GetTextureSize(inputs.ground, &cacheWidth, &cacheHeight);
 		const float scaleX = static_cast<float>(frameSize.x) / static_cast<float>(frameLogicalSize.x);
 		const float scaleY = static_cast<float>(frameSize.y) / static_cast<float>(frameLogicalSize.y);
+		const ObjectLayerPlacement objects = objectLayerPlacement(inputs, regions, cacheWidth);
 		const FitUniforms fit = {
 			{static_cast<float>(frameSize.x), static_cast<float>(frameSize.y), 0.0f, 0.0f},
-			{static_cast<float>(regions.front().target.x) * scaleX, static_cast<float>(regions.front().target.y) * scaleY, tilePixelsOnScreen(inputs, regions, cacheWidth) * scaleX, 0.0f},
-			{static_cast<float>(inputs.slots.x), static_cast<float>(inputs.slots.y), static_cast<float>(inputs.slotOrigin.x), static_cast<float>(inputs.slotOrigin.y)},
+			{objects.x * scaleX, objects.y * scaleY, objects.tilePixels * scaleX, 0.0f},
+			{objects.tilesX, objects.tilesY, objects.slotX, objects.slotY},
 			{detailStrength, tunedValue("detailFalloff", 0.3f), tunedValue("detailGain", 1.25f), tunedValue("detailShrink", 0.00015f)},
 			{tunedValue("detailSureFrom", 0.6f), tunedValue("detailSureTo", 0.95f), 0.0f, 0.0f}
 		};
@@ -5103,23 +5250,24 @@ void MapLayerCompositor::drawPost(SDL_Renderer * renderer, const Inputs & inputs
 	uniforms.bounds[1] = static_cast<float>(frameView.y) * scaleY;
 	uniforms.bounds[2] = static_cast<float>(frameView.w) * scaleX;
 	uniforms.bounds[3] = static_cast<float>(frameView.h) * scaleY;
-	// 地图坐标到离屏图：第一块区域就是可见窗口左上角图块起的那一片（与 MapParticles 的换算相同）
-	uniforms.map[0] = static_cast<float>(regions.front().target.x) * scaleX;
-	uniforms.map[1] = static_cast<float>(regions.front().target.y) * scaleY;
-	uniforms.map[2] = tilePixelsOnScreen(inputs, regions, cacheWidth) * scaleX;
+	// 地图坐标到离屏图：物件四层的左上角在哪、一格多少像素（不透视时就是可见窗口左上角图块起的那一片，与 MapParticles 的换算相同）
+	const ObjectLayerPlacement objects = objectLayerPlacement(inputs, regions, cacheWidth);
+	uniforms.map[0] = objects.x * scaleX;
+	uniforms.map[1] = objects.y * scaleY;
+	uniforms.map[2] = objects.tilePixels * scaleX;
 	uniforms.map[3] = farWidth;
-	uniforms.world[0] = static_cast<float>(inputs.worldOrigin.x);
-	uniforms.world[1] = static_cast<float>(inputs.worldOrigin.y);
+	uniforms.world[0] = objects.worldX;
+	uniforms.world[1] = objects.worldY;
 	uniforms.world[2] = farHeight;
 	uniforms.world[3] = sun.night;
 	uniforms.tune[0] = tunedValue("bloomStrength", bloomStrength);
 	uniforms.tune[1] = tunedValue("gradeStrength", gradeStrength);
 	uniforms.tune[2] = tunedValue("paperStrength", paperStrength);
 	uniforms.tune[3] = tunedValue("frameStrength", frameStrength);
-	uniforms.cache[0] = static_cast<float>(inputs.slots.x);
-	uniforms.cache[1] = static_cast<float>(inputs.slots.y);
-	uniforms.cache[2] = static_cast<float>(inputs.slotOrigin.x);
-	uniforms.cache[3] = static_cast<float>(inputs.slotOrigin.y);
+	uniforms.cache[0] = objects.tilesX;
+	uniforms.cache[1] = objects.tilesY;
+	uniforms.cache[2] = objects.slotX;
+	uniforms.cache[3] = objects.slotY;
 	uniforms.detail[0] = detailStrength;
 
 	SDL_SetTextureBlendMode(frameTexture, SDL_BLENDMODE_NONE);
@@ -5140,6 +5288,7 @@ bool MapLayerCompositor::ensureHighlightWork(SDL_Renderer * renderer, const Poin
 	for(SDL_Texture *& work : highlightWork)
 	{
 		work = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, size.x, size.y);
+		GpuResources::get().noteTextureCreated(work, TextureStatCategory::COMPOSITOR);
 		if(!work)
 		{
 			logGlobal->error("Failed to create the %dx%d map highlight work texture: %s", size.x, size.y, SDL_GetError());
@@ -5178,11 +5327,12 @@ void MapLayerCompositor::drawHighlight(SDL_Renderer * renderer, const Inputs & i
 	float cacheHeight = 0;
 	SDL_GetTextureSize(inputs.ground, &cacheWidth, &cacheHeight);
 	const float tilePixels = tilePixelsOnScreen(inputs, regions, cacheWidth);
-	const PresentedRegion & first = regions.front();
+	const auto origin = mapOriginOnScreen(inputs, regions);
 
+	// 立牌透视时 highlight 的位置、大小已由地图缓存换算成按平铺摆放的等效值（见 MapViewCache::updateHighlight）
 	SDL_FRect to;
-	to.x = static_cast<float>(first.target.x) + (highlight.x - static_cast<float>(inputs.worldOrigin.x)) * tilePixels;
-	to.y = static_cast<float>(first.target.y) + (highlight.y - static_cast<float>(inputs.worldOrigin.y)) * tilePixels;
+	to.x = origin[0] + (highlight.x - static_cast<float>(inputs.worldOrigin.x)) * tilePixels;
+	to.y = origin[1] + (highlight.y - static_cast<float>(inputs.worldOrigin.y)) * tilePixels;
 	to.w = highlight.width * tilePixels;
 	to.h = highlight.height * tilePixels;
 
@@ -5371,6 +5521,7 @@ bool MapLayerCompositor::ensureRiverTexture(SDL_Renderer * renderer)
 	if(riverTexture)
 		SDL_DestroyTexture(riverTexture);
 	riverTexture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, size.x, size.y);
+	GpuResources::get().noteTextureCreated(riverTexture, TextureStatCategory::COMPOSITOR);
 	// 新纹理可能分到旧纹理的地址，绑着旧纹理的渲染状态必须重建
 	inputsForgotten = true;
 	if(!riverTexture)
@@ -5441,7 +5592,7 @@ void MapLayerCompositor::setObjectEffects(const MapObjectEffects & newEffects)
 
 void MapLayerCompositor::setTerrainMaterials(const std::vector<uint8_t> & png)
 {
-	materialsPng = png;
+	materialsPng = std::make_shared<const std::vector<uint8_t>>(png);
 	materialsDirty = true;
 	startMaterialsDecoding();
 }
@@ -5472,13 +5623,13 @@ void MapLayerCompositor::startMaterialsDecoding()
 	if(materialsDecoding.valid())
 		SDL_DestroySurface(materialsDecoding.get());
 
-	if(materialsPng.empty())
+	if(!materialsPng || materialsPng->empty())
 		return;
 
-	// 后台线程拿自己的一份字节，主线程之后改 materialsPng 也不影响它
+	// 后台线程共用这份字节（只读）：主线程之后换掉、放掉 materialsPng 也不影响它
 	materialsDecoding = std::async(std::launch::async, [png = materialsPng]()
 	{
-		return decodeMaterialsPng(png);
+		return decodeMaterialsPng(*png);
 	});
 }
 
@@ -5486,7 +5637,17 @@ SDL_Surface * MapLayerCompositor::takeDecodedMaterials()
 {
 	if(materialsDecoding.valid())
 		return materialsDecoding.get();
-	return decodeMaterialsPng(materialsPng);
+	if(!materialsPng)
+	{
+		// 字节已经放掉了（纹理建好过，现在换了渲染器要重建）：再从文件读一次
+		const ResourcePath atlasPath("DATA/MAPMATERIALS", EResType::IMAGE);
+		if(!CResourceHandler::get()->existsResource(atlasPath))
+			return nullptr;
+		auto [data, size] = CResourceHandler::get()->load(atlasPath)->readAll();
+		const std::vector<uint8_t> png(data.get(), data.get() + size);
+		return decodeMaterialsPng(png);
+	}
+	return decodeMaterialsPng(*materialsPng);
 }
 
 bool MapLayerCompositor::ensureMaterialAtlas(SDL_Renderer * renderer)
@@ -5502,6 +5663,7 @@ bool MapLayerCompositor::ensureMaterialAtlas(SDL_Renderer * renderer)
 	inputsForgotten = true; // 新纹理可能分到旧纹理的地址
 
 	SDL_Surface * decoded = takeDecodedMaterials();
+	materialAtlasScale = 1.0f;
 
 	// 图集必须是 4 列 × 8~20 行的正方形格子（第 9、10 行和第 13~20 行是特殊地面的材质，第 11、12 行是海面，都可以没有）
 	const int atlasRows = decoded && decoded->w >= materialsPerSet ? decoded->h / (decoded->w / materialsPerSet) : 0;
@@ -5513,9 +5675,21 @@ bool MapLayerCompositor::ensureMaterialAtlas(SDL_Renderer * renderer)
 		decoded = nullptr;
 	}
 
+	// 小内存档（2026-12-27）：图集长宽各减半，显卡上 180 MB → 45 MB。着色器按传进去的图集尺寸、格子大小取样，不用改
+	if(decoded && ENGINE->renderHandler().lowMemoryTier() && decoded->w / materialsPerSet % 2 == 0)
+	{
+		if(SDL_Surface * half = SDL_ScaleSurface(decoded, decoded->w / 2, decoded->h / 2, SDL_SCALEMODE_LINEAR))
+		{
+			SDL_DestroySurface(decoded);
+			decoded = half;
+			materialAtlasScale = 0.5f;
+		}
+	}
+
 	if(decoded)
 	{
 		materialAtlas = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, decoded->w, decoded->h);
+		GpuResources::get().noteTextureCreated(materialAtlas, TextureStatCategory::COMPOSITOR);
 		if(materialAtlas)
 		{
 			SDL_UpdateTexture(materialAtlas, nullptr, decoded->pixels, decoded->pitch);
@@ -5545,6 +5719,8 @@ bool MapLayerCompositor::ensureMaterialAtlas(SDL_Renderer * renderer)
 			}
 			materialsLoaded = true;
 			logGlobal->info("Adventure map terrain materials ready (%dx%d)", decoded->w, decoded->h);
+			// 纹理建好了，PNG 字节不再留着
+			materialsPng.reset();
 		}
 		SDL_DestroySurface(decoded);
 	}
@@ -5553,6 +5729,7 @@ bool MapLayerCompositor::ensureMaterialAtlas(SDL_Renderer * renderer)
 	{
 		// 占位：着色器照样绑一张纹理，地表材质强度为 0
 		materialAtlas = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, 1, 1);
+		GpuResources::get().noteTextureCreated(materialAtlas, TextureStatCategory::COMPOSITOR);
 		const uint8_t pixel[4] = {0, 0, 0, 0};
 		if(materialAtlas)
 			SDL_UpdateTexture(materialAtlas, nullptr, pixel, 4);
@@ -5628,6 +5805,7 @@ bool MapLayerCompositor::ensureFieldTexture(SDL_Renderer * renderer, TileField &
 		if(field.texture)
 			SDL_DestroyTexture(field.texture);
 		field.texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, size.x, size.y);
+		GpuResources::get().noteTextureCreated(field.texture, TextureStatCategory::COMPOSITOR);
 		if(!field.texture)
 		{
 			logGlobal->error("Failed to create the %dx%d %s texture: %s", size.x, size.y, name, SDL_GetError());
@@ -5812,6 +5990,12 @@ void MapLayerCompositor::drawOverlay(SDL_Renderer * renderer, const Inputs & inp
 		uniforms.sun[3] = sun.night;
 		uniforms.grade[3] = sun.desaturate;
 		uniforms.style[0] = underground ? 1.0f : 0.0f;
+		const MapParallax & parallax = inputs.projection.parallax;
+		uniforms.parallax[0] = parallax.active() ? parallax.tilt : 0.0f;
+		uniforms.parallax[1] = parallax.halfHeight;
+		uniforms.parallax[2] = parallax.squash();
+		uniforms.parallaxCenter[0] = parallax.centerX;
+		uniforms.parallaxCenter[1] = parallax.centerY;
 
 		SDL_SetGPURenderStateFragmentUniforms(fogState, 0, &uniforms, sizeof(uniforms));
 		SDL_SetGPURenderState(renderer, fogState);
@@ -5869,6 +6053,19 @@ void MapLayerCompositor::composeWithShader(SDL_Renderer * renderer, const Inputs
 	uniforms.shadowDir[0] = sun.shadow[0];
 	uniforms.shadowDir[1] = sun.shadow[1];
 
+	// 立牌透视（见 MapProjection、主着色器开头）
+	const MapProjection & projection = inputs.projection;
+	uniforms.parallax[0] = projection.parallax.active() ? projection.parallax.tilt : 0.0f;
+	uniforms.parallax[1] = projection.parallax.halfHeight;
+	uniforms.parallax[2] = projection.parallax.squash();
+	uniforms.parallax[3] = projection.cards ? 1.0f : 0.0f;
+	uniforms.parallaxCenter[0] = projection.parallax.centerX;
+	uniforms.parallaxCenter[1] = projection.parallax.centerY;
+	uniforms.objectMap[0] = projection.objectOriginX;
+	uniforms.objectMap[1] = projection.objectOriginY;
+	uniforms.objectMap[2] = projection.objectTilesX;
+	uniforms.objectMap[3] = projection.objectTilesY;
+
 	// 屏幕中心的地图坐标（云层视差用）
 	const auto center = screenCenterTile(inputs, regions, width);
 	uniforms.camera[0] = center[0];
@@ -5921,7 +6118,7 @@ void MapLayerCompositor::composeWithShader(SDL_Renderer * renderer, const Inputs
 	uniforms.atlas[0] = static_cast<float>(std::max(1, materialAtlasSize.x));
 	uniforms.atlas[1] = static_cast<float>(std::max(1, materialAtlasSize.y));
 	uniforms.atlas[2] = static_cast<float>(std::max(1, materialCell));
-	uniforms.atlas[3] = 8.0f; // 每格四周环绕边的宽度（像素），与 tools/materials.py 一致
+	uniforms.atlas[3] = 8.0f * materialAtlasScale; // 每格四周环绕边的宽度（像素），原尺寸与 tools/materials.py 一致；着色器按它算图集倍数
 	for(size_t i = 0; i < materialMeans.size(); ++i)
 		for(size_t c = 0; c < 4; ++c)
 			uniforms.cellMean[i][c] = materialMeans[i][c];
@@ -6059,6 +6256,7 @@ void MapLayerCompositor::composeWithShader(SDL_Renderer * renderer, const Inputs
 	frame.sway = inputs.sway;
 	frame.slots = inputs.slots;
 	frame.worldOrigin = inputs.worldOrigin;
+	frame.projection = inputs.projection;
 	frame.slotOrigin = inputs.slotOrigin;
 	frame.cacheWidth = width;
 	frame.time = now;

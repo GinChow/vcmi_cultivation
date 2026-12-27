@@ -74,6 +74,15 @@ class Canvas
 	/// 这张画布比界面缩放倍数再细几倍（2026-12-16，大地图放大时物件层用 2，即 3 倍图的界面下按 6 倍画）
 	int detail = 1;
 
+	/// 画上来的图按比界面倍数细几倍取（2026-12-27）。平时同 detail；立牌透视的物件层画布按窗口实际像素建，
+	/// 图仍取 6 倍高清那一档（imageDetail 2），在 CanvasImageTransformGuard 里缩到画布像素：省下原来细 2 倍那张画布四分之三的显存，清晰度不丢
+	int imageDetail = 1;
+
+	/// 按窗口实际像素建的画布（createOwningScreenPixelTarget）一个逻辑点合几个像素，不是整数；0 表示就是 getScalingFactor()。
+	/// 这种画布只用来套着仿射变换画图、画部件网格和整张清空、整张读出，按整数倍数换算的那些画法（文字、线、色块、子画布）不要用在它上面
+	float pixelScaleX = 0.0f;
+	float pixelScaleY = 0.0f;
+
 	/// Current rendering area, all rendering operations will be moved into selected area
 	Rect renderArea;
 
@@ -103,6 +112,9 @@ class Canvas
 	Point transformPos(const Point & input);
 	Point transformSize(const Point & input);
 
+	/// 图的落点：按取图倍数换算（imageDetail 与 detail 相同时就是 transformPos）。换算到画布像素由仿射变换完成
+	Point imagePos(const Point & input);
+
 public:
 	Canvas & operator = (const Canvas & other) = delete;
 	Canvas & operator = (Canvas && other) = delete;
@@ -125,6 +137,9 @@ public:
 
 	/// Same, but the returned canvas destroys the render target when it dies
 	static Canvas createOwningRenderTarget(SDL_Texture * renderTarget, const Point & size, CanvasScalingPolicy scalingPolicy, int detail = 1);
+
+	/// 同上，但渲染目标是 pixels 大（窗口上实际显示的像素，见 IScreenHandler::createScreenPixelCanvas），图按比界面倍数细 imageDetail 倍取
+	static Canvas createOwningScreenPixelTarget(SDL_Texture * renderTarget, const Point & size, const Point & pixels, int imageDetail);
 
 	/// True when this canvas draws with the GPU rather than into a surface
 	bool isRenderTarget() const { return renderTarget != nullptr; }
@@ -183,6 +198,12 @@ public:
 	/// 多线程先把 drawMesh 要用的图解好码，第一次画时只剩上传显存。已经在显存里的跳过
 	static void prepareMeshTextures(const std::set<ImagePath> & textures);
 
+	/// 预读（2026-12-22）：这张图集快要画到了，后台先把文件解好（不建贴图）。渲染线程上调
+	static void prefetchMeshTexture(const ImagePath & texture, bool silhouette, bool detailed);
+	/// 丢掉预读区里放了太久没人取的；诊断用的计数
+	static void expirePrefetchedMeshTextures(uint32_t maxAgeFrames = 600);
+	static std::string meshPrefetchStats();
+
 	/// 把另一张画布当贴图，按网格铺到本画布上（2026-12-21，2.5D 战场的格子层、影子层，见 BattleScene）。
 	/// image 从透明底画起，颜色已是预乘 alpha；贴图坐标 0~1 对应 image 的整个绘制区。只能画在 GPU 画布上
 	void drawCanvasMesh(const Canvas & image, const std::vector<CanvasMeshVertex> & vertices, const std::vector<int> & indices, const Point & offset, uint8_t alpha);
@@ -226,6 +247,13 @@ public:
 	void fillTexture(const std::shared_ptr<IImage>& image);
 
 	int getScalingFactor() const;
+
+	/// 画上来的图按几倍取（见 imageDetail）；与画布像素的倍数不同时，图先按这个倍数落点，再由仿射变换缩到画布像素
+	int getImageScalingFactor() const;
+
+	/// 一个逻辑点合画布的几个像素：按窗口实际像素建的画布不是整数，其余同 getScalingFactor()
+	float getPixelScaleX() const;
+	float getPixelScaleY() const;
 
 	/// get the render area
 	Rect getRenderArea() const;

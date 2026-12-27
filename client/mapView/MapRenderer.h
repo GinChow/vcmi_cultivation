@@ -12,6 +12,9 @@
 #include "../../lib/int3.h"
 #include "../../lib/Point.h"
 #include "../../lib/filesystem/ResourcePath.h"
+#include "../../lib/Rect.h"
+#include "render/CanvasMesh.h"
+#include "render/MapParallax.h"
 
 class ObjectInstanceID;
 class CGObjectInstance;
@@ -159,6 +162,26 @@ enum class MapObjectSelection : uint8_t
 	WATER_SURFACES,
 	SWAYING,
 	OTHERS ///< 既不是水面装饰物、也不摇摆的物件，外加摇摆物件的阴影
+};
+
+/// 立牌透视（2026-12-22）：一屏物件整件画到屏幕空间的四张图（与地图视图同大，透明底）。
+/// 物件层、摇摆层同原来的分层，风场遮罩、起伏层的写法也同原来（见 MapRendererObjects::renderWindMask、renderRelief）
+struct MapCardTargets
+{
+	Canvas * objects = nullptr;
+	Canvas * sway = nullptr;
+	Canvas * windMask = nullptr;
+	Canvas * relief = nullptr;
+};
+
+/// 立牌透视下画一屏物件要知道的：镜头、屏幕上一个图块多大、地图视图多大，以及从哪些图块里找物件
+struct MapCardView
+{
+	MapParallax parallax;
+	float tileSize = 32.0f; ///< 屏幕上一个图块（界面逻辑像素）
+	Point viewSize;         ///< 地图视图（界面逻辑像素）
+	Rect tiles;             ///< 从这些图块的物件列表里找（缓存装着的图块再往下放两行）
+	int level = 0;
 };
 
 class MapRendererObjects
@@ -311,7 +334,43 @@ class MapRendererObjects
 
 	/// 物件的阴影画在哪一层：摇摆物件的阴影留在静止的物件层（阴影贴地，不随风动）
 	bool isShadowSelected(const CGObjectInstance * obj, MapObjectSelection selection);
+
+	/// 立牌透视下的一件物件（见 renderCards）
+	struct Card
+	{
+		const CGObjectInstance * object = nullptr;
+		int3 tile;             ///< 在哪一格的物件列表里找到的（透明度、图偏移按它问）
+		Point bodyCorner;      ///< 本体图右下角的世界像素（原尺寸，一格 32）；各层图都按右下角对齐
+		float sortRow = 0.0f;  ///< 排前后用：本体图下沿所在的地图行
+		float footY = 0.0f;    ///< 立牌钉在地面的那一行（地图坐标）：本体不透明部分的下沿
+		float centerX = 0.0f;  ///< 本体图中心的地图坐标（贴地物件按它铺）
+		float centerY = 0.0f;
+		float scale = 1.0f;    ///< 立牌的 k（贴地物件是它中心处的 k）
+		bool flat = false;     ///< 贴地物件：按地面透视铺，不立起来
+		bool sway = false;
+		Rect screen;           ///< 本体在屏幕上的外接矩形（逻辑像素）
+	};
+
+	/// 一张图（右下角对齐 card.bodyCorner）在屏幕上的变换
+	CanvasImageTransform cardTransform(const MapCardView & view, const Card & card, const Point & imageSize) const;
+	/// 同 renderImage()，但整张画、套 cardTransform
+	void renderCardImage(IMapRendererContext & context, Canvas & target, const MapCardView & view, const Card & card, const std::shared_ptr<IImage> & image, double transparencyFactor = 1.0, bool applyOwnerColor = true, std::optional<MapMaskBlend> mask = std::nullopt);
+	/// 同 renderObject()（本体、玩家颜色、旗子、覆盖图），整件画
+	void renderCardObject(IMapRendererContext & context, Canvas & target, const MapCardView & view, const Card & card, double transparencyFactor = 1.0, std::optional<MapMaskBlend> mask = std::nullopt);
+	/// 同 renderRiggedBody()，整件画
+	void renderCardRig(IMapRendererContext & context, Canvas & target, const MapCardView & view, const Card & card, const RiggedBody & body, double transparencyFactor, CanvasMeshBlend layer);
 public:
+	/// 立牌透视（2026-12-22）：把一屏物件整件画到 targets（四张须先清成透明）。地面类的层仍按图块缓存，物件不再进缓存。
+	/// 贴地物件（print priority 为正的）按地面的透视铺，其余每件是一块立牌、按脚底那一行整件等比缩放；
+	/// 先画贴地物件，再画所有阴影，最后按脚底由远到近画本体，前后关系与 H3 逐格的画法在常见情形下一致
+	size_t renderCards(IMapRendererContext & context, const MapCardView & view, const MapCardTargets & targets);
+
+	/// 预读（2026-12-22）：area 里（不含 skip 那片，近的先）还没预读过的物件，把它们各层要用的图交给后台先解码，
+	/// 最多 maxObjects 件。outputScale 是物件层画布的倍数，meshDetailed 是物件层要不要高清部件图集。返回交了几件
+	size_t prefetchObjects(IMapRendererContext & context, const Rect & area, const Rect & skip, int level, int outputScale, bool meshDetailed, size_t maxObjects);
+	/// 每件物件上次预读在第几帧：隔一阵才再预读一次（中间可能被缓存放掉了）
+	std::unordered_map<int32_t, uint32_t> prefetchedObjects;
+
 	/// Special ground objects, which are drawn before the rivers and roads
 	void renderGround(IMapRendererContext & context, Canvas & target, const int3 & coordinates);
 
@@ -508,6 +567,11 @@ public:
 
 	/// 图块上植物会掉多少落叶、飘多少花瓣、栖多少鸟，见 MapRendererObjects::vegetationAt；地图外为 0
 	MapVegetation vegetationAt(IMapRendererContext & context, const int3 & coordinates);
+
+	/// 立牌透视下画一屏物件，见 MapRendererObjects::renderCards
+	size_t renderCards(IMapRendererContext & context, const MapCardView & view, const MapCardTargets & targets);
+	/// 预读前方的物件，见 MapRendererObjects::prefetchObjects
+	size_t prefetchObjects(IMapRendererContext & context, const Rect & area, const Rect & skip, int level, int outputScale, bool meshDetailed, size_t maxObjects);
 
 	/// 只画图块的某一层（target 须先清空：遮罩为黑，其余为透明）。
 	/// 每层单独一个调用，调用方就能把许多图块的同一层连着画，不必在几张画布间来回切换渲染目标。

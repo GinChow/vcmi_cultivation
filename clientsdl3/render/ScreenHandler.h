@@ -80,6 +80,7 @@ class ScreenHandler final : public IScreenHandler
 		Point slotOrigin;
 		int tileSize = 32;
 		Rect viewArea;
+		MapProjection projection; ///< 见 MapLayerSet::projection
 		/// 合成完地图后按预乘 alpha 贴到 viewArea 的标记层（见 MapLayerSet::decorations），可为空
 		SDL_Texture * decorations = nullptr;
 	};
@@ -202,6 +203,7 @@ public:
 	void releaseLayer(GpuRenderLayer layer) final;
 	void clearReleasedLayers() final;
 	Canvas createOffscreenCanvas(const Point & size, int detail = 1) const final;
+	Canvas createScreenPixelCanvas(const Point & size, int imageDetail) const final;
 	int maxOffscreenCanvasSize() const final;
 	void flushRenderCommands() final;
 	void presentFromCanvas(GpuRenderLayer layer, const Canvas & source, const std::vector<PresentedRegion> & regions) final;

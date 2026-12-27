@@ -531,6 +531,26 @@ bool MapParticles::ensureResources(SDL_Renderer * renderer, const Frame & frame)
 	return true;
 }
 
+void MapParticles::objectLayerUV(const Frame & frame, float mapX, float mapY, float & u, float & v)
+{
+	const MapProjection & projection = frame.projection;
+	if(projection.cards && projection.objectTilesX > 0.0f && projection.objectTilesY > 0.0f)
+	{
+		// 立牌透视：物件四层是屏幕空间的（与地图视图同大），按这一点投到屏幕上的位置取
+		float screenX = 0.0f;
+		float screenY = 0.0f;
+		projection.parallax.groundToScreen(mapX, mapY, screenX, screenY);
+		const float objectX = projection.parallax.centerX + screenX - static_cast<float>(frame.worldOrigin.x) - projection.objectOriginX;
+		const float objectY = projection.parallax.centerY + screenY - static_cast<float>(frame.worldOrigin.y) - projection.objectOriginY;
+		u = std::clamp(objectX / projection.objectTilesX, 0.0f, 1.0f);
+		v = std::clamp(objectY / projection.objectTilesY, 0.0f, 1.0f);
+		return;
+	}
+	// 缓存按图块环形存放
+	u = fract((mapX - static_cast<float>(frame.worldOrigin.x) + static_cast<float>(frame.slotOrigin.x)) / static_cast<float>(frame.slots.x));
+	v = fract((mapY - static_cast<float>(frame.worldOrigin.y) + static_cast<float>(frame.slotOrigin.y)) / static_cast<float>(frame.slots.y));
+}
+
 void MapParticles::addQuad(std::vector<SDL_Vertex> & target, const Placement & placement, float centerX, float centerY,
 	float axisXx, float axisXy, float axisYx, float axisYy, float extentX, float extentY, int kind, const SDL_FColor & color) const
 {
@@ -542,8 +562,7 @@ void MapParticles::addQuad(std::vector<SDL_Vertex> & target, const Placement & p
 		const float worldX = centerX + axisXx * extentX * sx + axisYx * extentY * sy;
 		const float worldY = centerY + axisXy * extentX * sx + axisYy * extentY * sy;
 		SDL_Vertex vertex;
-		vertex.position.x = placement.originX + (worldX - placement.worldX) * placement.tilePixels;
-		vertex.position.y = placement.originY + (worldY - placement.worldY) * placement.tilePixels;
+		placement.toScreen(worldX, worldY, vertex.position.x, vertex.position.y);
 		vertex.color = color;
 		vertex.tex_coord.x = extentX * sx;
 		vertex.tex_coord.y = extentY * sy + 4.0f * static_cast<float>(kind);
@@ -666,9 +685,10 @@ void MapParticles::buildDriftingBits(const Placement & placement, const Frame & 
 				const float fade = smoothstep(0.0f, 0.35f, age) * (1.0f - smoothstep(life - 0.8f, life, age)) * frame.strength;
 				const float shade = (0.78f + 0.28f * std::abs(flip)) * (petal ? 1.05f : 1.0f);
 
-				// 出发点在缓存纹理里的坐标（缓存按图块环形存放）
-				const float spawnU = fract((spawnX - static_cast<float>(frame.worldOrigin.x) + static_cast<float>(frame.slotOrigin.x)) / static_cast<float>(frame.slots.x));
-				const float spawnV = fract((spawnY - static_cast<float>(frame.worldOrigin.y) + static_cast<float>(frame.slotOrigin.y)) / static_cast<float>(frame.slots.y));
+				// 出发点在缓存纹理（摇摆层）里的坐标
+				float spawnU = 0.0f;
+				float spawnV = 0.0f;
+				objectLayerUV(frame, spawnX, spawnY, spawnU, spawnV);
 
 				int kind = KIND_LEAF;
 				if(petal)
@@ -1367,9 +1387,10 @@ void MapParticles::buildSparkles(const Placement & placement, const Frame & fram
 		const float brightness = std::sin(3.1415927f * age / flash);
 		const float glow = brightness * brightness * frame.strength;
 
-		// 落点在缓存纹理里的坐标（缓存按图块环形存放），片元着色器据此查物件层
-		const float spotU = fract((positionX - static_cast<float>(frame.worldOrigin.x) + static_cast<float>(frame.slotOrigin.x)) / static_cast<float>(frame.slots.x));
-		const float spotV = fract((positionY - static_cast<float>(frame.worldOrigin.y) + static_cast<float>(frame.slotOrigin.y)) / static_cast<float>(frame.slots.y));
+		// 落点在缓存纹理里的坐标，片元着色器据此查物件层
+		float spotU = 0.0f;
+		float spotV = 0.0f;
+		objectLayerUV(frame, positionX, positionY, spotU, spotV);
 
 		const float angle = 0.25f * (q.z - 0.5f) + 0.5f * age;
 		const float size = (0.24f + 0.10f * q.w) * (0.7f + 0.3f * brightness);
@@ -1400,6 +1421,14 @@ void MapParticles::draw(SDL_Renderer * renderer, const Frame & frame, const std:
 	placement.worldX = static_cast<float>(frame.worldOrigin.x);
 	placement.worldY = static_cast<float>(frame.worldOrigin.y);
 	placement.tilePixels = static_cast<float>(first.target.w) / static_cast<float>(first.source.w) * frame.cacheWidth / static_cast<float>(frame.slots.x);
+	// 立牌透视时缓存比屏幕大，worldOrigin 那一格不在第一块区域的左上角，由地图缓存算好传来
+	if(frame.projection.tilePixels > 0.0f)
+	{
+		placement.originX = frame.projection.originX;
+		placement.originY = frame.projection.originY;
+		placement.tilePixels = frame.projection.tilePixels;
+	}
+	placement.parallax = frame.projection.parallax;
 
 	updateDust(frame);
 	updateKicks(frame);
@@ -1462,11 +1491,26 @@ void MapParticles::draw(SDL_Renderer * renderer, const Frame & frame, const std:
 	// 最上一排水面的雨会画到边框和绫上；飞鸟、飘雪也会越过边界（2026-11-20）
 	if(terrainSize.x > 0 && terrainSize.y > 0)
 	{
-		const float left = placement.originX - placement.worldX * placement.tilePixels;
-		const float top = placement.originY - placement.worldY * placement.tilePixels;
+		// 世界四角投到屏幕上取外接矩形（立牌透视时世界是个梯形，裁不齐的斜边处少量粒子会画到边框上）
+		float left = 1e9f;
+		float top = 1e9f;
+		float right = -1e9f;
+		float bottom = -1e9f;
+		for(float cornerX : {0.0f, static_cast<float>(terrainSize.x)})
+		{
+			for(float cornerY : {0.0f, static_cast<float>(terrainSize.y)})
+			{
+				float screenX = 0.0f;
+				float screenY = 0.0f;
+				placement.toScreen(cornerX, cornerY, screenX, screenY);
+				left = std::min(left, screenX);
+				top = std::min(top, screenY);
+				right = std::max(right, screenX);
+				bottom = std::max(bottom, screenY);
+			}
+		}
 		const Rect world(static_cast<int>(std::floor(left)), static_cast<int>(std::floor(top)),
-			static_cast<int>(std::ceil(static_cast<float>(terrainSize.x) * placement.tilePixels)),
-			static_cast<int>(std::ceil(static_cast<float>(terrainSize.y) * placement.tilePixels)));
+			static_cast<int>(std::ceil(right - left)), static_cast<int>(std::ceil(bottom - top)));
 		bounds = bounds.intersect(world);
 	}
 	if(bounds.w <= 0 || bounds.h <= 0)

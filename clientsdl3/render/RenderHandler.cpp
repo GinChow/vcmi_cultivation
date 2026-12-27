@@ -11,6 +11,12 @@
 #include "RenderHandler.h"
 
 #include <SDL3/SDL_cpuinfo.h>
+#include <SDL3/SDL_timer.h>
+#include <SDL3/SDL_events.h>
+
+#include "GpuResources.h"
+#include "../../client/filters/xBRZ/xbrz.h"
+#include "Canvas.h"
 
 #include "SDLImage.h"
 #include "ScalableImage.h"
@@ -54,14 +60,62 @@
 std::atomic<uint32_t> RenderHandler::placeholderDraws{0};
 
 
-/// Cache budget in bytes: the configured size in MiB, or a sixteenth of system RAM
+/// 按设备内存分档（2026-12-27）。图片缓存上限只管“已经滑出屏幕、还留着备用”的那部分，
+/// 屏幕上正在用的不受它管，所以小内存设备另外要把每张图做小（low：不用 6 倍高清图、地面材质图集减半），
+/// 并且缩短护住“刚画过”的帧数，免得快速拖动时缓存长期超出上限。
+/// 测试用环境变量：VCMI_MEMORY_TIER=mobile|desktop 当作手机或电脑，VCMI_MEMORY_RAM=<MiB> 当作这么多内存
+struct MemoryTier
+{
+	size_t systemMiB = 0;
+	bool mobile = false;
+	bool low = false;
+	size_t budgetBytes = 0;
+	uint32_t protectedFrames = 120;
+};
+
+static const MemoryTier & memoryTier()
+{
+	static const MemoryTier tier = []()
+	{
+		MemoryTier result;
+#ifdef VCMI_MOBILE
+		result.mobile = true;
+#endif
+		if(const char * forced = std::getenv("VCMI_MEMORY_TIER"))
+			result.mobile = std::string(forced) == "mobile";
+
+		result.systemMiB = static_cast<size_t>(SDL_GetSystemRAM());
+		if(const char * forcedRam = std::getenv("VCMI_MEMORY_RAM"))
+			result.systemMiB = static_cast<size_t>(std::max(256, std::atoi(forcedRam)));
+
+		constexpr size_t mib = 1024 * 1024;
+		const size_t systemBytes = result.systemMiB * mib;
+		if(result.mobile)
+		{
+			// 手机：系统随时会杀掉占得多的 app（iOS 没有交换区），缓存只给内存的 1/32，最多 256 MB；
+			// 8 GB 以下的算小内存档
+			result.budgetBytes = std::clamp<size_t>(systemBytes / 32, 64 * mib, 256 * mib);
+			result.low = result.systemMiB < 7 * 1024;
+		}
+		else
+		{
+			// 电脑：内存的 1/16，最多 1 GB（16 GB 及以上就是 1 GB）；8 GB 以下算小内存档
+			result.budgetBytes = std::clamp<size_t>(systemBytes / 16, 128 * mib, 1024 * mib);
+			result.low = result.systemMiB < 7 * 1024;
+		}
+		result.protectedFrames = result.low ? 20 : 120;
+		return result;
+	}();
+	return tier;
+}
+
+/// Cache budget in bytes: the configured size in MiB, or by memory tier
 static size_t assetCacheBudget()
 {
 	if(int configured = settings["video"]["assetCacheSize"].Integer(); configured > 0)
 		return static_cast<size_t>(configured) * 1024 * 1024;
 
-	const size_t systemBytes = static_cast<size_t>(SDL_GetSystemRAM()) * 1024 * 1024;
-	return std::clamp<size_t>(systemBytes / 16, 64u * 1024 * 1024, 512u * 1024 * 1024);
+	return memoryTier().budgetBytes;
 }
 
 void RenderHandler::notifyPlaceholderDrawn()
@@ -81,24 +135,124 @@ void RenderHandler::pauseReclaim(bool pause)
 
 void RenderHandler::reclaimEvictedAssets()
 {
+	const uint32_t frame = ++ICacheableAsset::currentFrame;
+	retainedAssets.newFrame();
+
+	// 别的线程正在界面锁外读图、备图（pauseReclaim）：这时什么都不放
 	if(reclaimPauses > 0)
 		return;
 
+	if(frame % 30 == 0)
+	{
+		expirePrefetched();
+		Canvas::expirePrefetchedMeshTextures();
+	}
+
+	// 内存告急过去一分钟，恢复正常上限
+	if(pressureUntil != 0 && SDL_GetTicks() > pressureUntil)
+	{
+		pressureUntil = 0;
+		retainedAssets.setBudget(normalBudget);
+	}
+
+	firePressureTestHook();
+
 	for(const auto & asset : retainedAssets.takeEvicted())
 		asset->releaseMemory();
+
+	logMemoryStats();
+}
+
+void RenderHandler::retainImage(const SharedImageLocator & key, const std::shared_ptr<ICacheableAsset> & asset)
+{
+	retainedAssets.store(key, asset);
+}
+
+void RenderHandler::retainAsset(const std::string & key, const std::shared_ptr<ICacheableAsset> & asset)
+{
+	retainedAssets.store(key, asset);
+}
+
+/// 诊断（2026-12-22）：VCMI_MEMSTATS=1 时每 5 秒写一行，看缓存记的账和实际存着的图、各类显卡贴图差多少
+void RenderHandler::logMemoryStats()
+{
+	static const bool enabled = std::getenv("VCMI_MEMSTATS") != nullptr;
+	if(!enabled)
+		return;
+
+	static uint64_t lastLog = 0;
+	const uint64_t now = SDL_GetTicks();
+	if(now - lastLog < 5000)
+		return;
+	lastLog = now;
+
+	const auto cache = retainedAssets.stats();
+
+	size_t aliveImages = 0;
+	size_t aliveBytes = 0;
+	{
+		std::lock_guard lock(imageCacheMutex);
+		for(const auto & entry : imageFiles)
+		{
+			if(auto image = entry.second.lock())
+			{
+				++aliveImages;
+				aliveBytes += image->bytesUsed();
+			}
+		}
+	}
+
+	const auto mib = [](int64_t bytes){ return static_cast<double>(bytes) / 1024.0 / 1024.0; };
+	const auto tex = [](TextureStatCategory c){ return GpuResources::get().textureStats(c); };
+	const auto image = tex(TextureStatCategory::IMAGE);
+	const auto target = tex(TextureStatCategory::TARGET);
+	const auto screen = tex(TextureStatCategory::SCREEN);
+	const auto comp = tex(TextureStatCategory::COMPOSITOR);
+	const auto battle = tex(TextureStatCategory::BATTLE);
+	const auto smooth = tex(TextureStatCategory::SMOOTH);
+	const auto mesh = tex(TextureStatCategory::MESH);
+	const auto canvas = tex(TextureStatCategory::CANVAS_IMAGE);
+
+	logGlobal->info("MEMSTATS prefetch queued=%d built=%d stored=%d taken=%d expired=%d bytes=%.1f tasks=%d | mesh %s",
+		static_cast<int>(prefetchQueued.load()), static_cast<int>(prefetchBuilt.load()), static_cast<int>(prefetchStored.load()),
+		static_cast<int>(prefetchTaken.load()), static_cast<int>(prefetchExpired.load()), mib(GpuResources::get().prefetchedBytes()),
+		prefetchTasks.load(), Canvas::meshPrefetchStats().c_str());
+	logGlobal->info("MEMSTATS t=%d cache entries=%d used=%.1f measured=%.1f budget=%.0f evicted=%d | images alive=%d bytes=%.1f untracked=%.1f released=%d rebuilt=%d | tex image=%d/%.1f smooth=%d/%.1f mesh=%d/%.1f canvas=%d/%.1f target=%d/%.1f screen=%d/%.1f comp=%d/%.1f battle=%d/%.1f pending=%d straightFallback=%d",
+		static_cast<int>(now / 1000),
+		static_cast<int>(cache.entries), mib(cache.usedBytes), mib(cache.measuredBytes), mib(cache.budgetBytes), static_cast<int>(cache.evictedTotal),
+		static_cast<int>(aliveImages), mib(aliveBytes), mib(static_cast<int64_t>(aliveBytes) - static_cast<int64_t>(cache.measuredBytes)),
+		static_cast<int>(ScalableImageShared::releasedTotal.load()), static_cast<int>(ScalableImageShared::rebuiltTotal.load()),
+		static_cast<int>(image.first), mib(image.second), static_cast<int>(smooth.first), mib(smooth.second),
+		static_cast<int>(mesh.first), mib(mesh.second), static_cast<int>(canvas.first), mib(canvas.second),
+		static_cast<int>(target.first), mib(target.second), static_cast<int>(screen.first), mib(screen.second),
+		static_cast<int>(comp.first), mib(comp.second), static_cast<int>(battle.first), mib(battle.second),
+		static_cast<int>(GpuResources::get().pendingTextureCount()), SDLImageShared::straightFallbackBuilds.load());
 }
 
 RenderHandler::RenderHandler()
 	:assetGenerator(std::make_unique<AssetGenerator>())
 {
 	const size_t budget = assetCacheBudget();
+	const MemoryTier & tier = memoryTier();
 
+	normalBudget = budget;
+	// 小内存档：xBRZ 放大不建 64 MB 的查找表
+	xbrz::setDistanceTableAllowed(!tier.low);
 	retainedAssets.setBudget(budget);
+	retainedAssets.setProtectedFrames(tier.protectedFrames);
+	// 预读区最多占缓存上限的八分之一：取走的就转进缓存记账
+	GpuResources::get().setPrefetchCap(static_cast<int64_t>(budget / 8));
 
-	logGlobal->info("Asset cache budget: %d MiB", static_cast<int>(budget / 1024 / 1024));
+	logGlobal->info("Asset cache budget: %d MiB (%s, %d MiB RAM%s)", static_cast<int>(budget / 1024 / 1024), tier.mobile ? "mobile" : "desktop",
+		static_cast<int>(tier.systemMiB), tier.low ? ", low memory tier" : "");
 }
 
-RenderHandler::~RenderHandler() = default;
+RenderHandler::~RenderHandler()
+{
+	// 后台的预读任务还拿着 this：等它们做完
+	while(prefetchTasks.load() > 0)
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+}
 
 std::shared_ptr<CDefFile> RenderHandler::getAnimationFile(const AnimationPath & path)
 {
@@ -402,7 +556,227 @@ void RenderHandler::storeCachedImage(const ImageLocator & locator, std::shared_p
 	retainedAssets.store(locator, image);
 }
 
+RenderHandler::PrefetchKey RenderHandler::prefetchKey(const ImageLocator & locator)
+{
+	return PrefetchKey{static_cast<const SharedImageLocator &>(locator), locator.playerColored, locator.scalingFactor};
+}
+
 std::shared_ptr<SDLImageShared> RenderHandler::loadScaledImage(const ImageLocator & locator)
+{
+	// 预读过的直接拿走：后台已经照同一个定位读好了（见 storePrefetched）
+	{
+		std::lock_guard lock(prefetchMutex);
+		if(!prefetchedImages.empty())
+		{
+			auto it = prefetchedImages.find(prefetchKey(locator));
+			if(it != prefetchedImages.end())
+			{
+				std::shared_ptr<SDLImageShared> image = std::move(it->second.image);
+				GpuResources::get().addPrefetchBytes(-it->second.bytes);
+				prefetchedImages.erase(it);
+				++prefetchTaken;
+				return image;
+			}
+		}
+	}
+	return loadScaledImageUncached(locator);
+}
+
+void RenderHandler::storePrefetched(const ImageLocator & locator)
+{
+	const PrefetchKey key = prefetchKey(locator);
+	{
+		std::lock_guard lock(prefetchMutex);
+		if(prefetchedImages.count(key) || !GpuResources::get().prefetchHasRoom())
+			return;
+	}
+
+	std::shared_ptr<SDLImageShared> image = loadScaledImageUncached(locator);
+	if(!image)
+		return;
+
+	// 只有表面（贴图要等画到时才建），重量就是表面
+	const auto bytes = static_cast<int64_t>(image->bytesUsed());
+	std::lock_guard lock(prefetchMutex);
+	if(prefetchedImages.count(key))
+		return;
+	prefetchedImages[key] = PrefetchedImage{std::move(image), bytes, ICacheableAsset::currentFrame.load(std::memory_order_relaxed)};
+	GpuResources::get().addPrefetchBytes(bytes);
+	++prefetchStored;
+}
+
+void RenderHandler::runPrefetchJob(const PrefetchJob & job)
+{
+	// 从没读过的：照 loadImage 原样读进来、登记进缓存。构造时就读好界面倍数的放大图（见 ScalableImageShared 构造函数）
+	if(job.base)
+	{
+		loadImageImpl(job.locator);
+		++prefetchBuilt;
+	}
+
+	if(job.scaled)
+		for(const ImageLocator & locator : ScalableImageShared::plannedScaledLocators(job.locator, job.scale))
+			storePrefetched(locator);
+
+	if(job.detail)
+		for(const ImageLocator & locator : ScalableImageShared::plannedDetailLocators(job.locator, job.outputScale))
+			storePrefetched(locator);
+
+	std::lock_guard lock(prefetchMutex);
+	prefetchPending.erase(job.locator);
+}
+
+size_t RenderHandler::prefetchImages(const std::vector<ImageLocator> & locators, int outputScale)
+{
+	if(locators.empty() || prefetchSaturated())
+		return 0;
+
+	const int interfaceScale = getScalingFactor();
+	const bool detailed = outputScale > interfaceScale && outputScale < 7;
+
+	std::vector<PrefetchJob> jobs;
+	for(const ImageLocator & requested : locators)
+	{
+		// 同 loadImage()：没给倍数的按界面倍数；"文件:组:帧" 这种写法少见，不预读
+		ImageLocator locator = requested;
+		if(locator.scalingFactor == 0)
+			locator.scalingFactor = interfaceScale;
+		if(locator.image && locator.image->getOriginalName().find(':') != std::string::npos)
+			continue;
+
+		PrefetchJob job;
+		job.locator = locator;
+		job.scale = static_cast<int8_t>(std::min({outputScale, interfaceScale, locator.maxScale}));
+		job.outputScale = static_cast<int8_t>(outputScale);
+
+		std::shared_ptr<ScalableImageShared> alive;
+		{
+			std::lock_guard lock(imageCacheMutex);
+			auto it = imageFiles.find(locator);
+			if(it != imageFiles.end())
+				alive = it->second.lock();
+		}
+
+		if(!alive)
+		{
+			job.base = true;
+			job.detail = detailed;
+		}
+		else
+		{
+			// 渲染线程上，和画图读写的是同一些成员，可以直接看
+			job.scaled = alive->needsScaledImages(job.scale);
+			job.detail = detailed && alive->needsDetailImages(job.outputScale);
+		}
+
+		if(!job.base && !job.scaled && !job.detail)
+			continue;
+
+		{
+			std::lock_guard lock(prefetchMutex);
+			if(!prefetchPending.insert(locator).second)
+				continue;
+		}
+		jobs.push_back(std::move(job));
+	}
+
+	if(jobs.empty())
+		return 0;
+
+	prefetchQueued += static_cast<int64_t>(jobs.size());
+	++prefetchTasks;
+	ENGINE->async().run([this, jobs = std::move(jobs)]()
+	{
+		for(const PrefetchJob & job : jobs)
+			runPrefetchJob(job);
+		--prefetchTasks;
+	});
+	return jobs.size();
+}
+
+bool RenderHandler::prefetchSaturated() const
+{
+	return prefetchTasks.load() >= 3 || !GpuResources::get().prefetchHasRoom() || SDL_GetTicks() < prefetchPausedUntil;
+}
+
+bool RenderHandler::lowMemoryTier() const
+{
+	return memoryTier().low;
+}
+
+void RenderHandler::onMemoryPressure(bool background)
+{
+	const auto before = retainedAssets.stats();
+	const uint64_t now = SDL_GetTicks();
+
+	// 预读区全丢，半分钟内不再预读
+	expirePrefetched(0);
+	Canvas::expirePrefetchedMeshTextures(0);
+	prefetchPausedUntil = now + 30000;
+
+	size_t released = 0;
+	if(background)
+	{
+		// 切到后台：系统先杀占得多的后台 app。屏幕上的也放掉，回来再读（回来时会卡一下）
+		released = retainedAssets.trim(0, std::nullopt);
+	}
+	else
+	{
+		// 内存紧张：一分钟内上限减半，只护住最近两帧画过的（屏幕上的）
+		const size_t reduced = std::max<size_t>(normalBudget / 2, 32 * 1024 * 1024);
+		pressureUntil = now + 60000;
+		retainedAssets.setBudget(reduced);
+		released = retainedAssets.trim(reduced, 2);
+	}
+
+	// 别的线程正在界面锁外备图（pauseReclaim）时先不放，留给备完后的下一帧放
+	if(reclaimPauses == 0)
+		for(const auto & asset : retainedAssets.takeEvicted())
+			asset->releaseMemory();
+
+	// 切到后台时可能不再出帧，显卡贴图要在这里就还掉；平时下一次出帧时会还
+	if(background)
+		GpuResources::get().processPendingTextureDestruction();
+
+	const auto after = retainedAssets.stats();
+	logGlobal->info("Memory pressure (%s): released %d assets, cache %.1f -> %.1f MiB", background ? "background" : "low memory",
+		static_cast<int>(released), before.usedBytes / 1048576.0, after.usedBytes / 1048576.0);
+}
+
+void RenderHandler::firePressureTestHook()
+{
+	// 测试用：VCMI_TEST_MEMORY_PRESSURE=<文件路径>。这个文件出现时读它的内容（bg 当作切到后台，否则当作内存紧张），
+	// 删掉文件，再假装系统发来对应的事件，走正常的事件处理。每 30 帧看一次
+	static const char * path = std::getenv("VCMI_TEST_MEMORY_PRESSURE");
+	if(!path || ICacheableAsset::currentFrame.load(std::memory_order_relaxed) % 30 != 0 || !boost::filesystem::exists(path))
+		return;
+	std::string content;
+	{
+		std::ifstream file(path);
+		std::getline(file, content);
+	}
+	boost::filesystem::remove(path);
+	SDL_Event event{};
+	event.type = content.find("bg") != std::string::npos ? SDL_EVENT_DID_ENTER_BACKGROUND : SDL_EVENT_LOW_MEMORY;
+	SDL_PushEvent(&event);
+}
+
+void RenderHandler::expirePrefetched(uint32_t maxAgeFrames)
+{
+	// 约 10 秒没人取的：多半是猜错了方向，丢掉。SDLImageShared 还没有贴图，哪个线程放都行
+	const uint32_t now = ICacheableAsset::currentFrame.load(std::memory_order_relaxed);
+	std::lock_guard lock(prefetchMutex);
+	std::erase_if(prefetchedImages, [&](const auto & item)
+	{
+		if(maxAgeFrames > 0 && now - item.second.frame < maxAgeFrames)
+			return false;
+		GpuResources::get().addPrefetchBytes(-item.second.bytes);
+		++prefetchExpired;
+		return true;
+	});
+}
+
+std::shared_ptr<SDLImageShared> RenderHandler::loadScaledImageUncached(const ImageLocator & locator)
 {
 	static constexpr std::array scaledDataPath = {
 		"", // 0x

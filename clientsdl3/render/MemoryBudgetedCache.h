@@ -9,6 +9,8 @@
  */
 #pragma once
 
+#include <optional>
+
 #include "render/ICacheableAsset.h"
 #include "render/ImageLocator.h"
 
@@ -18,8 +20,12 @@
 class MemoryBudgetedCache
 {
 public:
-	/// Def files and images share one budget, so an asset is identified by either key
-	using Key = std::variant<AnimationPath, SharedImageLocator>;
+	/// Def files and images share one budget, so an asset is identified by either key.
+	/// 字符串键给别的显卡资源用（drawMesh 的部件图集，2026-12-22）
+	using Key = std::variant<AnimationPath, SharedImageLocator, std::string>;
+
+	/// 最近这么多帧里画到过的不放（默认约 2 秒）：放掉下一帧就得重建。小内存档调短（见 RenderHandler 的 memoryTier）
+	uint32_t protectedFrames = 120;
 
 private:
 	struct Entry
@@ -27,7 +33,13 @@ private:
 		Key key;
 		std::shared_ptr<ICacheableAsset> value;
 		size_t bytes;
+		/// 存进来时的帧号：刚读进来、这一帧就要画的图还没来得及记“画过”
+		uint32_t storedFrame;
 	};
+
+	/// 这一帧已经整轮找过一遍，剩下的都是最近画过的：到下一帧（newFrame）前不再白找
+	bool onlyProtectedLeft = false;
+	size_t framesSinceRefresh = 0;
 
 	std::mutex mutex;
 	std::list<Entry> order; // front = most recently used
@@ -44,11 +56,43 @@ private:
 	/// still point at one, and only that thread may free what a draw could be reading.
 	std::vector<std::shared_ptr<ICacheableAsset>> evictedAssets;
 
-	/// Moves entries over budget out of the index and onto the reclaim list
+	/// 诊断：累计交出去的条数
+	size_t evictedTotal = 0;
+
+	bool isProtected(const Entry & entry, uint32_t frames) const
+	{
+		return ICacheableAsset::currentFrame.load(std::memory_order_relaxed) - entry.storedFrame <= std::min<uint32_t>(frames, 2) || entry.value->drawnWithin(frames);
+	}
+
+	bool isProtected(const Entry & entry) const
+	{
+		return isProtected(entry, protectedFrames);
+	}
+
+	/// Moves entries over budget out of the index and onto the reclaim list.
+	/// 最近画过的挪到最前面、不放；全都是最近画过的就暂时超出上限（屏幕上要用的总得留着）
 	void evict()
 	{
+		if(onlyProtectedLeft)
+			return;
+
+		size_t visits = order.size();
 		while(usedBytes > budgetBytes && !order.empty())
 		{
+			if(visits-- == 0)
+			{
+				onlyProtectedLeft = true;
+				break;
+			}
+
+			auto last = std::prev(order.end());
+			if(isProtected(*last))
+			{
+				order.splice(order.begin(), order, last);
+				continue;
+			}
+
+			++evictedTotal;
 			Entry & oldest = order.back();
 			usedBytes -= oldest.bytes;
 			evictedAssets.push_back(std::move(oldest.value));
@@ -62,7 +106,41 @@ public:
 	{
 		std::lock_guard lock(mutex);
 		budgetBytes = bytes;
+		onlyProtectedLeft = false;
 		evict();
+	}
+
+	void setProtectedFrames(uint32_t frames)
+	{
+		std::lock_guard lock(mutex);
+		protectedFrames = frames;
+	}
+
+	/// 系统内存告急时（2026-12-27）：放到 targetBytes 以下。keepDrawnWithin 有值时只护住这么多帧内画过的，
+	/// 没有值时谁都不护（切到后台，屏幕上的回来再读）。返回放掉了几条
+	size_t trim(size_t targetBytes, std::optional<uint32_t> keepDrawnWithin)
+	{
+		std::lock_guard lock(mutex);
+		size_t released = 0;
+		size_t visits = order.size();
+		while(usedBytes > targetBytes && !order.empty() && visits-- > 0)
+		{
+			auto last = std::prev(order.end());
+			if(keepDrawnWithin && isProtected(*last, *keepDrawnWithin))
+			{
+				order.splice(order.begin(), order, last);
+				continue;
+			}
+
+			++evictedTotal;
+			++released;
+			Entry & oldest = order.back();
+			usedBytes -= oldest.bytes;
+			evictedAssets.push_back(std::move(oldest.value));
+			index.erase(oldest.key);
+			order.pop_back();
+		}
+		return released;
 	}
 
 	/// Retains value as most recently used. Its size is re-taken here and, for entries nobody
@@ -81,9 +159,10 @@ public:
 			std::lock_guard lock(mutex);
 
 			auto it = index.find(key);
+			const uint32_t frame = ICacheableAsset::currentFrame.load(std::memory_order_relaxed);
 			if(it == index.end())
 			{
-				order.push_front(Entry{key, value, bytes});
+				order.push_front(Entry{key, value, bytes, frame});
 				index[key] = order.begin();
 			}
 			else
@@ -91,6 +170,7 @@ public:
 				usedBytes -= it->second->bytes;
 				it->second->value = value;
 				it->second->bytes = bytes;
+				it->second->storedFrame = frame;
 				order.splice(order.begin(), order, it->second);
 			}
 
@@ -114,7 +194,26 @@ public:
 	void refresh()
 	{
 		std::lock_guard lock(mutex);
+		refreshLocked();
+	}
 
+	/// 渲染线程每帧开头调：重新允许找可放的；每秒左右重量一次（图的放大版、贴图是存进来以后才陆续建的）
+	void newFrame()
+	{
+		std::lock_guard lock(mutex);
+		onlyProtectedLeft = false;
+		if(++framesSinceRefresh >= 60)
+		{
+			framesSinceRefresh = 0;
+			refreshLocked();
+		}
+		else
+			evict();
+	}
+
+private:
+	void refreshLocked()
+	{
 		usedBytes = 0;
 		for(Entry & entry : order)
 		{
@@ -123,6 +222,27 @@ public:
 		}
 
 		evict();
+	}
+
+public:
+
+	/// 诊断用的快照：条数、记账字节、上限、按现在的实际重量重算的字节、累计交出条数
+	struct Stats
+	{
+		size_t entries = 0;
+		size_t usedBytes = 0;
+		size_t budgetBytes = 0;
+		size_t measuredBytes = 0;
+		size_t evictedTotal = 0;
+	};
+
+	Stats stats()
+	{
+		std::lock_guard lock(mutex);
+		Stats result{order.size(), usedBytes, budgetBytes, 0, evictedTotal};
+		for(const Entry & entry : order)
+			result.measuredBytes += entry.value->bytesUsed();
+		return result;
 	}
 
 	/// Hands over what was evicted since the last call, for the rendering thread to reclaim

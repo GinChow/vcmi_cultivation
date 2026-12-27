@@ -9,6 +9,7 @@
 */
 
 #include "StdInc.h"
+#include "render/IRenderHandler.h"
 #include "InputHandler.h"
 
 #include "NotificationHandler.h"
@@ -307,6 +308,13 @@ void InputHandler::preprocessEvent(const SDL_Event & ev)
 #else
 		ENGINE->user().onShutdownRequested(true);
 #endif
+		return;
+	}
+	else if(ev.type == SDL_EVENT_LOW_MEMORY || ev.type == SDL_EVENT_DID_ENTER_BACKGROUND)
+	{
+		// 手机上系统内存紧张、切到后台（2026-12-27）：收缩图片缓存，免得被系统杀掉
+		std::scoped_lock interfaceLock(ENGINE->interfaceMutex);
+		ENGINE->renderHandler().onMemoryPressure(ev.type == SDL_EVENT_DID_ENTER_BACKGROUND);
 		return;
 	}
 	else if(ev.type == SDL_EVENT_WILL_ENTER_BACKGROUND)

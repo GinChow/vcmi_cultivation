@@ -19,6 +19,7 @@
 #include <vector>
 #include <algorithm>
 #include <cmath> //std::sqrt
+#include <atomic>
 #include "xbrz_tools.h"
 
 #if defined _MSC_VER
@@ -182,6 +183,18 @@ double distYCbCr(uint32_t pix1, uint32_t pix2, double lumaWeight)
 
 
 inline
+std::atomic<bool> distanceTableAllowed{true};
+
+double distYCbCrBuffered(uint32_t pix1, uint32_t pix2);
+
+/// 有查找表用查找表，小内存设备现算（2026-12-27）
+double distYCbCrFast(uint32_t pix1, uint32_t pix2)
+{
+    if (distanceTableAllowed.load(std::memory_order_relaxed))
+        return distYCbCrBuffered(pix1, pix2);
+    return distYCbCr(pix1, pix2, 1.0);
+}
+
 double distYCbCrBuffered(uint32_t pix1, uint32_t pix2)
 {
     //30% perf boost compared to plain distYCbCr()!
@@ -1097,7 +1110,7 @@ struct ColorDistanceRGB
 {
     static double dist(uint32_t pix1, uint32_t pix2, double luminanceWeight)
     {
-        return distYCbCrBuffered(pix1, pix2);
+        return distYCbCrFast(pix1, pix2);
 
         //if (pix1 == pix2) //about 4% perf boost
         //    return 0;
@@ -1121,7 +1134,7 @@ struct ColorDistanceARGB
 
         //return std::min(a1, a2) * distYCbCrBuffered(pix1, pix2) + 255 * abs(a1 - a2);
         //=> following code is 15% faster:
-        const double d = distYCbCrBuffered(pix1, pix2);
+        const double d = distYCbCrFast(pix1, pix2);
         if (a1 < a2)
             return a1 * d + 255 * (a2 - a1);
         else
@@ -1167,6 +1180,11 @@ struct ColorGradientARGB
 };
 }
 
+
+void xbrz::setDistanceTableAllowed(bool allowed)
+{
+    distanceTableAllowed = allowed;
+}
 
 void xbrz::scale(size_t factor, const uint32_t* src, uint32_t* trg, int srcWidth, int srcHeight, ColorFormat colFmt, const xbrz::ScalerCfg& cfg, int yFirst, int yLast)
 {

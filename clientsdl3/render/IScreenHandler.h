@@ -11,6 +11,7 @@
 #pragma once
 
 #include "lib/constants/Enumerations.h"
+#include "render/MapParallax.h"
 #include "lib/Rect.h"
 #include "render/ScreenCurtain.h"
 
@@ -51,6 +52,20 @@ struct PresentedRegion
 ///
 /// 这几张画布与地面层布局完全相同：按图块环形存放（地图 x 列的图块放在第 x mod 槽位宽 个槽位，行同理），
 /// 所以合成着色器把纹理坐标取模就能越过环形接缝，取到屏幕上相邻的图块。
+/// 地图在屏幕上怎么摆（2026-12-22，立牌透视）：合成器、粒子、悬停描边换算地图坐标都按它
+struct MapProjection
+{
+	MapParallax parallax;        ///< tilt 为 0 时不透视（地面平铺）
+	float originX = 0.0f;        ///< worldOrigin 那一格的左上角按平铺落在屏幕上的位置（屏幕像素，含缩放倍数）
+	float originY = 0.0f;
+	float tilePixels = 0.0f;     ///< 平铺时一个图块在屏幕上多少像素；0 表示照旧从第一块区域推算
+	bool cards = false;          ///< 物件、摇摆、风场遮罩、起伏四层是屏幕空间的（与地图视图同大，见 MapViewCache::drawCards）
+	float objectOriginX = 0.0f;  ///< 那四层左上角在缓存窗口坐标里的位置（图块，相对 worldOrigin）
+	float objectOriginY = 0.0f;
+	float objectTilesX = 0.0f;   ///< 那四层横竖各盖多少图块
+	float objectTilesY = 0.0f;
+};
+
 struct MapLayerSet
 {
 	const Canvas * objects = nullptr;   ///< 不摇摆的地图物件（含所有阴影、英雄、旗帜），透明底，预乘 alpha
@@ -68,6 +83,7 @@ struct MapLayerSet
 	/// 盖在合成好的地图上的标记（察看世界的城镇、英雄、矿等图标，2026-11-20）：与地图视图同大，透明底，预乘 alpha，
 	/// 不经着色器（不吃迷雾、色调、辉光），合成完地图后原样贴到 viewArea。为空表示没有
 	const Canvas * decorations = nullptr;
+	MapProjection projection;
 };
 
 /// 大地图上的一盏局部光（2026-11-18，大地图光照）：城镇的灯笼、营火、灯塔、传送门和神殿的法光、熔岩、英雄手里的火把。
@@ -325,6 +341,11 @@ public:
 	/// supports it, into a plain surface otherwise. The canvas owns whatever backs it.
 	/// detail 大于 1 时像素比界面缩放倍数再细 detail 倍（大地图放大时的物件层）
 	virtual Canvas createOffscreenCanvas(const Point & size, int detail = 1) const = 0;
+
+	/// 按窗口上实际显示的像素建的离屏画布（2026-12-27，立牌透视的物件层、摇摆层）：Retina 上一个逻辑点合 2.84 个像素这类，不是界面倍数的整数倍。
+	/// 后处理按窗口像素直接读这两层补物件细节，画布与窗口一像素对一像素才不会被线性取样抹软。
+	/// 画上来的图按比界面倍数细 imageDetail 倍取，再缩到画布像素（见 Canvas::imageDetail）
+	virtual Canvas createScreenPixelCanvas(const Point & size, int imageDetail) const = 0;
 
 	/// Largest render target the GPU driver will create, in pixels along one dimension.
 	/// A caller sizing an offscreen canvas from map or window state should stay under this,

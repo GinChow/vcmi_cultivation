@@ -67,6 +67,10 @@ MapViewCache::MapViewCache(const std::shared_ptr<MapViewModel> & model, bool use
 	Point visibleSize = model->getTilesVisibleDimensions();
 	terrainChecksum.resize(boost::extents[visibleSize.x][visibleSize.y]);
 	tilesUpToDate.resize(boost::extents[visibleSize.x][visibleSize.y]);
+
+	// 立牌透视的俯仰：0 关掉；试过 0.2（近处是远处的 1.5 倍）。超过 0.6 地面压得太扁
+	if(const char * value = std::getenv("VCMI_MAP_PARALLAX"))
+		parallaxTilt = std::clamp(std::strtof(value, nullptr), 0.0f, 0.6f);
 }
 
 std::unique_ptr<Canvas> MapViewCache::createCanvas(const Point & size, int detail) const
@@ -78,7 +82,7 @@ std::unique_ptr<Canvas> MapViewCache::createCanvas(const Point & size, int detai
 	return std::make_unique<Canvas>(size, CanvasScalingPolicy::AUTO);
 }
 
-int MapViewCache::wantedObjectDetail() const
+int MapViewCache::wantedObjectDetail(bool cards) const
 {
 	// 高清图只做了 6 倍一档，即 3 倍图的界面下再细 2 倍
 	static constexpr int detailedInterfaceScale = 3;
@@ -86,6 +90,10 @@ int MapViewCache::wantedObjectDetail() const
 
 	const int scaling = ENGINE->screenHandler().getScalingFactor();
 	if(scaling != detailedInterfaceScale)
+		return 1;
+
+	// 小内存档不用 6 倍高清图：一张图、一张部件图集都是 3 倍的四倍大，物件层画布也跟着大四倍（2026-12-27）
+	if(ENGINE->renderHandler().lowMemoryTier())
 		return 1;
 
 	// 屏幕上一个图块占多少物理像素（Retina 窗口按物理像素算）
@@ -97,10 +105,14 @@ int MapViewCache::wantedObjectDetail() const
 	const double tilePixels = model->getSingleTileSize().x * pixelsPerPoint;
 	const int texels = MapViewModel::getNativeTileSize().x * scaling;
 
-	// 留一成余量：默认缩放差不多正好一比一，不必换
+	// 留一成余量：默认缩放差不多正好一比一，不必换。
+	// 2026-12-27 试过提到 1.5 倍：每格 40、48 改用 3 倍图，总内存只少 0.2 GB（缓存腾出的地方又装满了），带高清图的建筑却明显变软，没采用
 	if(tilePixels <= texels * 1.1)
 		return 1;
 
+	// 立牌透视时物件层画布按窗口实际像素建（见 ensureCanvases），不会超限；否则与缓存同大、要按 6 倍建
+	if(cards)
+		return detailMultiplier;
 	const Point size = model->getTilesVisibleDimensions() * MapViewModel::getNativeTileSize() * scaling * detailMultiplier;
 	const int limit = ENGINE->screenHandler().maxOffscreenCanvasSize();
 	return size.x <= limit && size.y <= limit ? detailMultiplier : 1;
@@ -115,7 +127,7 @@ void MapViewCache::ensureCanvases()
 	// follows the number of visible tiles, which on a fully zoomed out Giant map can ask for
 	// more pixels than the driver allows - so it falls back to the bounded, ready-scaled size,
 	// same as the non-GPU path, rather than risk an oversized render target.
-	const Point nativeSizeDimensions = model->getTilesVisibleDimensions() * model->getCacheTileSize();
+	const Point nativeSizeDimensions = model->getCachedTilesRect().dimensions() * model->getCacheTileSize();
 	const int maxCanvasSize = ENGINE->screenHandler().maxOffscreenCanvasSize();
 	const bool nativeSizeFits = nativeSizeDimensions.x <= maxCanvasSize && nativeSizeDimensions.y <= maxCanvasSize;
 	const bool cacheAtNativeSize = useGpu && nativeSizeFits;
@@ -131,9 +143,14 @@ void MapViewCache::ensureCanvases()
 	// 分层合成的着色器靠纹理坐标取模越过环形接缝，所以缓存必须正好是 槽位数 × 图块尺寸。
 	// GPU 缓存都满足这一点（缩得很小时存的是缩小的图块，但仍按槽位排列）；退回窗口大小的缓存则不满足
 	const bool useLayers = wantLayers && cacheAtNativeSize;
-	const int useDetail = useLayers ? wantedObjectDetail() : 1;
+	// 立牌透视：物件四层改成与地图视图同大、每帧整屏重画
+	const bool useCards = useLayers && model->getParallax().active();
+	const Point cardSize = model->getPixelsVisibleDimensions();
+	const int useDetail = useLayers ? wantedObjectDetail(useCards) : 1;
+	const Point outputSize = useCards ? ENGINE->screenHandler().getRenderResolution() : Point();
 
-	if(terrain && canvasesOnGpu == useGpu && cachedAtNativeSize == cacheAtNativeSize && !dimensionsStale && layered == useLayers && objectDetail == useDetail)
+	if(terrain && canvasesOnGpu == useGpu && cachedAtNativeSize == cacheAtNativeSize && !dimensionsStale && layered == useLayers && objectDetail == useDetail
+		&& cardOutputSize == outputSize && cardMode == useCards && (!useCards || cardCanvasSize == cardSize))
 		return;
 
 	// Must run on the rendering thread: this object is constructed while handling a
@@ -152,19 +169,35 @@ void MapViewCache::ensureCanvases()
 
 	layered = useLayers;
 	objectDetail = useDetail;
+	cardOutputSize = outputSize;
+	cardMode = useCards;
+	cardCanvasSize = cardSize;
 	liteLayersCleared = false;
 	// 标记层按需在 present() 里重建（窗口、缩放倍数可能变了）
 	decorationLayer.reset();
 	if(layered)
 	{
-		objectLayer = createCanvas(cacheDimensions, objectDetail);
-		swayLayer = createCanvas(cacheDimensions, objectDetail);
+		// 立牌透视时物件四层在屏幕空间，与地图视图同大；否则与缓存同大、同一环形排布
+		const Point objectSize = cardMode ? cardSize : cacheDimensions;
+		if(cardMode && canvasesOnGpu)
+		{
+			// 立牌透视：与地图视图同大，按窗口实际显示的像素建（Retina 下 3018×1704）。后处理按窗口像素直接读这两层补物件细节，
+			// 一像素对一像素才不被线性取样抹软；6 倍图缩着画进来，只取样一次。原来按 6 倍建（6378×3600），两张多占 130 MB 显存（2026-12-27）
+			objectLayer = std::make_unique<Canvas>(ENGINE->screenHandler().createScreenPixelCanvas(objectSize, objectDetail));
+			swayLayer = std::make_unique<Canvas>(ENGINE->screenHandler().createScreenPixelCanvas(objectSize, objectDetail));
+		}
+		else
+		{
+			objectLayer = createCanvas(objectSize, objectDetail);
+			swayLayer = createCanvas(objectSize, objectDetail);
+		}
 		overlayLayer = createCanvas(cacheDimensions);
 		waterMaskLayer = createCanvas(cacheDimensions);
-		windMaskLayer = createCanvas(cacheDimensions);
-		reliefLayer = createCanvas(cacheDimensions);
+		windMaskLayer = createCanvas(objectSize);
+		reliefLayer = createCanvas(objectSize);
 		splatLayer = createCanvas(cacheDimensions);
-		logGlobal->info("Map cache uses separate layers for water, wind and lighting effects (%dx%d, object detail %d)", cacheDimensions.x, cacheDimensions.y, objectDetail);
+		const Point objectPixels = objectLayer->getRenderArea().dimensions();
+		logGlobal->info("Map cache uses separate layers for water, wind and lighting effects (%dx%d, object detail %d, object layer %dx%d, cards %d)", cacheDimensions.x, cacheDimensions.y, objectDetail, objectPixels.x, objectPixels.y, cardMode ? 1 : 0);
 	}
 	else
 	{
@@ -322,7 +355,15 @@ void MapViewCache::drawPendingLayers(const std::shared_ptr<IMapRendererContext> 
 	std::vector<uint32_t> placeholders(pendingTiles.size(), 0);
 
 	std::vector<std::pair<MapTileLayer, Canvas *>> passes;
-	if(layered)
+	if(layered && cardMode)
+		// 立牌透视：物件四层每帧由 drawCards() 整屏画，不进图块缓存
+		passes = {
+			{MapTileLayer::GROUND, terrain.get()},
+			{MapTileLayer::WATER_MASK, waterMaskLayer.get()},
+			{MapTileLayer::TERRAIN_SPLAT, splatLayer.get()},
+			{MapTileLayer::OVERLAY, overlayLayer.get()}
+		};
+	else if(layered)
 		passes = {
 			{MapTileLayer::GROUND, terrain.get()},
 			{MapTileLayer::WATER_MASK, waterMaskLayer.get()},
@@ -352,7 +393,7 @@ void MapViewCache::drawPendingLayers(const std::shared_ptr<IMapRendererContext> 
 	//  2. 完全在迷雾里的图块只有覆盖层有东西，每个图块只判断一次，其余各层不再逐层去算四周的可见性；
 	//  3. 缓存存缩小图块时（图块不到 16 像素），摇摆层、风场遮罩、起伏层、地形分布层不画、保持清空——
 	//     这么小时树摆不到一个像素，长投影、地表材质也已淡出（见 MapLayerCompositor），树改画回物件层（update() 里关了分层特效）
-	const Rect tilesRect = model->getTilesTotalRect();
+	const Rect tilesRect = model->getCachedTilesRect();
 	const bool fullRedraw = pendingTiles.size() >= static_cast<size_t>(tilesRect.w) * static_cast<size_t>(tilesRect.h);
 	const bool lite = layered && !direct;
 	auto skippedWhenLite = [](MapTileLayer layer)
@@ -2008,7 +2049,7 @@ void MapViewCache::scanFogOffscreen(const std::shared_ptr<IMapRendererContext> &
 		return;
 
 	// 每帧约两千个图块：最大的地图（256 × 256）约半分钟查完一遍，窗口里的图块不在这里查
-	const Rect view = model->getTilesTotalRect();
+	const Rect view = model->getCachedTilesRect();
 	const int rows = std::clamp(2048 / fogSize.x, 1, fogSize.y);
 	for(int r = 0; r < rows; ++r)
 	{
@@ -2285,7 +2326,7 @@ void MapViewCache::sendObjectEffects(const std::shared_ptr<IMapRendererContext> 
 	// 光最远照 5 个图块：可见窗口外这一圈里的光也能照进来
 	constexpr int reach = 5;
 	const int level = model->getLevel();
-	const Rect tiles = model->getTilesTotalRect();
+	const Rect tiles = model->getCachedTilesRect();
 
 	const auto now = std::chrono::steady_clock::now();
 	float dt = 0.0f;
@@ -2902,7 +2943,8 @@ void MapViewCache::updateHighlight(const std::shared_ptr<IMapRendererContext> & 
 			for(int tx = 0; tx < width + extra; ++tx)
 			{
 				const int3 tile(anchor.x - (width - 1) + tx, anchor.y - (height - 1) + ty, anchor.z);
-				if(!context->isInMap(tile))
+				// 平铺时伸出地图的部分本来就不画（图外只画边框）；立牌透视整件画出来、可以高出地图上沿，描边也要整件
+				if(!context->isInMap(tile) && !cardMode)
 					continue;
 				Canvas part(*highlightCanvas, Rect(highlightMargin + tx * 32, highlightMargin + ty * 32, 32, 32));
 				mapRenderer->renderSingleObject(*context, part, tile, object);
@@ -2919,6 +2961,17 @@ void MapViewCache::updateHighlight(const std::shared_ptr<IMapRendererContext> & 
 	highlight.y = static_cast<float>(anchor.y - (height - 1)) - margin;
 	highlight.width = static_cast<float>(width + extra) + 2.0f * margin;
 	highlight.height = static_cast<float>(height) + 2.0f * margin;
+	// 立牌透视：描边画布按这件物件的立牌摆（整件缩放 k、脚底钉在地面上），换算成合成器按平铺摆放时的等效地图坐标
+	if(const MapParallax parallax = model->getParallax(); cardMode && parallax.active())
+	{
+		const float footY = static_cast<float>(anchor.y + 1);
+		const float k = parallax.scaleAt(footY);
+		const float lift = (1.0f - parallax.squash()) * (footY - parallax.centerY);
+		highlight.x = parallax.centerX + k * (highlight.x - parallax.centerX);
+		highlight.y = parallax.centerY + k * (highlight.y - parallax.centerY - lift);
+		highlight.width *= k;
+		highlight.height *= k;
+	}
 	highlight.tone = showGuardian ? MapHighlight::Tone::ENEMY : static_cast<MapHighlight::Tone>(hoveredTone.load());
 	highlight.revision = highlightRevision;
 	// 移上去 0.15 秒内淡入
@@ -3020,7 +3073,7 @@ void MapViewCache::updateBirds(const std::shared_ptr<IMapRendererContext> & cont
 	nextAmbientFlock = now + std::chrono::seconds(18 + static_cast<int>(unit(birdRandom) * 22.0f));
 
 	std::vector<int3> candidates;
-	const Rect tiles = model->getTilesTotalRect();
+	const Rect tiles = model->getCachedTilesRect();
 	for(int y = tiles.top(); y < tiles.bottom(); ++y)
 	{
 		for(int x = tiles.left(); x < tiles.right(); ++x)
@@ -3050,17 +3103,54 @@ void MapViewCache::drawCachedArea(Canvas & target, const Rect & cacheArea, const
 	if(!layered)
 		return;
 
-	target.drawLayerPremultiplied(Canvas(*objectLayer, cacheArea), position, size);
-	target.drawLayerPremultiplied(Canvas(*swayLayer, cacheArea), position, size);
+	// 立牌透视时物件层是屏幕空间的，由 renderCachedTiles() 整张盖上
+	if(!cardMode)
+	{
+		target.drawLayerPremultiplied(Canvas(*objectLayer, cacheArea), position, size);
+		target.drawLayerPremultiplied(Canvas(*swayLayer, cacheArea), position, size);
+	}
 	target.drawLayerPremultiplied(Canvas(*overlayLayer, cacheArea), position, size);
 }
 
 void MapViewCache::update(const std::shared_ptr<IMapRendererContext> & context)
 {
+	// 测试用：每 5 秒在日志里记一次大地图的平均帧率，透视、平铺用同一把尺子比
+	{
+		const auto now = std::chrono::steady_clock::now();
+		if(frameStats.frames == 0)
+		{
+			frameStats.since = now;
+			frameStats.worst = 0.0;
+			frameStats.slow = 0;
+		}
+		else
+		{
+			const double frame = std::chrono::duration<double>(now - frameStats.last).count();
+			frameStats.worst = std::max(frameStats.worst, frame);
+			if(frame > 1.0 / 30.0)
+				++frameStats.slow;
+		}
+		frameStats.last = now;
+		++frameStats.frames;
+		const double seconds = std::chrono::duration<double>(now - frameStats.since).count();
+		if(seconds >= 5.0)
+		{
+			logGlobal->info("Map frames: %.1f fps (cards %d) slow %d worst %.0f ms", (frameStats.frames - 1) / seconds, cardMode ? 1 : 0, frameStats.slow, frameStats.worst * 1000.0);
+			frameStats.frames = 0;
+		}
+	}
+
 	// 拼图地图要整体变灰，水面特效会在灰图上加回颜色，所以灰度视图不分层
 	wantLayers = useGpuLayer && !context->filterGrayscale() && ENGINE->screenHandler().isMapLayeringSupported();
 
+	// 立牌透视只在交给合成器画（分层、不要自己的图层：文字覆盖、传送过渡时没有合成器）时开
+	model->setParallaxTilt(wantLayers && !needsOwnLayer(context) ? parallaxTilt : 0.0f);
 	ensureCanvases();
+	if(!layered && model->getParallax().active())
+	{
+		model->setParallaxTilt(0.0f);
+		ensureCanvases();
+	}
 
 	// 分层才有着色器做风场和光影：这时树木定格在第 0 帧、画进摇摆层，有起伏图的物件只画接触阴影；否则照原来逐帧晃动、画原来的阴影。
 	// 缓存存缩小图块（图块不到 16 像素）时也按不分层画物件：摇摆层、风场、起伏层这时不画（见 drawPendingLayers）
@@ -3098,7 +3188,7 @@ void MapViewCache::update(const std::shared_ptr<IMapRendererContext> & context)
 		sendObjectEffects(context);
 	}
 
-	Rect dimensions = model->getTilesTotalRect();
+	Rect dimensions = model->getCachedTilesRect();
 	bool mapResized = cachedSize != model->getSingleTileSize();
 
 	if(mapResized || dimensions.w != terrainChecksum.shape()[0] || dimensions.h != terrainChecksum.shape()[1])
@@ -3133,6 +3223,11 @@ void MapViewCache::update(const std::shared_ptr<IMapRendererContext> & context)
 
 	drawPendingLayers(context);
 
+	if(cardMode)
+		drawCards(context);
+
+	prefetchAhead(context);
+
 	if(layered)
 		advanceFog();
 
@@ -3148,20 +3243,22 @@ void MapViewCache::update(const std::shared_ptr<IMapRendererContext> & context)
 bool MapViewCache::isUpdatedThisFrame() const
 {
 	return updatedThisFrame
-		&& updatedTilesRect == model->getTilesTotalRect()
+		&& updatedTilesRect == model->getCachedTilesRect()
 		&& cachedSize == model->getSingleTileSize()
 		&& cachedLevel == model->getLevel();
 }
 
 void MapViewCache::forEachCachedBand(const std::function<void(const Rect &, const Point &, const Point &)> & visit) const
 {
+	// 屏幕上平铺时的那片图块；缓存的环形排布按它装着的图块数（立牌透视时比屏幕上的多，见 MapViewModel::getCachedTilesRect）
 	const Rect tilesRect = model->getTilesTotalRect();
+	const Point slots = model->getCachedTilesRect().dimensions();
 	const Point tileSize = model->getSingleTileSize();
 	const Point cacheTileSize = model->getCacheTileSize();
-	const int width = tilesRect.w;
-	const int height = tilesRect.h;
+	const int width = std::min(tilesRect.w, slots.x);
+	const int height = std::min(tilesRect.h, slots.y);
 
-	if(width <= 0 || height <= 0)
+	if(width <= 0 || height <= 0 || slots.x <= 0 || slots.y <= 0)
 		return;
 
 	// Screen position of the tile in the top left corner of the visible window, always within
@@ -3169,19 +3266,21 @@ void MapViewCache::forEachCachedBand(const std::function<void(const Rect &, cons
 	const Point origin = model->getTargetTileArea(int3(tilesRect.x, tilesRect.y, model->getLevel())).topLeft();
 
 	// Position of that same tile inside the cache, which stores tiles wrapped around
-	// on both axes (tile x lives at slot x modulo width).
-	const int firstSlotX = ((tilesRect.x % width) + width) % width;
-	const int firstSlotY = ((tilesRect.y % height) + height) % height;
+	// on both axes (tile x lives at slot x modulo the slot count).
+	const int firstSlotX = ((tilesRect.x % slots.x) + slots.x) % slots.x;
+	const int firstSlotY = ((tilesRect.y % slots.y) + slots.y) % slots.y;
 
 	// Because of the wrapping the visible window is split into at most two bands per axis - so
 	// at most four rectangles, each contiguous both in the cache and on screen.
+	const int firstColumns = std::min(width, slots.x - firstSlotX);
+	const int firstRows = std::min(height, slots.y - firstSlotY);
 	const std::array<std::pair<int, int>, 2> columns = {{ // {first slot, slot count}
-		{firstSlotX, width - firstSlotX},
-		{0, firstSlotX}
+		{firstSlotX, firstColumns},
+		{0, width - firstColumns}
 	}};
 	const std::array<std::pair<int, int>, 2> rows = {{
-		{firstSlotY, height - firstSlotY},
-		{0, firstSlotY}
+		{firstSlotY, firstRows},
+		{0, height - firstRows}
 	}};
 
 	int offsetX = 0;
@@ -3215,6 +3314,104 @@ void MapViewCache::renderCachedTiles(Canvas & target)
 	{
 		drawCachedArea(target, cacheArea, targetPosition, targetSize);
 	});
+
+	// 立牌透视（只在传送过渡的快照里走到这里）：地面是平铺的，物件整张盖上，前后略有错位，过渡时一闪而过
+	if(layered && cardMode)
+	{
+		const Point size = model->getPixelsVisibleDimensions();
+		target.drawLayerPremultiplied(*objectLayer, Point(0, 0), size);
+		target.drawLayerPremultiplied(*swayLayer, Point(0, 0), size);
+	}
+}
+
+void MapViewCache::prefetchAhead(const std::shared_ptr<IMapRendererContext> & context)
+{
+	static const bool disabled = std::getenv("VCMI_MAP_NO_PREFETCH") != nullptr; // 测试对照用
+	if(disabled || !terrain)
+		return;
+
+	const auto now = std::chrono::steady_clock::now();
+	const Point tile = model->getSingleTileSize();
+	const Point center = model->getMapViewCenter();
+	const float x = static_cast<float>(center.x) / static_cast<float>(std::max(1, tile.x));
+	const float y = static_cast<float>(center.y) / static_cast<float>(std::max(1, tile.y));
+	const int level = model->getLevel();
+
+	PrefetchMotion & motion = prefetchMotion;
+	if(motion.valid && motion.level == level)
+	{
+		const float seconds = std::chrono::duration<float>(now - motion.time).count();
+		if(seconds > 0.0f && seconds < 0.5f)
+		{
+			// 镜头一帧帧挪，速度按约 0.2 秒的窗口平滑
+			const float blend = std::min(1.0f, seconds / 0.2f);
+			motion.velocityX += ((x - motion.x) / seconds - motion.velocityX) * blend;
+			motion.velocityY += ((y - motion.y) / seconds - motion.velocityY) * blend;
+		}
+		else
+		{
+			motion.velocityX = 0.0f;
+			motion.velocityY = 0.0f;
+		}
+	}
+	else
+	{
+		motion.velocityX = 0.0f;
+		motion.velocityY = 0.0f;
+	}
+	motion.valid = true;
+	motion.level = level;
+	motion.x = x;
+	motion.y = y;
+	motion.time = now;
+
+	// 停着或慢慢挪时不预读：猜不出方向，读了多半白读
+	if(std::hypot(motion.velocityX, motion.velocityY) < 1.0f || ENGINE->renderHandler().prefetchSaturated())
+		return;
+
+	// 往前看 0.6 秒，最多半屏
+	const Rect visible = model->getCachedTilesRect();
+	const Rect drawn(visible.x - 1, visible.y, visible.w + 2, visible.h + 2); // 同 drawCards 找物件的范围
+	const int dx = std::clamp(static_cast<int>(std::lround(motion.velocityX * 0.6f)), -visible.w / 2, visible.w / 2);
+	const int dy = std::clamp(static_cast<int>(std::lround(motion.velocityY * 0.6f)), -visible.h / 2, visible.h / 2);
+	if(dx == 0 && dy == 0)
+		return;
+
+	const Rect ahead(drawn.x + dx, drawn.y + dy, drawn.w, drawn.h);
+	const int outputScale = objectLayer ? objectLayer->getImageScalingFactor() : terrain->getScalingFactor();
+	mapRenderer->prefetchObjects(*context, ahead, drawn, level, outputScale, objectDetail > 1, 16);
+}
+
+void MapViewCache::drawCards(const std::shared_ptr<IMapRendererContext> & context)
+{
+	for(Canvas * canvas : {objectLayer.get(), swayLayer.get(), windMaskLayer.get(), reliefLayer.get()})
+		canvas->clear(ColorRGBA(0, 0, 0, 0));
+
+	MapCardView view;
+	view.parallax = model->getParallax();
+	view.tileSize = static_cast<float>(model->getSingleTileSize().x);
+	view.viewSize = model->getPixelsVisibleDimensions();
+	// 缓存装着的图块再往左右、下各放一行：脚底在屏幕下沿外、身子伸进屏幕的物件也要找到
+	const Rect cached = model->getCachedTilesRect();
+	view.tiles = Rect(cached.x - 1, cached.y, cached.w + 2, cached.h + 2);
+	view.level = model->getLevel();
+
+	MapCardTargets targets;
+	targets.objects = objectLayer.get();
+	targets.sway = swayLayer.get();
+	targets.windMask = windMaskLayer.get();
+	targets.relief = reliefLayer.get();
+
+	// 测试用：每 240 帧在日志里记一次平均每帧画了几件、CPU 花了多少（只是发出绘制命令的时间，不含 GPU）
+	const auto started = std::chrono::steady_clock::now();
+	const size_t count = mapRenderer->renderCards(*context, view, targets);
+	cardStats.seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+	cardStats.cards += count;
+	if(++cardStats.frames >= 240)
+	{
+		logGlobal->info("Map cards: %.1f objects, %.2f ms per frame", static_cast<double>(cardStats.cards) / cardStats.frames, cardStats.seconds * 1000.0 / cardStats.frames);
+		cardStats = {};
+	}
 }
 
 void MapViewCache::present(const std::shared_ptr<IMapRendererContext> & context, const Rect & targetArea)
@@ -3240,7 +3437,7 @@ void MapViewCache::present(const std::shared_ptr<IMapRendererContext> & context,
 	if(layered)
 	{
 		// 着色器要知道缓存的环形排布：槽位数，以及可见窗口左上角图块是哪个、放在哪个槽位
-		const Rect tilesRect = model->getTilesTotalRect();
+		const Rect tilesRect = model->getCachedTilesRect();
 		const Point slots = tilesRect.dimensions();
 
 		MapLayerSet layers;
@@ -3257,6 +3454,20 @@ void MapViewCache::present(const std::shared_ptr<IMapRendererContext> & context,
 		layers.tileSize = model->getSingleTileSize().x;
 		layers.viewArea = targetArea;
 		layers.decorations = updateDecorationLayer(context);
+
+		// 屏幕上的地图坐标：worldOrigin 那一格按平铺落在哪、一格多少像素（立牌透视时那一格在屏幕外，不能再从第一块区域推算）
+		const Point tile = model->getSingleTileSize();
+		const Point viewTopLeft = model->getMapViewCenter() - model->getPixelsVisibleDimensions() / 2; // 地图视图左上角的世界像素
+		MapProjection & projection = layers.projection;
+		projection.parallax = model->getParallax();
+		projection.originX = static_cast<float>(targetArea.x + (tilesRect.x * tile.x - viewTopLeft.x) * scaling);
+		projection.originY = static_cast<float>(targetArea.y + (tilesRect.y * tile.y - viewTopLeft.y) * scaling);
+		projection.tilePixels = static_cast<float>(tile.x * scaling);
+		projection.cards = cardMode;
+		projection.objectOriginX = static_cast<float>(viewTopLeft.x) / static_cast<float>(tile.x) - static_cast<float>(tilesRect.x);
+		projection.objectOriginY = static_cast<float>(viewTopLeft.y) / static_cast<float>(tile.y) - static_cast<float>(tilesRect.y);
+		projection.objectTilesX = static_cast<float>(model->getPixelsVisibleDimensions().x) / static_cast<float>(tile.x);
+		projection.objectTilesY = static_cast<float>(model->getPixelsVisibleDimensions().y) / static_cast<float>(tile.y);
 
 		ENGINE->screenHandler().presentMapLayers(*terrain, layers, regions);
 	}
@@ -3282,7 +3493,8 @@ bool MapViewCache::needsOwnLayer(const std::shared_ptr<IMapRendererContext> & co
 
 void MapViewCache::drawImageOverlay(const std::shared_ptr<IMapRendererContext> & context, Canvas & target)
 {
-	Rect dimensions = model->getTilesTotalRect();
+	// 立牌透视时屏幕上露出的地面比平铺时多，标记按透视摆到格子上
+	Rect dimensions = model->getCachedTilesRect();
 
 	for(int y = dimensions.top(); y < dimensions.bottom(); ++y)
 	{
@@ -3293,7 +3505,7 @@ void MapViewCache::drawImageOverlay(const std::shared_ptr<IMapRendererContext> &
 
 			if(overlay)
 			{
-				Rect targetRect = model->getTargetTileArea(tile);
+				Rect targetRect = model->getProjectedTileArea(tile);
 				Point position = targetRect.center() - overlay->dimensions() / 2;
 				target.draw(overlay, position);
 			}

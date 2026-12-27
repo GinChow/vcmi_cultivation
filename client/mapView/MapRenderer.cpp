@@ -13,6 +13,7 @@
 
 #include "IMapRendererContext.h"
 #include "MapObjectRig.h"
+#include "MapViewModel.h"
 #include "mapHandler.h"
 
 #include "../CPlayerInterface.h"
@@ -22,6 +23,7 @@
 #include "../GameEngine.h"
 #include "render/CAnimation.h"
 #include "render/Canvas.h"
+#include "render/ICacheableAsset.h"
 #include "render/IImage.h"
 #include "render/IRenderHandler.h"
 #include "render/IScreenHandler.h"
@@ -856,6 +858,391 @@ void MapRendererObjects::renderRiggedBody(IMapRendererContext & context, Canvas 
 	const uint32_t seed = object->id.getNum();
 	if(transparency != 0 && body.rig->touches(area))
 		body.rig->draw(target, area, body.rig->stepAt(context.objectClock(), seed), seed, transparency, layer);
+}
+
+CanvasImageTransform MapRendererObjects::cardTransform(const MapCardView & view, const Card & card, const Point & imageSize) const
+{
+	const MapParallax & parallax = view.parallax;
+	const float tile = view.tileSize;
+	const float halfX = static_cast<float>(view.viewSize.x) * 0.5f;
+	const float halfY = static_cast<float>(view.viewSize.y) * 0.5f;
+	const float squash = parallax.squash();
+	const float native = static_cast<float>(MapViewModel::getNativeTileSize().x);
+	// 这张图左上角的地图坐标（图块）：各层图都与本体右下角对齐（同 renderImage）
+	const float left = static_cast<float>(card.bodyCorner.x - imageSize.x) / native;
+	const float top = static_cast<float>(card.bodyCorner.y - imageSize.y) / native;
+
+	CanvasImageTransform transform;
+	// 原版的阴影（自带在图里或单独一层）照画：大地图没有另投的影子
+	transform.keepShadow = true;
+
+	if(card.flat)
+	{
+		// 贴地物件：地面透视在物件中心处的一阶近似，整件铺在地上（纵向压扁，横向随行略有斜切）
+		const float k0 = card.scale;
+		const float dk = k0 * k0 * parallax.tilt * squash / parallax.halfHeight; // dk / dy
+		const float qx0 = card.centerX - parallax.centerX;
+		const float qy0 = card.centerY - parallax.centerY;
+		transform.xx = tile * k0 / native;
+		transform.xy = tile * qx0 * dk / native;
+		transform.x0 = halfX + tile * (k0 * (left - parallax.centerX) + qx0 * dk * (top - parallax.centerY - qy0));
+		transform.yx = 0.0f;
+		transform.yy = tile * squash * (k0 + qy0 * dk) / native;
+		transform.y0 = halfY + tile * (squash * k0 * qy0 + squash * (k0 + qy0 * dk) * (top - parallax.centerY - qy0));
+		return transform;
+	}
+
+	// 立牌：整件等比缩放 k，脚底那一行正好落在它下面那块地面投影后的位置上；比脚底高的部分按原样竖着，不压扁
+	const float k = card.scale;
+	transform.xx = tile * k / native;
+	transform.yy = tile * k / native;
+	transform.x0 = halfX + tile * k * (left - parallax.centerX);
+	transform.y0 = halfY + tile * k * (top - parallax.centerY - (1.0f - squash) * (card.footY - parallax.centerY));
+	return transform;
+}
+
+void MapRendererObjects::renderCardImage(IMapRendererContext & context, Canvas & target, const MapCardView & view, const Card & card, const std::shared_ptr<IImage> & image, double transparencyFactor, bool applyOwnerColor, std::optional<MapMaskBlend> mask)
+{
+	if(!image)
+		return;
+
+	const auto transparency = static_cast<uint8_t>(std::round(255 * context.objectTransparency(card.object->id, card.tile) * transparencyFactor));
+	if(transparency == 0)
+		return;
+
+	image->setAlpha(transparency);
+	if(applyOwnerColor && card.object->ID != Obj::HERO)
+	{
+		if(card.object->getOwner().isValidPlayer())
+			image->setOverlayColor(graphics->playerColors[card.object->getOwner().getNum()]);
+
+		if(card.object->getOwner() == PlayerColor::NEUTRAL)
+			image->setOverlayColor(graphics->neutralColor);
+	}
+
+	CanvasImageTransformGuard guard(target, cardTransform(view, card, image->dimensions()));
+	if(mask)
+		target.drawMapMask(image, Point(0, 0), Rect(Point(0, 0), image->dimensions()), *mask);
+	else
+		target.draw(image, Point(0, 0));
+}
+
+void MapRendererObjects::renderCardRig(IMapRendererContext & context, Canvas & target, const MapCardView & view, const Card & card, const RiggedBody & body, double transparencyFactor, CanvasMeshBlend layer)
+{
+	const auto mask = layer == CanvasMeshBlend::OCCLUDER ? std::optional(MapMaskBlend::OCCLUDER) : std::nullopt;
+	renderCardImage(context, target, view, card, layer == CanvasMeshBlend::RELIEF ? body.relief : body.image, transparencyFactor, false, mask);
+
+	const auto transparency = static_cast<uint8_t>(std::round(255 * context.objectTransparency(card.object->id, card.tile) * transparencyFactor));
+	// 部件按底图的坐标摆（整张底图就是区域），变换与底图相同
+	const Rect area(Point(0, 0), body.image->dimensions());
+	const uint32_t seed = card.object->id.getNum();
+	if(transparency != 0 && body.rig->touches(area))
+	{
+		CanvasImageTransformGuard guard(target, cardTransform(view, card, body.image->dimensions()));
+		body.rig->draw(target, area, body.rig->stepAt(context.objectClock(), seed), seed, transparency, layer);
+	}
+}
+
+void MapRendererObjects::renderCardObject(IMapRendererContext & context, Canvas & target, const MapCardView & view, const Card & card, double transparencyFactor, std::optional<MapMaskBlend> mask)
+{
+	const auto & images = getObjectImages(context, card.object);
+
+	if(const auto & body = getRiggedBody(card.object); body.rig && (!mask || *mask == MapMaskBlend::OCCLUDER) && target.canDrawMesh())
+		renderCardRig(context, target, view, card, body, transparencyFactor, mask ? CanvasMeshBlend::OCCLUDER : CanvasMeshBlend::NORMAL);
+	else
+		renderCardImage(context, target, view, card, images[LAYER_BODY], transparencyFactor, images[LAYER_COLOR_OVERLAY] == nullptr, mask);
+
+	for(auto layer : {LAYER_COLOR_OVERLAY, LAYER_FLAG, LAYER_OVERLAY})
+		renderCardImage(context, target, view, card, images[layer], transparencyFactor, true, mask);
+}
+
+size_t MapRendererObjects::renderCards(IMapRendererContext & context, const MapCardView & view, const MapCardTargets & targets)
+{
+	const MapParallax & parallax = view.parallax;
+	const Rect & tiles = view.tiles;
+	const float native = static_cast<float>(MapViewModel::getNativeTileSize().x);
+
+	// 1. 找物件。完全在迷雾里的图块（自己和四周都看不见）原版不画物件，这里也不从它找；
+	//    可见性先按图块查一遍放进表里，四周八格从表里读
+	const int gridWidth = tiles.w + 2;
+	const int gridHeight = tiles.h + 2;
+	std::vector<uint8_t> visible(static_cast<size_t>(gridWidth) * gridHeight, 0);
+	for(int gy = 0; gy < gridHeight; ++gy)
+	{
+		for(int gx = 0; gx < gridWidth; ++gx)
+		{
+			const int3 tile(tiles.x - 1 + gx, tiles.y - 1 + gy, view.level);
+			visible[gy * gridWidth + gx] = context.isInMap(tile) && context.isVisible(tile) ? 1 : 0;
+		}
+	}
+
+	const Rect screen(Point(-view.viewSize.x / 4, -view.viewSize.y / 4), view.viewSize + view.viewSize / 2);
+	std::vector<Card> cards;
+	std::unordered_set<int32_t> seen;
+	for(int y = tiles.top(); y < tiles.bottom(); ++y)
+	{
+		for(int x = tiles.left(); x < tiles.right(); ++x)
+		{
+			const int3 tile(x, y, view.level);
+			if(!context.isInMap(tile))
+				continue;
+
+			bool seenFromHere = false;
+			for(int dy = 0; dy < 3 && !seenFromHere; ++dy)
+				for(int dx = 0; dx < 3 && !seenFromHere; ++dx)
+					seenFromHere = visible[(y - tiles.y + dy) * gridWidth + (x - tiles.x + dx)] != 0;
+			if(!seenFromHere)
+				continue;
+
+			for(const auto & objectID : context.getObjects(tile))
+			{
+				const CGObjectInstance * object = context.getObject(objectID);
+				if(!object || !seen.insert(objectID.getNum()).second)
+					continue;
+
+				// 特殊地面、湖这类水面装饰物画在地面层（仍按图块缓存）
+				if(MapObjectDrawOrder::isSpecialGround(object) || getEffectKind(object).waterSurface)
+					continue;
+
+				const auto & images = getObjectImages(context, object);
+				const auto & rigged = getRiggedBody(object);
+				std::shared_ptr<IImage> body = rigged.rig && rigged.image ? rigged.image : images[LAYER_BODY];
+				if(!body)
+					body = images[LAYER_SHADOW];
+				if(!body)
+					continue;
+
+				Card card;
+				card.object = object;
+				card.tile = tile;
+				// 同 renderImage：图的右下角落在 本格 + 偏移 的右下角（偏移对每一格算出来的右下角都一样，移动中的英雄是插值后的位置）
+				card.bodyCorner = Point(tile.x, tile.y) * MapViewModel::getNativeTileSize() + context.objectImageOffset(objectID, tile) + MapViewModel::getNativeTileSize();
+				const Point size = body->dimensions();
+				card.sortRow = static_cast<float>(card.bodyCorner.y) / native;
+				const Rect content = body->contentRect();
+				const int bottom = content.w > 0 && content.h > 0 ? card.bodyCorner.y - size.y + content.bottom() : card.bodyCorner.y;
+				card.footY = static_cast<float>(bottom) / native;
+				card.centerX = (static_cast<float>(card.bodyCorner.x) - static_cast<float>(size.x) * 0.5f) / native;
+				card.centerY = (static_cast<float>(card.bodyCorner.y) - static_cast<float>(size.y) * 0.5f) / native;
+				card.flat = object->appearance && object->appearance->printPriority > 0;
+				card.sway = isSwaying(object);
+				card.scale = parallax.scaleAt(card.flat ? card.centerY : card.footY);
+
+				// 屏幕上的外接矩形：看不见的不画，当前英雄有没有被盖住也按它判断
+				const CanvasImageTransform transform = cardTransform(view, card, size);
+				float left = 1e9f;
+				float right = -1e9f;
+				float top = 1e9f;
+				float lowest = -1e9f;
+				for(int cx : {0, size.x})
+				{
+					for(int cy : {0, size.y})
+					{
+						const float px = transform.xx * static_cast<float>(cx) + transform.xy * static_cast<float>(cy) + transform.x0;
+						const float py = transform.yx * static_cast<float>(cx) + transform.yy * static_cast<float>(cy) + transform.y0;
+						left = std::min(left, px);
+						right = std::max(right, px);
+						top = std::min(top, py);
+						lowest = std::max(lowest, py);
+					}
+				}
+				card.screen = Rect(static_cast<int>(std::floor(left)), static_cast<int>(std::floor(top)),
+					static_cast<int>(std::ceil(right - left)) + 1, static_cast<int>(std::ceil(lowest - top)) + 1);
+				if(!card.screen.intersectionTest(screen))
+					continue;
+
+				cards.push_back(card);
+			}
+		}
+	}
+
+	// 2. 前后：贴地的最先；其余按本体下沿所在的行由远到近，同一行里英雄、船在后（画在上面），再按载入顺序；print priority 为负的总在最上
+	const auto group = [](const Card & card)
+	{
+		if(card.flat)
+			return 0;
+		return card.object->appearance && card.object->appearance->printPriority < 0 ? 2 : 1;
+	};
+	std::ranges::stable_sort(cards, [&](const Card & a, const Card & b)
+	{
+		return std::make_tuple(group(a), a.sortRow, MapObjectDrawOrder::usesFixedDrawSlot(a.object) ? 1 : 0, a.object->id.getNum())
+			< std::make_tuple(group(b), b.sortRow, MapObjectDrawOrder::usesFixedDrawSlot(b.object) ? 1 : 0, b.object->id.getNum());
+	});
+
+	// 3. 物件层：贴地物件本体 → 所有阴影（同 H3：阴影在第 0 层之上、其余本体之下，不会压暗别的物件）→ 其余本体。
+	//    摇摆物件的本体另画在摇摆层（下面第 4 步）；两层分开画完，不来回切换渲染目标（每切一次 GPU 要新开一个渲染通道）
+	const auto swayTarget = [&](const Card & card) { return card.sway && targets.sway; };
+	for(const Card & card : cards)
+		if(card.flat && !swayTarget(card))
+			renderCardObject(context, *targets.objects, view, card);
+
+	for(const Card & card : cards)
+		renderCardImage(context, *targets.objects, view, card, getObjectImages(context, card.object)[LAYER_SHADOW], 1.0, false);
+
+	std::optional<size_t> activeHero;
+	bool activeHeroCovered = false;
+	for(size_t i = 0; i < cards.size(); ++i)
+	{
+		const Card & card = cards[i];
+		if(card.flat)
+			continue;
+
+		if(!swayTarget(card))
+			renderCardObject(context, *targets.objects, view, card);
+
+		if(context.isActiveHero(card.object))
+			activeHero = i;
+		else if(activeHero && card.screen.intersectionTest(cards[*activeHero].screen))
+			activeHeroCovered = true;
+	}
+
+	// 同 renderTile()：当前英雄被盖住（包括被摇摆物件盖住）时在物件层最上面再画一遍半透明的他
+	if(activeHeroCovered)
+		renderCardObject(context, *targets.objects, view, cards[*activeHero], activeHeroTransparency);
+
+	// 摇摆层：同样贴地的先画
+	if(targets.sway)
+	{
+		for(const Card & card : cards)
+			if(card.flat && card.sway)
+				renderCardObject(context, *targets.sway, view, card);
+		for(const Card & card : cards)
+			if(!card.flat && card.sway)
+				renderCardObject(context, *targets.sway, view, card);
+	}
+
+	// 4. 起伏层：顺序同物件层，有起伏图的画起伏图，其余画清零剪影（见 renderRelief）
+	if(targets.relief)
+	{
+		for(const Card & card : cards)
+		{
+			if(const auto & body = getRiggedBody(card.object); body.relief && targets.relief->canDrawMesh())
+				renderCardRig(context, *targets.relief, view, card, body, 1.0, CanvasMeshBlend::RELIEF);
+			else if(getEffectKind(card.object).relief)
+				renderCardImage(context, *targets.relief, view, card, getReliefAnimation(card.object)->getImage(0, 0), 1.0, false);
+			else
+				renderCardObject(context, *targets.relief, view, card, 1.0, MapMaskBlend::CUTOUT);
+		}
+		if(activeHeroCovered)
+			renderCardObject(context, *targets.relief, view, cards[*activeHero], activeHeroTransparency, MapMaskBlend::CUTOUT);
+	}
+
+	// 5. 风场遮罩：摇摆物件画参数图，别的物件只在可能和摇摆物件叠在一起时画遮挡剪影（见 renderWindMask）
+	if(targets.windMask)
+	{
+		std::vector<Rect> swaying;
+		const int reach = static_cast<int>(std::ceil(view.tileSize));
+		for(const Card & card : cards)
+			if(card.sway)
+				swaying.push_back(Rect(card.screen.topLeft() - Point(reach, reach), card.screen.dimensions() + Point(reach, reach) * 2));
+
+		if(!swaying.empty())
+		{
+			for(const Card & card : cards)
+			{
+				if(card.sway)
+				{
+					if(const auto parameters = getWindMaskAnimation(card.object))
+						renderCardImage(context, *targets.windMask, view, card, parameters->getImage(0, 0), 1.0, false, MapMaskBlend::SWAY_PARAMETERS);
+				}
+				else if(std::ranges::any_of(swaying, [&](const Rect & area) { return area.intersectionTest(card.screen); }))
+					renderCardObject(context, *targets.windMask, view, card, 1.0, MapMaskBlend::OCCLUDER);
+			}
+			if(activeHeroCovered)
+				renderCardObject(context, *targets.windMask, view, cards[*activeHero], activeHeroTransparency, MapMaskBlend::OCCLUDER);
+		}
+	}
+	return cards.size();
+}
+
+size_t MapRendererObjects::prefetchObjects(IMapRendererContext & context, const Rect & area, const Rect & skip, int level, int outputScale, bool meshDetailed, size_t maxObjects)
+{
+	// 近的先：按到 skip 那片的格数排
+	std::vector<std::pair<int, int3>> tiles;
+	for(int y = area.top(); y < area.bottom(); ++y)
+	{
+		for(int x = area.left(); x < area.right(); ++x)
+		{
+			if(x >= skip.left() && x < skip.right() && y >= skip.top() && y < skip.bottom())
+				continue;
+			const int3 tile(x, y, level);
+			if(!context.isInMap(tile) || !context.isVisible(tile))
+				continue;
+			const int dx = x < skip.left() ? skip.left() - x : (x >= skip.right() ? x - skip.right() + 1 : 0);
+			const int dy = y < skip.top() ? skip.top() - y : (y >= skip.bottom() ? y - skip.bottom() + 1 : 0);
+			tiles.emplace_back(std::max(dx, dy), tile);
+		}
+	}
+	std::ranges::stable_sort(tiles, [](const auto & a, const auto & b) { return a.first < b.first; });
+
+	const uint32_t frame = ICacheableAsset::currentFrame.load(std::memory_order_relaxed);
+	std::vector<ImageLocator> locators;
+	size_t objects = 0;
+
+	const auto addFrames = [&](const std::shared_ptr<CAnimation> & animation, size_t group, bool firstFrameOnly)
+	{
+		if(!animation)
+			return;
+		const size_t frames = animation->size(group);
+		// 逐帧动画一轮里都要画到，最多先读 12 帧
+		const size_t count = firstFrameOnly ? std::min<size_t>(frames, 1) : std::min<size_t>(frames, 12);
+		for(size_t i = 0; i < count; ++i)
+			locators.push_back(animation->getImageLocator(i, group));
+	};
+
+	for(const auto & [distance, tile] : tiles)
+	{
+		for(const auto & objectID : context.getObjects(tile))
+		{
+			const CGObjectInstance * object = context.getObject(objectID);
+			// 英雄、船少，帧又多、随朝向换组，不预读
+			if(!object || object->ID == Obj::HERO || object->ID == Obj::BOAT)
+				continue;
+
+			auto [it, inserted] = prefetchedObjects.try_emplace(objectID.getNum(), frame);
+			if(!inserted)
+			{
+				if(frame - it->second < 300)
+					continue;
+				it->second = frame;
+			}
+
+			// 骨架只在已经读过时才看（第一次读骨架要在这里读本体图，不划算）
+			const auto rigged = riggedBodies.find(spriteName(object));
+			const bool rig = rigged != riggedBodies.end() && rigged->second.rig;
+			const bool firstFrame = isFrozenBySway(object) || rig;
+			const size_t group = context.objectGroupIndex(objectID);
+
+			const bool relief = layeredEffects && objectIsSplitIntoLayers(object) && getEffectKind(object).relief;
+			const auto reliefAnimation = relief ? getReliefAnimation(object) : nullptr;
+			if(reliefAnimation)
+			{
+				addFrames(reliefAnimation, 0, true);
+				if(reliefAnimation->size(1) > 0)
+					addFrames(reliefAnimation, 1, true);
+			}
+			if(!reliefAnimation || reliefAnimation->size(1) == 0)
+				addFrames(getShadowAnimation(object), group, firstFrame);
+			addFrames(getBodyAnimation(object), group, firstFrame);
+			addFrames(getColorOverlayAnimation(object), group, false);
+			if(isSwaying(object))
+				addFrames(getWindMaskAnimation(object), 0, true);
+
+			if(rig)
+			{
+				Canvas::prefetchMeshTexture(rigged->second.rig->atlasPath(), false, meshDetailed);
+				Canvas::prefetchMeshTexture(rigged->second.rig->atlasPath(), true, false);
+			}
+
+			if(++objects >= maxObjects)
+				break;
+		}
+		if(objects >= maxObjects)
+			break;
+	}
+
+	ENGINE->renderHandler().prefetchImages(locators, outputScale);
+	return objects;
 }
 
 std::shared_ptr<CAnimation> MapRendererObjects::getWaterMaskAnimation(const CGObjectInstance * obj)
@@ -1761,6 +2148,16 @@ MapVegetation MapRenderer::vegetationAt(IMapRendererContext & context, const int
 	if(!context.isInMap(coordinates))
 		return {};
 	return rendererObjects.vegetationAt(context, coordinates);
+}
+
+size_t MapRenderer::renderCards(IMapRendererContext & context, const MapCardView & view, const MapCardTargets & targets)
+{
+	return rendererObjects.renderCards(context, view, targets);
+}
+
+size_t MapRenderer::prefetchObjects(IMapRendererContext & context, const Rect & area, const Rect & skip, int level, int outputScale, bool meshDetailed, size_t maxObjects)
+{
+	return rendererObjects.prefetchObjects(context, area, skip, level, outputScale, meshDetailed, maxObjects);
 }
 
 void MapRenderer::renderTileLayer(IMapRendererContext & context, Canvas & target, const int3 & coordinates, MapTileLayer layer, bool withOverlays)

@@ -138,7 +138,48 @@ class MapViewCache
 	/// 物件层、摇摆层比界面倍数再细几倍（2026-12-16，摇摆层 2026-12-18）：屏幕上一个图块的像素多过界面倍数那档贴图时为 2（3 倍图的界面下即 6 倍，
 	/// 用模组的 Sprites6x，没有的物件平滑拉大），否则为 1。其余各层不变：合成着色器按比例取样，层与层的像素数可以不同
 	int objectDetail = 1;
-	int wantedObjectDetail() const;
+	/// cards：物件四层是不是与地图视图同大的屏幕空间画布（立牌透视）
+	int wantedObjectDetail(bool cards) const;
+	/// 立牌透视时物件层、摇摆层按窗口实际显示的像素建（2026-12-27，见 IScreenHandler::createScreenPixelCanvas），
+	/// 图仍按 objectDetail 取。窗口的像素数变了（拖窗口、换屏幕）要重建，所以记下建的时候窗口多大
+	Point cardOutputSize;
+
+	/// 立牌透视（2026-12-22）：开启时物件、摇摆、风场遮罩、起伏四层不再按图块缓存，每帧把一屏物件整件画成与地图视图同大的四张图（见 drawCards），
+	/// 地面类的层照旧按图块缓存（范围按透视加宽）、合成时按反算的地面坐标取样
+	bool cardMode = false;
+	Point cardCanvasSize;
+	/// 想要的俯仰：环境变量 VCMI_MAP_PARALLAX，没给为 0.2。实际用多少还看是否分层、图块多大（见 MapViewModel::getParallax）
+	float parallaxTilt = 0.2f;
+	/// 把一屏物件画进四张屏幕空间的物件层（只在 cardMode 时）
+	void drawCards(const std::shared_ptr<IMapRendererContext> & context);
+
+	/// 预读（2026-12-22）：按镜头这一阵挪动的速度，把约 0.6 秒后要露出来的那片格子里的物件交给后台先解码
+	void prefetchAhead(const std::shared_ptr<IMapRendererContext> & context);
+	struct PrefetchMotion
+	{
+		bool valid = false;
+		int level = 0;
+		float x = 0.0f; ///< 上一帧镜头（图块）
+		float y = 0.0f;
+		float velocityX = 0.0f; ///< 平滑后的速度（图块/秒）
+		float velocityY = 0.0f;
+		std::chrono::steady_clock::time_point time;
+	} prefetchMotion;
+	struct CardStats
+	{
+		int frames = 0;
+		size_t cards = 0;
+		double seconds = 0.0;
+	} cardStats;
+	struct FrameStats
+	{
+		int frames = 0;
+		std::chrono::steady_clock::time_point since;
+		/// 上一帧的时刻、这 5 秒里最慢的一帧、超过 33 毫秒（掉到 30 帧以下）的帧数
+		std::chrono::steady_clock::time_point last;
+		double worst = 0.0;
+		int slow = 0;
+	} frameStats;
 	std::unique_ptr<Canvas> swayLayer;
 	std::unique_ptr<Canvas> overlayLayer;
 	std::unique_ptr<Canvas> waterMaskLayer;

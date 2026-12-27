@@ -156,6 +156,9 @@ public:
 	/// detail 只有 SDL3 版用（大地图放大时的物件层），本后端忽略
 	virtual Canvas createOffscreenCanvas(const Point & size, int detail = 1) const = 0;
 
+	/// SDL3 版按窗口实际像素建、给立牌透视的物件层用；本后端同 createOffscreenCanvas
+	virtual Canvas createScreenPixelCanvas(const Point & size, int imageDetail) const = 0;
+
 	/// A software surface has no GPU-imposed size limit
 	int maxOffscreenCanvasSize() const { return INT_MAX; }
 

@@ -54,6 +54,7 @@ public:
 		Point worldOrigin;                 ///< 可见窗口左上角图块的地图坐标
 		Point slotOrigin;                  ///< 该图块在缓存中的槽位
 		float cacheWidth = 0.0f;           ///< 缓存纹理的像素宽度
+		MapProjection projection;          ///< 立牌透视与屏幕上的地图坐标（见 MapLayerSet::projection）
 		float time = 0.0f;                 ///< 合成器的时钟（秒）
 		float strength = 0.0f;             ///< 粒子强度 0~1：图块在屏幕上太小时为 0，整批不画
 		float weatherStrength = 0.0f;      ///< 天气粒子（雪、余烬、瘴气、雨丝）的强度：要放大到图块够大才出现，缩到全图时不算
@@ -170,11 +171,27 @@ private:
 	/// 地图坐标（图块）到屏幕像素的换算：屏幕位置 = origin + (地图坐标 − world) × tilePixels
 	struct Placement
 	{
-		float originX = 0.0f;    ///< 可见窗口左上角图块的左上角在屏幕上的位置
+		float originX = 0.0f;    ///< 可见窗口左上角图块的左上角在屏幕上的位置（按平铺）
 		float originY = 0.0f;
 		float worldX = 0.0f;     ///< 该图块的地图坐标
 		float worldY = 0.0f;
 		float tilePixels = 0.0f; ///< 一个图块在屏幕上多少像素
+		MapParallax parallax;    ///< 立牌透视：粒子当作地面上的点投到屏幕上（tilt 为 0 时平铺）
+
+		/// 地图坐标 → 屏幕像素
+		void toScreen(float mapX, float mapY, float & screenX, float & screenY) const
+		{
+			if(parallax.active())
+			{
+				float offsetX = 0.0f;
+				float offsetY = 0.0f;
+				parallax.groundToScreen(mapX, mapY, offsetX, offsetY);
+				mapX = parallax.centerX + offsetX;
+				mapY = parallax.centerY + offsetY;
+			}
+			screenX = originX + (mapX - worldX) * tilePixels;
+			screenY = originY + (mapY - worldY) * tilePixels;
+		}
 	};
 
 	/// 扬起的一团尘土（雪沫）：在地图坐标里，按合成器的时钟算年龄
@@ -248,6 +265,8 @@ private:
 
 	/// 加一个四边形：中心 center、两个半轴 axisX、axisY（都以图块为单位），纹理坐标在 ±extentX、±extentY 之间，
 	/// kind 是粒子种类（片元着色器据此决定画什么，编进纹理坐标 y），color 是交给片元着色器的参数
+	/// 地图上一点在物件层、摇摆层、风场遮罩里的纹理坐标（不透视时缓存按图块环形存放；立牌透视时这几层是屏幕空间的）
+	static void objectLayerUV(const Frame & frame, float mapX, float mapY, float & u, float & v);
 	void addQuad(std::vector<SDL_Vertex> & target, const Placement & placement, float centerX, float centerY,
 		float axisXx, float axisXy, float axisYx, float axisYy, float extentX, float extentY, int kind, const SDL_FColor & color) const;
 

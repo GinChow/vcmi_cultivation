@@ -127,6 +127,7 @@ public:
 	Canvas getScreenCanvas() const final;
 	Canvas getLayerCanvas(GpuRenderLayer layer) final;
 	Canvas createOffscreenCanvas(const Point & size, int detail = 1) const final;
+	Canvas createScreenPixelCanvas(const Point & size, int imageDetail) const final;
 	void updateScreenTexture() final;
 	void presentScreenTexture() final;
 

@@ -47,6 +47,7 @@ bool CanvasImage::drawTexture(SDL_Renderer * renderer, const Point & pos, const 
 	{
 		invalidateTexture();
 		texture = SDL_CreateTextureFromSurface(renderer, surface);
+		GpuResources::get().noteTextureCreated(texture, TextureStatCategory::CANVAS_IMAGE);
 
 		if(!texture)
 		{

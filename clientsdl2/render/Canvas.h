@@ -171,6 +171,9 @@ public:
 
 	int getScalingFactor() const;
 
+	/// 画上来的图按几倍取（SDL3 版立牌透视的物件层会比画布细，2026-12-27）；本后端总与 getScalingFactor() 相同
+	int getImageScalingFactor() const { return getScalingFactor(); }
+
 	/// get the render area
 	Rect getRenderArea() const;
 

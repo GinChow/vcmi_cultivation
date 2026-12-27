@@ -42,7 +42,8 @@ class SDLImageShared final : public ISharedImage, public std::enable_shared_from
 	/// onto a transparent surface leaves it - such a texture must not be multiplied a second time
 	bool premultipliedAlpha = false;
 
-	/// GPU copy of surf, built on first use by getTexture()
+	/// 普通纹理：照 surf 原样上传（颜色没乘 alpha）。调色板图只有这一份；无调色板的图平常不建它，
+	/// 只在“不混合直接覆盖”（OPAQUE）画一张带半透明像素的图时才建：预乘过的颜色在那种画法下会变暗
 	mutable SDL_Texture * texture = nullptr;
 	/// Palette the texture was built with, and the renderer generation it belongs to. The
 	/// palette is mutated in place (recoloring, overlay pulses, ...), so its own pointer never
@@ -51,13 +52,20 @@ class SDLImageShared final : public ISharedImage, public std::enable_shared_from
 	mutable uint32_t texturePaletteVersion = 0;
 	mutable uint32_t textureGeneration = 0;
 
-	/// 平滑拉伸用的纹理：颜色已乘 alpha。普通纹理的透明像素颜色是 0，线性取样会在轮廓上带出一圈黑边
-	mutable SDL_Texture * smoothTexture = nullptr;
-	mutable uint32_t smoothTextureGeneration = 0;
-	SDL_Texture * getSmoothTexture() const;
+	/// 预乘纹理：颜色已乘 alpha。无调色板的图平常只有这一份（2026-12-27 合并，原先普通画法、平滑拉伸各建一份）：
+	/// 平滑拉伸必须用它（普通纹理的透明像素颜色是 0，线性取样会在轮廓上带出一圈黑边），普通画法换成预乘混合，结果和普通纹理一样
+	mutable SDL_Texture * premultipliedTexture = nullptr;
+	mutable uint32_t premultipliedTextureGeneration = 0;
+	SDL_Texture * getPremultipliedTexture() const;
 
-	/// Frees the cached texture unless the renderer that owned it is already gone
+	/// 有没有不完全不透明的像素（含色键）：-1 还没查，只在 OPAQUE 画法时才查一次
+	mutable int8_t translucency = -1;
+	bool hasTranslucentPixels() const;
+
+	/// Frees the cached textures unless the renderer that owned them is already gone
 	void dropTexture() const;
+	/// 只放掉普通纹理（调色板变了要重建它时用），预乘纹理不受影响
+	void dropStraightTexture() const;
 
 	// Keep the original palette, in order to do color switching operation
 	void savePalette();
@@ -83,7 +91,11 @@ public:
 
 	/// Returns a GPU texture holding this image, or nullptr if one cannot be created.
 	/// Owned by this image; never destroy the returned pointer.
+	/// 这是普通纹理（颜色没乘 alpha）；画图时无调色板的图走预乘纹理，见 scaledDrawTexture()
 	SDL_Texture * getTexture(SDL_Palette * palette) const;
+
+	/// 无调色板的图因为 OPAQUE 画半透明图而另建普通纹理的次数（诊断用，VCMI_MEMSTATS 打出来）
+	static std::atomic<int> straightFallbackBuilds;
 
 	void exportBitmap(const boost::filesystem::path & path, SDL_Palette * palette) const override;
 	Point dimensions() const override;

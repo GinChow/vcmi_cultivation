@@ -294,7 +294,8 @@ std::optional<Rect> MapView::getTileScreenArea(const int3 & tile) const
 	if(tile.z != model->getLevel())
 		return std::nullopt;
 
-	return model->getTargetTileArea(tile) + pos.topLeft();
+	// 透视时按地面那一格投影后的位置（飘字、英雄头顶的提示跟着它）
+	return model->getProjectedTileArea(tile) + pos.topLeft();
 }
 
 void MapView::exportScreenshot()

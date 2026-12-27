@@ -21,6 +21,7 @@ class CAnimation;
 class CanvasImage;
 class SDLImageShared;
 class AssetGenerator;
+class ICacheableAsset;
 enum class EImageBlitMode : uint8_t;
 enum class CanvasScalingPolicy;
 enum EFonts : int8_t;
@@ -69,4 +70,19 @@ public:
 	/// 多线程把一批图读进内存，并以 group 为名一直留着（内存缓存清不掉），到同名的下一批来替换为止。
 	/// 之后按同样的定位去取就直接命中。不支持的后端什么都不做，调用方照旧一张张读
 	virtual void keepImages(const std::string & group, const std::vector<ImageLocator> & locators) {}
+
+	/// 交给内存缓存记账（2026-12-22）：缓存放掉后又被画到、重建了的图（按图的定位键），
+	/// 以及图以外的显卡资源（按字符串键，如 drawMesh 的部件图集）。不交的话它们不受缓存上限管
+	virtual void retainImage(const SharedImageLocator & key, const std::shared_ptr<ICacheableAsset> & asset) {}
+	virtual void retainAsset(const std::string & key, const std::shared_ptr<ICacheableAsset> & asset) {}
+
+	/// 预读（2026-12-22）：这些图快要画到了。渲染线程上调：挑出还没读过、或被缓存放掉了的，交给后台线程先解码，
+	/// 显卡贴图仍在第一次画到时才建。outputScale 是要画到的画布倍数（比界面倍数细时另读高清图）。返回交出去几张
+	virtual size_t prefetchImages(const std::vector<ImageLocator> & locators, int outputScale) { return 0; }
+	/// 小内存档（2026-12-27，见 RenderHandler 的 memoryTier）：不用 6 倍高清图、地面材质图集减半
+	virtual bool lowMemoryTier() const { return false; }
+	/// 系统报内存紧张（background 为 false）或已切到后台（true）时调：收缩图片缓存、丢掉预读。在主线程上调
+	virtual void onMemoryPressure(bool background) {}
+	/// 后台还排着不少预读、或预读区快满了：这时不必再找要预读的
+	virtual bool prefetchSaturated() const { return true; }
 };

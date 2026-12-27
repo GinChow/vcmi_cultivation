@@ -713,6 +713,11 @@ Canvas ScreenHandler::createOffscreenCanvas(const Point & size, int /*detail*/) 
 	return Canvas(size, CanvasScalingPolicy::AUTO);
 }
 
+Canvas ScreenHandler::createScreenPixelCanvas(const Point & size, int /*imageDetail*/) const
+{
+	return Canvas(size, CanvasScalingPolicy::AUTO);
+}
+
 void ScreenHandler::updateScreenTexture()
 {
 	std::unique_ptr<SDL_Surface, decltype(&SDL_FreeSurface)> screenScheme(nullptr, SDL_FreeSurface);

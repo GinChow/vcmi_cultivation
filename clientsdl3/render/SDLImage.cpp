@@ -197,7 +197,19 @@ void SDLImageShared::scaledDraw(SDL_Surface * where, SDL_Palette * palette, cons
 		SDL_SetSurfacePalette(surf, originalPalette);
 }
 
+std::atomic<int> SDLImageShared::straightFallbackBuilds = 0;
+
 void SDLImageShared::dropTexture() const
+{
+	dropStraightTexture();
+
+	if(premultipliedTexture && premultipliedTextureGeneration == GpuResources::get().generation())
+		GpuResources::get().destroyTextureDeferred(premultipliedTexture);
+
+	premultipliedTexture = nullptr;
+}
+
+void SDLImageShared::dropStraightTexture() const
 {
 	// destroying the renderer already destroyed everything it owned, so a stale
 	// generation means the pointer must be dropped rather than freed
@@ -205,37 +217,94 @@ void SDLImageShared::dropTexture() const
 		GpuResources::get().destroyTextureDeferred(texture);
 
 	texture = nullptr;
-
-	if(smoothTexture && smoothTextureGeneration == GpuResources::get().generation())
-		GpuResources::get().destroyTextureDeferred(smoothTexture);
-
-	smoothTexture = nullptr;
 }
 
-SDL_Texture * SDLImageShared::getSmoothTexture() const
+SDL_Texture * SDLImageShared::getPremultipliedTexture() const
 {
 	SDL_Renderer * renderer = GpuResources::get().renderer();
 
 	if(upscalingInProgress || surf == nullptr || renderer == nullptr)
 		return nullptr;
 
-	if(smoothTexture && smoothTextureGeneration == GpuResources::get().generation())
-		return smoothTexture;
+	if(premultipliedTexture && premultipliedTextureGeneration == GpuResources::get().generation())
+		return premultipliedTexture;
 
-	smoothTexture = nullptr;
-	SDL_Surface * premultiplied = SDL_ConvertSurface(surf, SDL_PIXELFORMAT_ARGB8888);
-	if(!premultiplied)
-		return nullptr;
+	premultipliedTexture = nullptr;
 
-	if(premultipliedAlpha || SDL_PremultiplySurfaceAlpha(premultiplied, false))
-		smoothTexture = SDL_CreateTextureFromSurface(renderer, premultiplied);
-	SDL_DestroySurface(premultiplied);
+	// 已预乘的（文字）和没有透明通道、也没有色键的图，原样上传就是预乘的，省掉一次转换
+	if(premultipliedAlpha || (!SDL_ISPIXELFORMAT_ALPHA(surf->format) && !SDL_SurfaceHasColorKey(surf)))
+		premultipliedTexture = SDL_CreateTextureFromSurface(renderer, surf);
+	else if(SDL_Surface * premultiplied = SDL_ConvertSurface(surf, SDL_PIXELFORMAT_ARGB8888))
+	{
+		if(SDL_PremultiplySurfaceAlpha(premultiplied, false))
+			premultipliedTexture = SDL_CreateTextureFromSurface(renderer, premultiplied);
+		SDL_DestroySurface(premultiplied);
+	}
+	GpuResources::get().noteTextureCreated(premultipliedTexture, TextureStatCategory::SMOOTH);
 
-	if(smoothTexture == nullptr)
-		logGlobal->error("Failed to create a smooth texture from image! %s", SDL_GetError());
+	if(premultipliedTexture == nullptr)
+		logGlobal->error("Failed to create a premultiplied texture from image! %s", SDL_GetError());
 
-	smoothTextureGeneration = GpuResources::get().generation();
-	return smoothTexture;
+	premultipliedTextureGeneration = GpuResources::get().generation();
+	return premultipliedTexture;
+}
+
+bool SDLImageShared::hasTranslucentPixels() const
+{
+	if(translucency >= 0)
+		return translucency != 0;
+
+	// 色键在上传时变成全透明像素，所以带色键的图要看有没有像素正好是色键（放大过的地面图块等只是带着色键标记，
+	// 实际一个色键像素也没有）；有透明通道的看 alpha 是不是都满。
+	// 认不出的格式、要加锁的（RLE）表面按有半透明算：照旧建普通纹理，画面不会错，只是多一份
+	const bool alphaChannel = SDL_ISPIXELFORMAT_ALPHA(surf->format);
+	const bool colorKeyed = SDL_SurfaceHasColorKey(surf);
+	const SDL_PixelFormatDetails * details = SDL_GetPixelFormatDetails(surf->format);
+
+	bool found = false;
+	if(!alphaChannel && !colorKeyed)
+		found = false;
+	else if(details == nullptr || SDL_MUSTLOCK(surf))
+		found = true;
+	else
+	{
+		Uint32 key = 0;
+		if(colorKeyed)
+			SDL_GetSurfaceColorKey(surf, &key);
+		const auto rowAt = [this](int y){ return static_cast<const uint8_t *>(surf->pixels) + static_cast<size_t>(y) * surf->pitch; };
+
+		if(details->bytes_per_pixel == 4)
+		{
+			// 色键只比 RGB（不看 alpha 和没用到的那 8 位），宁可多认几个
+			const Uint32 colorBits = details->Rmask | details->Gmask | details->Bmask;
+			for(int y = 0; y < surf->h && !found; ++y)
+			{
+				const auto * row = reinterpret_cast<const uint32_t *>(rowAt(y));
+				for(int x = 0; x < surf->w && !found; ++x)
+					found = (colorKeyed && ((row[x] ^ key) & colorBits) == 0) || (alphaChannel && (row[x] & details->Amask) != details->Amask);
+			}
+		}
+		else if(!alphaChannel && (surf->format == SDL_PIXELFORMAT_RGB24 || surf->format == SDL_PIXELFORMAT_BGR24))
+		{
+			// 三字节格式按字节比：RGB24 依次是 R、G、B，BGR24 反过来
+			Uint8 r = 0, g = 0, b = 0;
+			SDL_GetRGB(key, details, nullptr, &r, &g, &b);
+			const bool rgbOrder = surf->format == SDL_PIXELFORMAT_RGB24;
+			const Uint8 first = rgbOrder ? r : b;
+			const Uint8 last = rgbOrder ? b : r;
+			for(int y = 0; y < surf->h && !found; ++y)
+			{
+				const uint8_t * row = rowAt(y);
+				for(int x = 0; x < surf->w && !found; ++x)
+					found = row[x * 3] == first && row[x * 3 + 1] == g && row[x * 3 + 2] == last;
+			}
+		}
+		else
+			found = true;
+	}
+
+	translucency = found ? 1 : 0;
+	return found;
 }
 
 SDL_Texture * SDLImageShared::getTexture(SDL_Palette * palette) const
@@ -257,12 +326,13 @@ SDL_Texture * SDLImageShared::getTexture(SDL_Palette * palette) const
 	if(texture && textureGeneration == GpuResources::get().generation() && texturePalette == effectivePalette && texturePaletteVersion == effectivePaletteVersion)
 		return texture;
 
-	dropTexture();
+	dropStraightTexture();
 
 	if(effectivePalette)
 		SDL_SetSurfacePalette(surf, palette);
 
 	texture = SDL_CreateTextureFromSurface(renderer, surf);
+	GpuResources::get().noteTextureCreated(texture, TextureStatCategory::IMAGE);
 
 	if(CSDL_Ext::getPalette(surf))
 		SDL_SetSurfacePalette(surf, originalPalette);
@@ -291,10 +361,26 @@ bool SDLImageShared::scaledDrawTexture(SDL_Renderer * renderer, SDL_Palette * pa
 	// 遮罩层有自己的混合方式，不走平滑；带调色板的图颜色会变，也照旧
 	// 套着仿射变换（2.5D 战场）时贴图不再逐像素对齐，也要平滑
 	const auto & transform = GpuResources::get().getImageTransform();
-	const bool smoothDraw = (smooth || transform) && !CSDL_Ext::getPalette(surf) && GpuResources::get().getImageBlendOverride() == ImageBlendOverride::NONE;
-	SDL_Texture * source = smoothDraw ? getSmoothTexture() : getTexture(palette);
+	const ImageBlendOverride blendOverride = GpuResources::get().getImageBlendOverride();
+	const bool paletted = CSDL_Ext::getPalette(surf) != nullptr;
+	const bool smoothDraw = (smooth || transform) && !paletted && blendOverride == ImageBlendOverride::NONE;
+	// 不混合、直接覆盖目标像素
+	const bool overwrite = !smoothDraw && blendOverride == ImageBlendOverride::NONE && alpha == SDL_ALPHA_OPAQUE && mode == EImageBlitMode::OPAQUE;
+	// 无调色板的图只用预乘纹理（2026-12-27）。调色板图颜色随调色板变，仍用普通纹理；
+	// 直接覆盖时预乘过的颜色会变暗，所以图里有半透明像素才另建普通纹理（已预乘的文字本来就是预乘的，不用）
+	const bool straight = paletted || (overwrite && !premultipliedAlpha && hasTranslucentPixels());
+	if(straight && !paletted && texture == nullptr)
+	{
+		static const bool logFallback = std::getenv("VCMI_MEMSTATS") != nullptr;
+		if(logFallback && straightFallbackBuilds < 12)
+			logGlobal->info("MEMSTATS straight fallback %dx%d %s colorkey=%d", surf->w, surf->h, SDL_GetPixelFormatName(surf->format), SDL_SurfaceHasColorKey(surf) ? 1 : 0);
+		++straightFallbackBuilds;
+	}
+	SDL_Texture * source = straight ? getTexture(palette) : getPremultipliedTexture();
 	if(!source)
 		return false;
+	// 纹理里的颜色是否已乘 alpha
+	const bool premultipliedSource = !straight || premultipliedAlpha;
 
 	// same geometry as scaledDraw(), the GPU just does the stretching for us
 	Rect sourceRect(0, 0, surf->w, surf->h);
@@ -335,8 +421,9 @@ bool SDLImageShared::scaledDrawTexture(SDL_Renderer * renderer, SDL_Palette * pa
 	if(sourceRect.w <= 0 || sourceRect.h <= 0 || destScale.x <= 0 || destScale.y <= 0)
 		return true;
 
-	// 预乘的纹理要把整体透明度也乘进颜色
-	if(smoothDraw)
+	// 预乘的纹理要把整体透明度也乘进颜色：SDL 的预乘混合只拿 alphaMod 乘 alpha、不乘颜色（2026-12-27 gpu、metal 渲染器实测）。
+	// 已预乘的文字在普通画法下原先没乘，照旧不动（半透明时偏亮，是原有的问题）
+	if(!straight && (smoothDraw || !premultipliedAlpha))
 		SDL_SetTextureColorMod(source, colorMultiplier.r * alpha / 255, colorMultiplier.g * alpha / 255, colorMultiplier.b * alpha / 255);
 	else
 		SDL_SetTextureColorMod(source, colorMultiplier.r, colorMultiplier.g, colorMultiplier.b);
@@ -350,13 +437,12 @@ bool SDLImageShared::scaledDrawTexture(SDL_Renderer * renderer, SDL_Palette * pa
 
 	// Unlike the surface path this cannot test the alpha mask: SDL_CreateTextureFromSurface turns
 	// a paletted surface's color key into real alpha, so only a truly opaque image may skip blending
-	const ImageBlendOverride blendOverride = GpuResources::get().getImageBlendOverride();
 	if(smoothDraw)
 		SDL_SetTextureBlendMode(source, SDL_BLENDMODE_BLEND_PREMULTIPLIED);
 	else if(blendOverride != ImageBlendOverride::NONE)
-		SDL_SetTextureBlendMode(source, mapMaskBlendMode(blendOverride, premultipliedAlpha));
-	else if(alpha != SDL_ALPHA_OPAQUE || mode != EImageBlitMode::OPAQUE)
-		SDL_SetTextureBlendMode(source, premultipliedAlpha ? SDL_BLENDMODE_BLEND_PREMULTIPLIED : SDL_BLENDMODE_BLEND);
+		SDL_SetTextureBlendMode(source, mapMaskBlendMode(blendOverride, premultipliedSource));
+	else if(!overwrite)
+		SDL_SetTextureBlendMode(source, premultipliedSource ? SDL_BLENDMODE_BLEND_PREMULTIPLIED : SDL_BLENDMODE_BLEND);
 	else
 		SDL_SetTextureBlendMode(source, SDL_BLENDMODE_NONE);
 
@@ -520,7 +606,7 @@ size_t SDLImageShared::bytesUsed() const
 	size_t textureBytes = 0;
 	if(texture != nullptr)
 		textureBytes = static_cast<size_t>(surf->w) * surf->h * 4;
-	if(smoothTexture != nullptr)
+	if(premultipliedTexture != nullptr)
 		textureBytes += static_cast<size_t>(surf->w) * surf->h * 4;
 
 	return pixelBytes + paletteBytes + textureBytes + sizeof(SDLImageShared);

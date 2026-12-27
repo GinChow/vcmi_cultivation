@@ -73,6 +73,7 @@ public:
 		Point slotOrigin;
 		int tileSize = 32; ///< 屏幕上一个图块的大小（界面像素），不到 16 时起伏层等效果层是空的（见 MapLayerSet）
 		Rect viewArea;     ///< 地图视图在屏幕上的矩形（见 MapLayerSet）
+		MapProjection projection; ///< 立牌透视与屏幕上的地图坐标（见 MapLayerSet::projection）
 	};
 
 	MapLayerCompositor() = default;
@@ -180,13 +181,16 @@ private:
 	/// 地表材质图集：PNG 内容由地图缓存给，渲染线程上建成纹理；同时算出每格的平均颜色（六边形随机铺贴保持方差要用）。
 	/// 拿到 PNG 时就在后台线程解码（2026-11-30）：3072×8448 的图要解近 0.4 秒，原来在进图第一次合成时现解，
 	/// 载入画面要多停这么久；现在和第一帧读物件图同时进行，合成时一般已经解好
-	std::vector<uint8_t> materialsPng;
+	/// 2026-12-27：后台解码共用这一份（不再整份拷贝），纹理建好就放掉（3072×15360 的 PNG 有 87 MB）；换渲染器要重建时再从文件读
+	std::shared_ptr<const std::vector<uint8_t>> materialsPng;
 	std::future<SDL_Surface *> materialsDecoding;
 	bool materialsDirty = false;
 	SDL_Texture * materialAtlas = nullptr;
 	bool materialsLoaded = false; ///< 图集有效（模组提供了、解码成功、尺寸对）
 	Point materialAtlasSize;
 	int materialCell = 0;
+	/// 图集相对原文件的倍数：小内存档减半为 0.5（2026-12-27）
+	float materialAtlasScale = 1.0f;
 	std::array<std::array<float, 4>, materialSets * materialsPerSet> materialMeans = {};
 
 	/// 解码图集、建纹理；没有图集时建一张 1×1 的占位，materialsLoaded 为假

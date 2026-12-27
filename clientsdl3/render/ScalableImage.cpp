@@ -325,10 +325,15 @@ bool ScalableImageShared::forEachLayer(int scalingFactor, const ScalableImagePar
 
 	// something is being drawn from us again after the memory cache gave us up - build back what
 	// it takes. The upscale runs on a worker, so the check below stands in until it lands.
+	markDrawn();
+
 	if(variantsReleased)
 	{
 		variantsReleased = false;
+		++rebuiltTotal;
 		loadScaledImages(scalingFactor, parameters.player);
+		// 缓存放掉以后别处还拿着它（地图物件的动画一直留着），重建的放大版要重新记进缓存，否则从此不受上限管
+		ENGINE->renderHandler().retainImage(locator, shared_from_this());
 	}
 
 	// 选中描边（悬停兵种时的轮廓）第一次要画时才加载
@@ -373,7 +378,7 @@ bool ScalableImageShared::forEachLayer(int scalingFactor, const ScalableImagePar
 	const auto & transform = GpuResources::get().getImageTransform();
 	const bool silhouette = transform && transform->silhouette;
 
-	if (variant.shadow.at(0) && !transform)
+	if (variant.shadow.at(0) && (!transform || transform->keepShadow))
 		drawn = drawLayer(pick(variant.shadow), Colors::WHITE_TRUE, parameters.alphaValue, flip) && drawn;
 
 	if (parameters.player != PlayerColor::CANNOT_DETERMINE && variant.playerColored.at(1 + parameters.player.getNum()))
@@ -437,6 +442,9 @@ bool ScalableImageShared::drawTexture(SDL_Renderer * renderer, const Point & des
 		});
 }
 
+std::atomic<int64_t> ScalableImageShared::releasedTotal{0};
+std::atomic<int64_t> ScalableImageShared::rebuiltTotal{0};
+
 void ScalableImageShared::setPermanent(bool on)
 {
 	permanent = on;
@@ -457,6 +465,7 @@ void ScalableImageShared::releaseMemory()
 
 	scaled[1].body[0] = source;
 	variantsReleased = true;
+	++releasedTotal;
 }
 
 size_t ScalableImageShared::bytesUsed() const
@@ -622,21 +631,136 @@ void ScalableImageInstance::verticalFlip()
 	parameters.flipVertical = !parameters.flipVertical;
 }
 
-std::shared_ptr<const ISharedImage> ScalableImageShared::loadOrGenerateImage(EImageBlitMode mode, int8_t scalingFactor, PlayerColor color, ImageType upscalingSource) const
+std::optional<EImageBlitMode> ScalableImageShared::bodyModeFor(EImageBlitMode layer)
+{
+	switch(layer)
+	{
+		case EImageBlitMode::OPAQUE:
+		case EImageBlitMode::COLORKEY:
+		case EImageBlitMode::SIMPLE:
+			return layer;
+		case EImageBlitMode::WITH_SHADOW_AND_SELECTION:
+		case EImageBlitMode::ONLY_BODY_HIDE_SELECTION:
+			return EImageBlitMode::ONLY_BODY_HIDE_SELECTION;
+		case EImageBlitMode::WITH_SHADOW_AND_FLAG_COLOR:
+		case EImageBlitMode::ONLY_BODY_HIDE_FLAG_COLOR:
+			return EImageBlitMode::ONLY_BODY_HIDE_FLAG_COLOR;
+		case EImageBlitMode::WITH_SHADOW:
+		case EImageBlitMode::ONLY_BODY_IGNORE_OVERLAY:
+			return EImageBlitMode::ONLY_BODY_IGNORE_OVERLAY;
+		default:
+			return std::nullopt;
+	}
+}
+
+std::optional<EImageBlitMode> ScalableImageShared::shadowModeFor(EImageBlitMode layer)
+{
+	switch(layer)
+	{
+		case EImageBlitMode::WITH_SHADOW:
+		case EImageBlitMode::ONLY_SHADOW_HIDE_SELECTION:
+		case EImageBlitMode::WITH_SHADOW_AND_SELECTION:
+			return EImageBlitMode::ONLY_SHADOW_HIDE_SELECTION;
+		case EImageBlitMode::ONLY_SHADOW_HIDE_FLAG_COLOR:
+		case EImageBlitMode::WITH_SHADOW_AND_FLAG_COLOR:
+			return EImageBlitMode::ONLY_SHADOW_HIDE_FLAG_COLOR;
+		default:
+			return std::nullopt;
+	}
+}
+
+std::optional<EImageBlitMode> ScalableImageShared::overlayModeFor(EImageBlitMode layer)
+{
+	switch(layer)
+	{
+		case EImageBlitMode::ONLY_FLAG_COLOR:
+		case EImageBlitMode::WITH_SHADOW_AND_FLAG_COLOR:
+			return EImageBlitMode::ONLY_FLAG_COLOR;
+		// 选中描边不在这里加载：forEachLayer() 第一次要画描边时才加载
+		default:
+			return std::nullopt;
+	}
+}
+
+ImageLocator ScalableImageShared::makeLoadingLocator(const SharedImageLocator & base, EImageBlitMode mode, int8_t scalingFactor, PlayerColor color)
 {
 	ImageLocator loadingLocator;
 
-	loadingLocator.image = locator.image;
-	loadingLocator.defFile = locator.defFile;
-	loadingLocator.generateShadow = locator.generateShadow;
-	loadingLocator.generateOverlay = locator.generateOverlay;
-	loadingLocator.fullSize = locator.fullSize;
-	loadingLocator.margins = locator.margins;
-	loadingLocator.defFrame = locator.defFrame;
-	loadingLocator.defGroup = locator.defGroup;
+	loadingLocator.image = base.image;
+	loadingLocator.defFile = base.defFile;
+	loadingLocator.generateShadow = base.generateShadow;
+	loadingLocator.generateOverlay = base.generateOverlay;
+	loadingLocator.fullSize = base.fullSize;
+	loadingLocator.margins = base.margins;
+	loadingLocator.defFrame = base.defFrame;
+	loadingLocator.defGroup = base.defGroup;
 	loadingLocator.layer = mode;
 	loadingLocator.scalingFactor = scalingFactor;
 	loadingLocator.playerColored = color;
+	return loadingLocator;
+}
+
+ImageLocator ScalableImageShared::makeDetailLocator(const SharedImageLocator & base, EImageBlitMode mode, int8_t scalingFactor)
+{
+	ImageLocator detailLocator;
+	detailLocator.image = base.image;
+	detailLocator.defFile = base.defFile;
+	detailLocator.fullSize = base.fullSize;
+	detailLocator.margins = base.margins;
+	detailLocator.defFrame = base.defFrame;
+	detailLocator.defGroup = base.defGroup;
+	detailLocator.scalingFactor = scalingFactor;
+	detailLocator.layer = mode;
+	return detailLocator;
+}
+
+std::vector<ImageLocator> ScalableImageShared::plannedScaledLocators(const SharedImageLocator & base, int8_t scalingFactor)
+{
+	// 同 loadScaledImages()（不带玩家色）：本体、影子、玩家旗各一张，只算“文件里正好有这一档”的那次读取
+	std::vector<ImageLocator> result;
+	for(const auto & mode : {bodyModeFor(base.layer), shadowModeFor(base.layer), overlayModeFor(base.layer)})
+		if(mode)
+			result.push_back(makeLoadingLocator(base, *mode, scalingFactor, PlayerColor::CANNOT_DETERMINE));
+	return result;
+}
+
+std::vector<ImageLocator> ScalableImageShared::plannedDetailLocators(const SharedImageLocator & base, int8_t scalingFactor)
+{
+	// 同 loadDetailImages()
+	std::vector<ImageLocator> result;
+	switch(base.layer)
+	{
+		case EImageBlitMode::ONLY_SHADOW_HIDE_SELECTION:
+		case EImageBlitMode::ONLY_SHADOW_HIDE_FLAG_COLOR:
+		case EImageBlitMode::ONLY_SELECTION:
+			break;
+		case EImageBlitMode::ONLY_FLAG_COLOR:
+			result.push_back(makeDetailLocator(base, EImageBlitMode::ONLY_FLAG_COLOR, scalingFactor));
+			break;
+		case EImageBlitMode::WITH_SHADOW_AND_FLAG_COLOR:
+			result.push_back(makeDetailLocator(base, EImageBlitMode::ONLY_FLAG_COLOR, scalingFactor));
+			result.push_back(makeDetailLocator(base, EImageBlitMode::ONLY_BODY_HIDE_FLAG_COLOR, scalingFactor));
+			break;
+		default:
+			result.push_back(makeDetailLocator(base, EImageBlitMode::ONLY_BODY_IGNORE_OVERLAY, scalingFactor));
+			break;
+	}
+	return result;
+}
+
+bool ScalableImageShared::needsScaledImages(int8_t scalingFactor) const
+{
+	return variantsReleased || (scalingFactor > 1 && scalingFactor < scalingSize && scaled[scalingFactor].body[0] == nullptr);
+}
+
+bool ScalableImageShared::needsDetailImages(int8_t scalingFactor) const
+{
+	return scalingFactor > 0 && scalingFactor < scalingSize && (variantsReleased || !scaled[scalingFactor].detailPrepared);
+}
+
+std::shared_ptr<const ISharedImage> ScalableImageShared::loadOrGenerateImage(EImageBlitMode mode, int8_t scalingFactor, PlayerColor color, ImageType upscalingSource) const
+{
+	ImageLocator loadingLocator = makeLoadingLocator(locator, mode, scalingFactor, color);
 
 	// best case - requested image is already available in filesystem
 	auto loadedFullMatchImage = ENGINE->renderHandler().loadScaledImage(loadingLocator);
@@ -710,89 +834,20 @@ std::shared_ptr<const ISharedImage> ScalableImageShared::loadOrGenerateImage(EIm
 
 void ScalableImageShared::loadScaledImages(int8_t scalingFactor, PlayerColor color)
 {
-	if (scaled[scalingFactor].body[0] == nullptr && scalingFactor != 1)
-	{
-		switch(locator.layer)
-		{
-			case EImageBlitMode::OPAQUE:
-			case EImageBlitMode::COLORKEY:
-			case EImageBlitMode::SIMPLE:
-				scaled[scalingFactor].body[0] = loadOrGenerateImage(locator.layer, scalingFactor, PlayerColor::CANNOT_DETERMINE, scaled[1].body[0]);
-				break;
+	// 各层用哪种模式见 bodyModeFor() 等，预读（plannedScaledLocators）照同一张表
+	const auto bodyMode = bodyModeFor(locator.layer);
 
-			case EImageBlitMode::WITH_SHADOW_AND_SELECTION:
-			case EImageBlitMode::ONLY_BODY_HIDE_SELECTION:
-				scaled[scalingFactor].body[0] = loadOrGenerateImage(EImageBlitMode::ONLY_BODY_HIDE_SELECTION, scalingFactor, PlayerColor::CANNOT_DETERMINE, scaled[1].body[0]);
-				break;
-			case EImageBlitMode::WITH_SHADOW_AND_FLAG_COLOR:
-			case EImageBlitMode::ONLY_BODY_HIDE_FLAG_COLOR:
-				scaled[scalingFactor].body[0] = loadOrGenerateImage(EImageBlitMode::ONLY_BODY_HIDE_FLAG_COLOR, scalingFactor, PlayerColor::CANNOT_DETERMINE, scaled[1].body[0]);
-				break;
+	if (scaled[scalingFactor].body[0] == nullptr && scalingFactor != 1 && bodyMode)
+		scaled[scalingFactor].body[0] = loadOrGenerateImage(*bodyMode, scalingFactor, PlayerColor::CANNOT_DETERMINE, scaled[1].body[0]);
 
-			case EImageBlitMode::WITH_SHADOW:
-			case EImageBlitMode::ONLY_BODY_IGNORE_OVERLAY:
-				scaled[scalingFactor].body[0] = loadOrGenerateImage(EImageBlitMode::ONLY_BODY_IGNORE_OVERLAY, scalingFactor, PlayerColor::CANNOT_DETERMINE, scaled[1].body[0]);
-				break;
-		}
-	}
+	if (color != PlayerColor::CANNOT_DETERMINE && scaled[scalingFactor].playerColored[1+color.getNum()] == nullptr && bodyMode)
+		scaled[scalingFactor].playerColored[1+color.getNum()] = loadOrGenerateImage(*bodyMode, scalingFactor, color, scaled[1].playerColored[1+color.getNum()]);
 
-	if (color != PlayerColor::CANNOT_DETERMINE && scaled[scalingFactor].playerColored[1+color.getNum()] == nullptr)
-	{
-		switch(locator.layer)
-		{
-			case EImageBlitMode::OPAQUE:
-			case EImageBlitMode::COLORKEY:
-			case EImageBlitMode::SIMPLE:
-				scaled[scalingFactor].playerColored[1+color.getNum()] = loadOrGenerateImage(locator.layer, scalingFactor, color, scaled[1].playerColored[1+color.getNum()]);
-				break;
+	if (const auto shadowMode = shadowModeFor(locator.layer); scaled[scalingFactor].shadow[0] == nullptr && shadowMode)
+		scaled[scalingFactor].shadow[0] = loadOrGenerateImage(*shadowMode, scalingFactor, PlayerColor::CANNOT_DETERMINE, scaled[1].shadow[0]);
 
-			case EImageBlitMode::WITH_SHADOW_AND_SELECTION:
-			case EImageBlitMode::ONLY_BODY_HIDE_SELECTION:
-				scaled[scalingFactor].playerColored[1+color.getNum()] = loadOrGenerateImage(EImageBlitMode::ONLY_BODY_HIDE_SELECTION, scalingFactor, color, scaled[1].playerColored[1+color.getNum()]);
-				break;
-			case EImageBlitMode::WITH_SHADOW_AND_FLAG_COLOR:
-			case EImageBlitMode::ONLY_BODY_HIDE_FLAG_COLOR:
-				scaled[scalingFactor].playerColored[1+color.getNum()] = loadOrGenerateImage(EImageBlitMode::ONLY_BODY_HIDE_FLAG_COLOR, scalingFactor, color, scaled[1].playerColored[1+color.getNum()]);
-				break;
-
-			case EImageBlitMode::WITH_SHADOW:
-			case EImageBlitMode::ONLY_BODY_IGNORE_OVERLAY:
-				scaled[scalingFactor].playerColored[1+color.getNum()] = loadOrGenerateImage(EImageBlitMode::ONLY_BODY_IGNORE_OVERLAY, scalingFactor, color, scaled[1].playerColored[1+color.getNum()]);
-				break;
-		}
-	}
-
-	if (scaled[scalingFactor].shadow[0] == nullptr)
-	{
-		switch(locator.layer)
-		{
-			case EImageBlitMode::WITH_SHADOW:
-			case EImageBlitMode::ONLY_SHADOW_HIDE_SELECTION:
-			case EImageBlitMode::WITH_SHADOW_AND_SELECTION:
-				scaled[scalingFactor].shadow[0] = loadOrGenerateImage(EImageBlitMode::ONLY_SHADOW_HIDE_SELECTION, scalingFactor, PlayerColor::CANNOT_DETERMINE, scaled[1].shadow[0]);
-				break;
-			case EImageBlitMode::ONLY_SHADOW_HIDE_FLAG_COLOR:
-			case EImageBlitMode::WITH_SHADOW_AND_FLAG_COLOR:
-				scaled[scalingFactor].shadow[0] = loadOrGenerateImage(EImageBlitMode::ONLY_SHADOW_HIDE_FLAG_COLOR, scalingFactor, PlayerColor::CANNOT_DETERMINE, scaled[1].shadow[0]);
-				break;
-			default:
-				break;
-		}
-	}
-
-	if (scaled[scalingFactor].overlay[0] == nullptr)
-	{
-		switch(locator.layer)
-		{
-			case EImageBlitMode::ONLY_FLAG_COLOR:
-			case EImageBlitMode::WITH_SHADOW_AND_FLAG_COLOR:
-				scaled[scalingFactor].overlay[0] = loadOrGenerateImage(EImageBlitMode::ONLY_FLAG_COLOR, scalingFactor, PlayerColor::CANNOT_DETERMINE, scaled[1].overlay[0]);
-				break;
-			// 选中描边不在这里加载：forEachLayer() 第一次要画描边时才加载
-			default:
-				break;
-		}
-	}
+	if (const auto overlayMode = overlayModeFor(locator.layer); scaled[scalingFactor].overlay[0] == nullptr && overlayMode)
+		scaled[scalingFactor].overlay[0] = loadOrGenerateImage(*overlayMode, scalingFactor, PlayerColor::CANNOT_DETERMINE, scaled[1].overlay[0]);
 }
 
 void ScalableImageShared::loadDetailImages(int8_t scalingFactor)
@@ -800,37 +855,14 @@ void ScalableImageShared::loadDetailImages(int8_t scalingFactor)
 	ScaledImage & variant = scaled.at(scalingFactor);
 	variant.detailPrepared = true;
 
-	ImageLocator detailLocator;
-	detailLocator.image = locator.image;
-	detailLocator.defFile = locator.defFile;
-	detailLocator.fullSize = locator.fullSize;
-	detailLocator.margins = locator.margins;
-	detailLocator.defFrame = locator.defFrame;
-	detailLocator.defGroup = locator.defGroup;
-	detailLocator.scalingFactor = scalingFactor;
-
-	const auto load = [&](EImageBlitMode mode) -> ImageType
+	// 读哪几张见 plannedDetailLocators()，预读照同一张表
+	for(const ImageLocator & detailLocator : plannedDetailLocators(locator, scalingFactor))
 	{
-		detailLocator.layer = mode;
-		return ENGINE->renderHandler().loadScaledImage(detailLocator);
-	};
-
-	switch(locator.layer)
-	{
-		case EImageBlitMode::ONLY_SHADOW_HIDE_SELECTION:
-		case EImageBlitMode::ONLY_SHADOW_HIDE_FLAG_COLOR:
-		case EImageBlitMode::ONLY_SELECTION:
-			break;
-		case EImageBlitMode::ONLY_FLAG_COLOR:
-			variant.overlay[0] = load(EImageBlitMode::ONLY_FLAG_COLOR);
-			break;
-		case EImageBlitMode::WITH_SHADOW_AND_FLAG_COLOR:
-			variant.overlay[0] = load(EImageBlitMode::ONLY_FLAG_COLOR);
-			variant.body[0] = load(EImageBlitMode::ONLY_BODY_HIDE_FLAG_COLOR);
-			break;
-		default:
-			variant.body[0] = load(EImageBlitMode::ONLY_BODY_IGNORE_OVERLAY);
-			break;
+		ImageType image = ENGINE->renderHandler().loadScaledImage(detailLocator);
+		if(detailLocator.layer == EImageBlitMode::ONLY_FLAG_COLOR)
+			variant.overlay[0] = image;
+		else
+			variant.body[0] = image;
 	}
 }
 

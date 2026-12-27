@@ -534,6 +534,7 @@ void ScreenHandler::initializeScreenBuffers()
 	SDL_SetSurfaceBlendMode(screen, SDL_BLENDMODE_NONE);
 
 	screenTexture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, logicalSize.x, logicalSize.y);
+	GpuResources::get().noteTextureCreated(screenTexture, TextureStatCategory::SCREEN);
 
 	if(nullptr == screenTexture)
 	{
@@ -805,6 +806,7 @@ void ScreenHandler::initializeLayerTextures(const Point & logicalSize)
 	for(size_t i = 0; i < layerTextures.size(); ++i)
 	{
 		layerTextures[i] = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, logicalSize.x, logicalSize.y);
+		GpuResources::get().noteTextureCreated(layerTextures[i], TextureStatCategory::SCREEN);
 
 		if(nullptr == layerTextures[i])
 		{
@@ -823,6 +825,7 @@ void ScreenHandler::initializeLayerTextures(const Point & logicalSize)
 	SDL_SetTextureBlendMode(screenTexture, SDL_BLENDMODE_BLEND);
 
 	screenTarget = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, logicalSize.x, logicalSize.y);
+	GpuResources::get().noteTextureCreated(screenTarget, TextureStatCategory::SCREEN);
 
 	if(nullptr == screenTarget)
 	{
@@ -931,22 +934,17 @@ void ScreenHandler::clearReleasedLayers()
 	SDL_SetRenderTarget(GpuResources::get().renderer(), nullptr);
 }
 
-Canvas ScreenHandler::createOffscreenCanvas(const Point & size, int detail) const
+/// 建一张透明的渲染目标纹理，失败时返回空
+static SDL_Texture * createClearRenderTarget(const Point & pixels)
 {
 	SDL_Renderer * renderer = GpuResources::get().renderer();
-
-	// the software driver rasterizes a render target on the CPU, which is slower than the
-	// surface blitting it would replace - the same reason the layers stay on surfaces there
-	if(!isGpuRenderingEnabled())
-		return Canvas(size, CanvasScalingPolicy::AUTO);
-
-	const Point pixels = size * getScalingFactor() * detail;
 	SDL_Texture * target = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, pixels.x, pixels.y);
+	GpuResources::get().noteTextureCreated(target, TextureStatCategory::TARGET);
 
 	if(!target)
 	{
 		logGlobal->error("Failed to create %dx%d render target: %s - falling back to software", pixels.x, pixels.y, SDL_GetError());
-		return Canvas(size, CanvasScalingPolicy::AUTO);
+		return nullptr;
 	}
 
 	SDL_SetTextureBlendMode(target, SDL_BLENDMODE_BLEND);
@@ -959,8 +957,53 @@ Canvas ScreenHandler::createOffscreenCanvas(const Point & size, int detail) cons
 	SDL_SetRenderDrawColor(renderer, 0, 0, 0, 0);
 	SDL_RenderClear(renderer);
 	SDL_SetRenderTarget(renderer, previousTarget);
+	return target;
+}
+
+Canvas ScreenHandler::createOffscreenCanvas(const Point & size, int detail) const
+{
+	// the software driver rasterizes a render target on the CPU, which is slower than the
+	// surface blitting it would replace - the same reason the layers stay on surfaces there
+	if(!isGpuRenderingEnabled())
+		return Canvas(size, CanvasScalingPolicy::AUTO);
+
+	SDL_Texture * target = createClearRenderTarget(size * getScalingFactor() * detail);
+	if(!target)
+		return Canvas(size, CanvasScalingPolicy::AUTO);
 
 	return Canvas::createOwningRenderTarget(target, size, CanvasScalingPolicy::AUTO, detail);
+}
+
+Canvas ScreenHandler::createScreenPixelCanvas(const Point & size, int imageDetail) const
+{
+	if(!isGpuRenderingEnabled())
+		return Canvas(size, CanvasScalingPolicy::AUTO);
+
+	// 整帧（逻辑分辨率 × 界面倍数）在窗口上留边后实际占的矩形（物理像素）。逻辑显示区跟着渲染目标走，要在窗口上问
+	SDL_Renderer * renderer = GpuResources::get().renderer();
+	SDL_Texture * previousTarget = SDL_GetRenderTarget(renderer);
+	SDL_SetRenderTarget(renderer, nullptr);
+	int frameWidth = 0;
+	int frameHeight = 0;
+	SDL_RendererLogicalPresentation presentation = SDL_LOGICAL_PRESENTATION_DISABLED;
+	SDL_GetRenderLogicalPresentation(renderer, &frameWidth, &frameHeight, &presentation);
+	SDL_FRect presented = {0.0f, 0.0f, 0.0f, 0.0f};
+	SDL_GetRenderLogicalPresentationRect(renderer, &presented);
+	SDL_SetRenderTarget(renderer, previousTarget);
+
+	// 问不到（没设逻辑显示区）就按界面倍数建，同普通画布
+	const bool known = frameWidth > 0 && frameHeight > 0 && presented.w > 0.0f && presented.h > 0.0f;
+
+	// 一个逻辑点在窗口上合几个像素（横竖可能差一点：SDL 留边时把宽度取了整）
+	const float scaleX = known ? presented.w / static_cast<float>(frameWidth) * static_cast<float>(getScalingFactor()) : static_cast<float>(getScalingFactor());
+	const float scaleY = known ? presented.h / static_cast<float>(frameHeight) * static_cast<float>(getScalingFactor()) : static_cast<float>(getScalingFactor());
+	const Point pixels(std::max(1, static_cast<int>(std::lround(size.x * scaleX))), std::max(1, static_cast<int>(std::lround(size.y * scaleY))));
+
+	SDL_Texture * target = createClearRenderTarget(pixels);
+	if(!target)
+		return Canvas(size, CanvasScalingPolicy::AUTO);
+
+	return Canvas::createOwningScreenPixelTarget(target, size, pixels, imageDetail);
 }
 
 int ScreenHandler::maxOffscreenCanvasSize() const
@@ -1125,6 +1168,7 @@ static MapLayerCompositor::Inputs mapCompositorInputs(const Presented & presente
 	inputs.slotOrigin = presented.slotOrigin;
 	inputs.tileSize = presented.tileSize;
 	inputs.viewArea = presented.viewArea;
+	inputs.projection = presented.projection;
 	return inputs;
 }
 
@@ -1152,6 +1196,7 @@ void ScreenHandler::presentMapLayers(const Canvas & ground, const MapLayerSet & 
 	presented.slots = layers.slots;
 	presented.worldOrigin = layers.worldOrigin;
 	presented.slotOrigin = layers.slotOrigin;
+	presented.projection = layers.projection;
 	presented.tileSize = layers.tileSize;
 	presented.viewArea = layers.viewArea;
 	presented.decorations = layers.decorations ? layers.decorations->getRenderTargetTexture() : nullptr;
