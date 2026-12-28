@@ -21,6 +21,7 @@ using FowTilesType = std::set<int3>;
 class Canvas;
 class CMinimap;
 class IImage;
+struct MapGroundView;
 
 /// 小地图样式：大地图布局 JSON 里 adventureMinimap 控件的 "style" 字段（纯客户端显示，不影响存档）。
 /// 不写 style 时各项为空，保持原版画法：地形原色、未探索纯黑、紫色虚线视野框、最近邻放大。
@@ -66,7 +67,6 @@ public:
 /// Minimap which is displayed at the right upper corner of adventure map
 class CMinimap : public CIntObject
 {
-	std::shared_ptr<CPicture> aiShield; //the graphic displayed during AI turn
 	std::shared_ptr<CMinimapInstance> minimap;
 	std::shared_ptr<IImage> heroIcon;
 	std::shared_ptr<const MinimapStyle> style;
@@ -85,6 +85,8 @@ class CMinimap : public CIntObject
 	void moveAdvMapSelection(const Point & positionGlobal);
 
 protected:
+	std::shared_ptr<CPicture> aiShield; //the graphic displayed during AI turn
+
 	/// computes coordinates of tile below cursor pos
 	int3 pixelToTile(const Point & cursorPos) const;
 
@@ -95,12 +97,17 @@ public:
 	/// style 为空时按原版画法（任务日志等窗口里的小地图）
 	explicit CMinimap(const Rect & position, std::shared_ptr<const MinimapStyle> style = nullptr);
 
-	void onMapViewMoved(const Rect & visibleArea, int mapLevel);
-	void update();
-	void setAIRadar(bool on);
+	virtual void onMapViewMoved(const Rect & visibleArea, int mapLevel);
+	virtual void update();
+	/// 对手（电脑）回合开始、结束
+	virtual void setAIRadar(bool on);
+	/// 热座换人：下一个人接手前，上一个人探过的地方不能露出来
+	virtual void setHotseatWait();
+	/// 每帧调一次（对手回合也调），view 是主视野此刻看到的地面。原版画法不用
+	virtual void animate(uint32_t msPassed, const MapGroundView & view);
 
 	void showAll(Canvas & to) override;
 
-	void updateTiles(const FowTilesType & positions);
+	virtual void updateTiles(const FowTilesType & positions);
 };
 

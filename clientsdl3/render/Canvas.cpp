@@ -973,6 +973,47 @@ void Canvas::drawCanvasMesh(const Canvas & image, const std::vector<CanvasMeshVe
 	SDL_SetRenderClipRect(renderer, nullptr);
 }
 
+void Canvas::writePixels(const Point & size, const std::vector<uint32_t> & argb)
+{
+	assert(argb.size() >= static_cast<size_t>(size.x) * size.y);
+	const SDL_Rect area{renderArea.x, renderArea.y, std::min(size.x, renderArea.w), std::min(size.y, renderArea.h)};
+	const int pitch = size.x * 4;
+
+	if(renderTarget)
+	{
+		// 目标正画着的话先换开，写完由下一次绘制自己绑回去
+		SDL_Renderer * renderer = GpuResources::get().renderer();
+		if(SDL_GetRenderTarget(renderer) == renderTarget)
+			SDL_SetRenderTarget(renderer, nullptr);
+		if(!SDL_UpdateTexture(renderTarget, &area, argb.data(), pitch))
+			logGpuIssueOnce(std::string("SDL_UpdateTexture failed for a canvas: ") + SDL_GetError());
+		return;
+	}
+
+	if(surface->format != SDL_PIXELFORMAT_ARGB8888)
+		return;
+	for(int y = 0; y < area.h; ++y)
+		std::memcpy(static_cast<uint8_t *>(surface->pixels) + static_cast<size_t>(area.y + y) * surface->pitch + static_cast<size_t>(area.x) * 4, argb.data() + static_cast<size_t>(y) * size.x, static_cast<size_t>(area.w) * 4);
+}
+
+bool Canvas::readImagePixels(const ImagePath & path, Point & size, std::vector<uint32_t> & argb)
+{
+	SDL_Surface * loaded = BitmapHandler::loadBitmap(path);
+	if(!loaded)
+		return false;
+	SDL_Surface * converted = SDL_ConvertSurface(loaded, SDL_PIXELFORMAT_ARGB8888);
+	SDL_DestroySurface(loaded);
+	if(!converted)
+		return false;
+
+	size = Point(converted->w, converted->h);
+	argb.resize(static_cast<size_t>(size.x) * size.y);
+	for(int y = 0; y < size.y; ++y)
+		std::memcpy(argb.data() + static_cast<size_t>(y) * size.x, static_cast<const uint8_t *>(converted->pixels) + static_cast<size_t>(y) * converted->pitch, static_cast<size_t>(size.x) * 4);
+	SDL_DestroySurface(converted);
+	return true;
+}
+
 void Canvas::drawLit(const Canvas & scene, const CanvasSceneLight & light)
 {
 	if(renderTarget && scene.renderTarget && light.enabled)

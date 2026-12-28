@@ -21,6 +21,7 @@ class CFilledTexture;
 class CTextBox;
 class IImage;
 class CanvasImage;
+class Canvas;
 class TransparentFilledRectangle;
 enum class ESelectionScreen : ui8;
 
@@ -33,13 +34,16 @@ class CMapOverviewWidget : public InterfaceObjectConfigurable
 	bool drawPlayerElements;
 	JsonNode inkColors; ///< 水墨版的地形与各家颜色；空为原版小地图色
 	std::vector<std::shared_ptr<CanvasImage>> minimaps;
+	std::vector<std::shared_ptr<Canvas>> paintings; ///< 水墨版：和画轴小地图同一套画法，有它就不用 minimaps
 
 	std::shared_ptr<CanvasImage> createMinimapForLayer(std::unique_ptr<CMap> & map, int layer) const;
-	std::vector<std::shared_ptr<CanvasImage>> createMinimaps(const ResourcePath & resource) const;
-	std::vector<std::shared_ptr<CanvasImage>> createMinimaps(std::unique_ptr<CMap> & map) const;
+	void loadMinimaps(const ResourcePath & resource);
+	void loadMinimaps(std::unique_ptr<CMap> & map);
+	size_t layersCount() const;
 
 	void resizeMinimaps(int size) const;
-	std::shared_ptr<CPicture> buildDrawMinimap(const JsonNode & config) const;
+	std::shared_ptr<CIntObject> buildLayer(size_t layer, const Rect & area) const;
+	std::shared_ptr<CIntObject> buildDrawMinimap(const JsonNode & config) const;
 public:
 	CMapOverviewWidget(CMapOverview& p);
 };

@@ -10,6 +10,9 @@ set(vcmiclientcommon_SRCS
 	adventureMap/MapFloatingTexts.cpp
 	adventureMap/CList.cpp
 	adventureMap/CMinimap.cpp
+	adventureMap/CScrollMinimap.cpp
+	adventureMap/MinimapPainting.cpp
+	adventureMap/MinimapPreview.cpp
 	adventureMap/CResDataBar.cpp
 	adventureMap/InkChatOverlay.cpp
 	adventureMap/InkHud.cpp
@@ -251,6 +254,9 @@ set(vcmiclientcommon_HEADERS
 	adventureMap/MapFloatingTexts.h
 	adventureMap/CList.h
 	adventureMap/CMinimap.h
+	adventureMap/CScrollMinimap.h
+	adventureMap/MinimapPainting.h
+	adventureMap/MinimapPreview.h
 	adventureMap/CResDataBar.h
 	adventureMap/InkChatOverlay.h
 	adventureMap/InkHud.h
@@ -336,6 +342,7 @@ set(vcmiclientcommon_HEADERS
 	mapView/MapRenderer.h
 	mapView/MapRendererContext.h
 	mapView/MapRendererContextState.h
+	mapView/MapGroundView.h
 	mapView/MapView.h
 	mapView/MapViewActions.h
 	mapView/MapViewCache.h

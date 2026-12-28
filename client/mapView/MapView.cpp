@@ -298,6 +298,19 @@ std::optional<Rect> MapView::getTileScreenArea(const int3 & tile) const
 	return model->getProjectedTileArea(tile) + pos.topLeft();
 }
 
+MapGroundView MapView::getGroundView() const
+{
+	const MapParallax parallax = model->getParallax();
+	MapGroundView result;
+	result.centerX = parallax.centerX;
+	result.centerY = parallax.centerY;
+	result.halfWidth = static_cast<float>(model->getPixelsVisibleDimensions().x) * 0.5f / static_cast<float>(std::max(1, model->getSingleTileSize().x));
+	result.halfHeight = parallax.halfHeight;
+	result.tilt = parallax.tilt;
+	result.squash = parallax.squash();
+	return result;
+}
+
 void MapView::exportScreenshot()
 {
 	const boost::filesystem::path outPath = VCMIDirs::get().userExtractedPath() / "screenshots";

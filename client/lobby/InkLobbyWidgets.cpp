@@ -14,6 +14,7 @@
 #include "InkSaveWidgets.h"
 #include "SelectionTab.h"
 
+#include "../adventureMap/MinimapPreview.h"
 #include "../CServerHandler.h"
 #include "../GameEngine.h"
 #include "../GameInstance.h"
@@ -355,7 +356,8 @@ InkMapPreview::Layers InkMapPreview::loadLayers(const std::string & mapURI) cons
 		EditorCallback callback(nullptr);
 		map = service.loadMap(ResourcePath(mapURI, EResType::MAP), &callback);
 
-		for(int level = 0; level < map->levels(); ++level)
+		result = MinimapPreview::paint(*map);
+		for(int level = 0; result.empty() && level < map->levels(); ++level)
 		{
 			auto canvas = std::make_shared<Canvas>(Point(map->width, map->height), CanvasScalingPolicy::IGNORE);
 			InkLobby::drawMapLayer(*canvas, *map, level, layout);
@@ -405,8 +407,17 @@ void InkMapPreview::showAll(Canvas & to)
 				const JsonNode & label = layout["label"];
 				const std::string name = InkLobby::text("layer." + std::to_string(i));
 				const EFonts font = WidgetLayout::font(label["font"], FONT_TINY);
-				to.drawText(at + Point(4, 3), font, Colors::BLACK, ETextAlignment::TOPLEFT, name);
-				to.drawText(at + Point(3, 2), font, WidgetLayout::color(label["color"], Colors::WHITE), ETextAlignment::TOPLEFT, name);
+				// 画在绢上的用墨字；按格涂色的底子深，用浅字加黑影
+				const bool onSilk = MinimapPreview::available();
+				if(onSilk) // 垫一小块绢色，免得字和左上角的旗子叠在一起
+				{
+					const auto & face = ENGINE->renderHandler().loadFont(font);
+					to.drawColorBlended(Rect(at, Point(static_cast<int>(face->getStringWidth(name)) + 7, static_cast<int>(face->getLineHeight()) + 3)), WidgetLayout::color(label["silkBack"], ColorRGBA(238, 226, 196, 225)));
+				}
+				else
+					to.drawText(at + Point(4, 3), font, Colors::BLACK, ETextAlignment::TOPLEFT, name);
+				const ColorRGBA color = onSilk ? WidgetLayout::color(label["silkColor"], ColorRGBA(58, 48, 38)) : WidgetLayout::color(label["color"], Colors::WHITE);
+				to.drawText(at + Point(3, 2), font, color, ETextAlignment::TOPLEFT, name);
 			}
 			at.x += mapSize.x + gap;
 		}

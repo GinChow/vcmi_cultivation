@@ -11,6 +11,7 @@
 
 #include "CMapOverview.h"
 
+#include "../adventureMap/MinimapPreview.h"
 #include "../lobby/SelectionTab.h"
 
 #include "../GameEngine.h"
@@ -118,10 +119,8 @@ std::shared_ptr<CanvasImage> CMapOverviewWidget::createMinimapForLayer(std::uniq
 	return canvasImage;
 }
 
-std::vector<std::shared_ptr<CanvasImage>> CMapOverviewWidget::createMinimaps(const ResourcePath & resource) const
+void CMapOverviewWidget::loadMinimaps(const ResourcePath & resource)
 {
-	std::vector<std::shared_ptr<CanvasImage>> ret;
-
 	CMapService mapService;
 	std::unique_ptr<CMap> map;
 	try
@@ -132,20 +131,23 @@ std::vector<std::shared_ptr<CanvasImage>> CMapOverviewWidget::createMinimaps(con
 	catch (const std::exception & e)
 	{
 		logGlobal->warn("Failed to generate map preview! %s", e.what());
-		return ret;
+		return;
 	}
 
-	return createMinimaps(map);
+	loadMinimaps(map);
 }
 
-std::vector<std::shared_ptr<CanvasImage>> CMapOverviewWidget::createMinimaps(std::unique_ptr<CMap> & map) const
+void CMapOverviewWidget::loadMinimaps(std::unique_ptr<CMap> & map)
 {
-	std::vector<std::shared_ptr<CanvasImage>> ret;
+	if(!inkColors.isNull())
+		paintings = MinimapPreview::paint(*map);
+	for(int i = 0; paintings.empty() && i < map->levels(); i++)
+		minimaps.push_back(createMinimapForLayer(map, i));
+}
 
-	for(int i = 0; i < map->levels(); i++)
-		ret.push_back(createMinimapForLayer(map, i));
-
-	return ret;
+size_t CMapOverviewWidget::layersCount() const
+{
+	return std::max(paintings.size(), minimaps.size());
 }
 
 void CMapOverviewWidget::resizeMinimaps(int size) const
@@ -162,17 +164,24 @@ void CMapOverviewWidget::resizeMinimaps(int size) const
 	}
 }
 
-std::shared_ptr<CPicture> CMapOverviewWidget::buildDrawMinimap(const JsonNode & config) const
+std::shared_ptr<CIntObject> CMapOverviewWidget::buildLayer(size_t layer, const Rect & area) const
+{
+	if(!paintings.empty())
+		return std::make_shared<MinimapPreviewPicture>(paintings.at(layer), area);
+	return std::make_shared<CPicture>(minimaps.at(layer), area.topLeft());
+}
+
+std::shared_ptr<CIntObject> CMapOverviewWidget::buildDrawMinimap(const JsonNode & config) const
 {
 	logGlobal->debug("Building widget drawMinimap");
 
 	auto rect = readRect(config["rect"]);
 	auto id = config["id"].Integer();
 
-	if(id >= minimaps.size())
+	if(id >= layersCount())
 		return nullptr;
 
-	return std::make_shared<CPicture>(minimaps[id], Point(rect.x, rect.y));
+	return buildLayer(id, rect);
 }
 
 CMapOverviewWidget::CMapOverviewWidget(CMapOverview& parent):
@@ -201,9 +210,9 @@ CMapOverviewWidget::CMapOverviewWidget(CMapOverview& parent):
 			res = ResourcePath(startInfo.fileURI, EResType::MAP);
 		}
 		if(!campaignMap)
-			minimaps = createMinimaps(res);
+			loadMinimaps(res);
 		else
-			minimaps = createMinimaps(campaignMap);
+			loadMinimaps(campaignMap);
 		
 		resizeMinimaps(config["variables"]["minimapRenderSize"].Integer());
 	}
@@ -215,9 +224,9 @@ CMapOverviewWidget::CMapOverviewWidget(CMapOverview& parent):
 		for (int i = 0; i < 2; i++)
 		{
 			auto widgetName = "minimap" + std::to_string(i + 1);
-			auto wPos = widget<CPicture>(widgetName)->pos;
+			auto wPos = widget<CIntObject>(widgetName)->pos;
 			deleteWidget(widgetName);
-			auto newWidget = std::make_shared<CPicture>(minimaps[index + i], wPos.topLeft() - pos.topLeft());
+			auto newWidget = buildLayer(index + i, Rect(wPos.topLeft() - pos.topLeft(), wPos.dimensions()));
 			addWidget(widgetName, newWidget);
 			addChild(newWidget.get());
 		}
@@ -260,14 +269,14 @@ CMapOverviewWidget::CMapOverviewWidget(CMapOverview& parent):
 	}
 	if(auto w = widget<CLabel>("noUnderground"))
 	{
-		if(minimaps.size() == 0)
+		if(layersCount() == 0)
 			w->setText("");
 	}
 	if(auto w = widget<CSlider>("mapLayerSlider"))
 	{
-		if(minimaps.size() <= 2)
+		if(layersCount() <= 2)
 			w->disable();
 		else
-			w->setAmount(minimaps.size());
+			w->setAmount(layersCount());
 	}
 }

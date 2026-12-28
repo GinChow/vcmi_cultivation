@@ -14,6 +14,7 @@
 #include "CInfoBar.h"
 #include "CList.h"
 #include "CMinimap.h"
+#include "CScrollMinimap.h"
 #include "CResDataBar.h"
 #include "InkHud.h"
 #include "AdventureState.h"
@@ -369,7 +370,15 @@ bool AdventureMapWidget::blocksMapAt(const Point & position) const
 std::shared_ptr<CIntObject> AdventureMapWidget::buildMinimap(const JsonNode & input)
 {
 	Rect area = readTargetArea(input["area"]);
-	minimap = std::make_shared<CMinimap>(area, MinimapStyle::fromJson(input["style"]));
+	// "scroll"：画轴小地图的位置（前沿宽、前沿到远沿的高），"replaces" 是它顶替掉的方形外框。画不了时照旧用方形小地图
+	if(input["scroll"].isStruct() && CScrollMinimap::available())
+	{
+		minimap = std::make_shared<CScrollMinimap>(readTargetArea(input["scroll"]), MinimapScrollStyle::get());
+		if(auto frame = widget<CIntObject>(input["scroll"]["replaces"].String()))
+			frame->disable();
+	}
+	else
+		minimap = std::make_shared<CMinimap>(area, MinimapStyle::fromJson(input["style"]));
 	return minimap;
 }
 

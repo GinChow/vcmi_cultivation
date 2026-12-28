@@ -381,6 +381,15 @@ void CMinimap::setAIRadar(bool on)
 	redraw();
 }
 
+void CMinimap::setHotseatWait()
+{
+	setAIRadar(true);
+}
+
+void CMinimap::animate(uint32_t msPassed, const MapGroundView & view)
+{
+}
+
 std::vector<ObjectInstanceID> CMinimap::getVisibleHeroes()
 {
 	std::vector<ObjectInstanceID> visibleHeroes;

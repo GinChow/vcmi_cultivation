@@ -132,6 +132,12 @@ public:
 	/// 多线程先把 drawMesh 要用的图解好码，第一次画时只剩上传显存。已经在显存里的跳过
 	static void prepareMeshTextures(const std::set<ImagePath> & textures);
 
+	/// 把一块算好的像素写进这张画布的左上角（2026-12-28，画轴小地图的地面，见 MinimapPainting）：size 是像素数，不是逻辑坐标；
+	/// 颜色按 0xAARRGGBB、已乘透明度。画布比它大时其余部分不动
+	void writePixels(const Point & size, const std::vector<uint32_t> & argb);
+	/// 把一张图按原像素读进内存（0xAARRGGBB，没乘透明度），读不到返回 false。只用处理器，哪个线程调都行
+	static bool readImagePixels(const ImagePath & path, Point & size, std::vector<uint32_t> & argb);
+
 	/// 2.5D 战场（见 BattleScene）用的两个函数，SDL2 版画不了网格，场景不会启用，这里只是空桩
 	void drawCanvasMesh(const Canvas & image, const std::vector<CanvasMeshVertex> & vertices, const std::vector<int> & indices, const Point & offset, uint8_t alpha);
 	void drawLit(const Canvas & scene, const CanvasSceneLight & light);

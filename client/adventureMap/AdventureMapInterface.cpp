@@ -255,6 +255,7 @@ void AdventureMapInterface::tick(uint32_t msPassed)
 	// we want animations to be active during enemy turn but map itself to be non-interactive
 	// so call timer update directly on inactive element
 	widget->getMapView()->tick(msPassed);
+	widget->getMinimap()->animate(msPassed, widget->getMapView()->getGroundView());
 
 	floatingTexts->tick(msPassed);
 
@@ -488,7 +489,7 @@ void AdventureMapInterface::onHotseatWaitStarted(PlayerColor playerID)
 {
 	backgroundDimLevel = 255;
 
-	widget->getMinimap()->setAIRadar(true);
+	widget->getMinimap()->setHotseatWait();
 	onCurrentPlayerChanged(playerID);
 	setState(EAdventureState::HOTSEAT_WAIT);
 }

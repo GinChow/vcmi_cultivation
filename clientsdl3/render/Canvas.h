@@ -208,6 +208,12 @@ public:
 	/// image 从透明底画起，颜色已是预乘 alpha；贴图坐标 0~1 对应 image 的整个绘制区。只能画在 GPU 画布上
 	void drawCanvasMesh(const Canvas & image, const std::vector<CanvasMeshVertex> & vertices, const std::vector<int> & indices, const Point & offset, uint8_t alpha);
 
+	/// 把一块算好的像素写进这张画布的左上角（2026-12-28，画轴小地图的地面，见 MinimapPainting）：size 是像素数，不是逻辑坐标；
+	/// 颜色按 0xAARRGGBB、已乘透明度。画布比它大时其余部分不动
+	void writePixels(const Point & size, const std::vector<uint32_t> & argb);
+	/// 把一张图按原像素读进内存（0xAARRGGBB，没乘透明度），读不到返回 false。只用处理器，哪个线程调都行
+	static bool readImagePixels(const ImagePath & path, Point & size, std::vector<uint32_t> & argb);
+
 	/// 把画好的整张场景（与本画布同尺寸、从 0,0 起）过一遍光影着色器贴过来，着色器用不了时原样贴
 	void drawLit(const Canvas & scene, const CanvasSceneLight & light);
 

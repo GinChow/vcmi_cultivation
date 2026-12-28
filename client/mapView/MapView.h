@@ -9,6 +9,7 @@
  */
 #pragma once
 
+#include "MapGroundView.h"
 #include "../gui/CIntObject.h"
 #include "../../lib/int3.h"
 #include "render/IScreenHandler.h"
@@ -110,6 +111,8 @@ public:
 	/// 某格此刻在屏幕上的区域（逻辑坐标，随滚动、缩放变化）；不在当前显示的这一层时为空。
 	/// 给贴着地图上某处画的界面元素定位，例如拾取资源时英雄头顶的飘字（2026-12-04）
 	std::optional<Rect> getTileScreenArea(const int3 & tile) const;
+
+	MapGroundView getGroundView() const;
 };
 
 /// 一小块静止的大地图（2026-12-14，行旅札记“位置”栏）：按迷雾画地形与物件（整块转灰，见 MapRendererPeekContext），以给定格为中心、按给定格宽缩放；

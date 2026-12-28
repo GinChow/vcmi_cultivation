@@ -16,6 +16,7 @@
 #include "IScreenHandler.h"
 #include "SDL_Extensions.h"
 #include "render/Colors.h"
+#include "render/CBitmapHandler.h"
 #include "IImage.h"
 #include "render/Graphics.h"
 #include "render/IFont.h"
@@ -197,6 +198,34 @@ void Canvas::prepareMeshTextures(const std::set<ImagePath> &)
 
 void Canvas::drawCanvasMesh(const Canvas &, const std::vector<CanvasMeshVertex> &, const std::vector<int> &, const Point &, uint8_t)
 {
+}
+
+void Canvas::writePixels(const Point & size, const std::vector<uint32_t> & argb)
+{
+	assert(argb.size() >= static_cast<size_t>(size.x) * size.y);
+	const SDL_Rect area{renderArea.x, renderArea.y, std::min(size.x, renderArea.w), std::min(size.y, renderArea.h)};
+	if(surface->format->format != SDL_PIXELFORMAT_ARGB8888)
+		return;
+	for(int y = 0; y < area.h; ++y)
+		std::memcpy(static_cast<uint8_t *>(surface->pixels) + static_cast<size_t>(area.y + y) * surface->pitch + static_cast<size_t>(area.x) * 4, argb.data() + static_cast<size_t>(y) * size.x, static_cast<size_t>(area.w) * 4);
+}
+
+bool Canvas::readImagePixels(const ImagePath & path, Point & size, std::vector<uint32_t> & argb)
+{
+	SDL_Surface * loaded = BitmapHandler::loadBitmap(path);
+	if(!loaded)
+		return false;
+	SDL_Surface * converted = SDL_ConvertSurfaceFormat(loaded, SDL_PIXELFORMAT_ARGB8888, 0);
+	SDL_FreeSurface(loaded);
+	if(!converted)
+		return false;
+
+	size = Point(converted->w, converted->h);
+	argb.resize(static_cast<size_t>(size.x) * size.y);
+	for(int y = 0; y < size.y; ++y)
+		std::memcpy(argb.data() + static_cast<size_t>(y) * size.x, static_cast<const uint8_t *>(converted->pixels) + static_cast<size_t>(y) * converted->pitch, static_cast<size_t>(size.x) * 4);
+	SDL_FreeSurface(converted);
+	return true;
 }
 
 void Canvas::drawLit(const Canvas & scene, const CanvasSceneLight &)
