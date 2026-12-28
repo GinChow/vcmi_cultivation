@@ -962,18 +962,26 @@ static inline ReliefEdge splitReliefEdge(float4 here, float front, float frontKn
 	return result;
 }
 
-// 修仙建筑的程度：有记号、且 B 不为 0（资源与宝物为 0）
+// 会投影的资源（2026-12-28）：起伏图 R、G 记成 (7, 4)/255，B 和会投影的建筑一样是真实离地高度加底数。
+// 长投影着色器把它和建筑一样当遮挡物；这里只用来把它和建筑（G 是 0 或 2）分开，明度、雾、云仍按资源处理
+static inline float pickupCastMark(float4 r)
+{
+	return r.a < 0.02 ? 0.0 : smoothstep(0.0098, 0.0137, r.g / r.a);
+}
+
+// 修仙建筑的程度：有记号、且 B 不为 0（宝物为 0；会投影的资源 B 也不为 0，靠 G 分开）
 static inline float buildingMark(float4 r)
 {
 	float encB = r.b / max(r.a, 0.001);
-	return vividMark(r) * smoothstep(0.008, 0.018, encB);
+	return vividMark(r) * smoothstep(0.008, 0.018, encB) * (1.0 - pickupCastMark(r));
 }
 
 // 建筑实时投影（2026-12-21 试验）：起伏图 R、G 记成 (8, 2)/255 的建筑（原来是 (10, 0)），B 是按深度图标定的真实离地高度，
 // 长投影着色器把它当遮挡物。R + G 不变（splitReliefEdge 按 R + G < 0.045 认“整块是建筑”），R = 0.031 仍在修仙记号的范围里
 constant float buildingCastShade = 0.6;       // 会投影的建筑自己身上的建筑投影保留多少（1 = 和地面一样深）
 constant float buildingCastFootScale = 0.7;   // 真实高度比原先估的高（普通建筑约 1.8 倍、主城约 1.1 倍）：墙脚压暗用的高度按这个比例折回去，建筑整体明暗大致不变
-constant float buildingCastDark = 0.5;        // 建筑投影最深处把地面压到天光色的几成（树影是 0.6）
+constant float buildingCastDark = 0.3;        // 建筑投影最深处把地面压到天光色的几成（树影是 0.6）
+constant float buildingCastCloud = 0.3;       // 大块云影里建筑投影淡掉多少：跟着直射光淡（0.7，同树影）时影子只剩三成七，看着像没有影子（2026-12-28 用户反馈）；0 = 不受云影影响
 constant float buildingCastWarp = 0.3;        // 影子边随地面起伏弯多少（树影是 1）：建筑的影子边要直一些
 static inline float castsMark(float4 r)
 {
@@ -2946,7 +2954,7 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 			objects.rgb = mix(objects.rgb, shadeBuilding(toned, side, shadeHeight, color, sunlit, P), building * P.misc.y);
 		}
 	}
-	// 资源与宝物：带记号、B 为 0
+	// 资源与宝物：带记号、不算建筑（宝物 B 为 0，会投影的资源见 pickupCastMark）
 	float pickupShare = saturate(mark - building);
 	if(pickupGamma != 1.0 && pickupShare > 0.001)
 	{
@@ -2979,12 +2987,12 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 	float sunShadow = lightTex.sample(lightSmp, windowToUV(orel + shadowWarp, oslots, oorigin)).r * P.shade.w * P.misc.y;
 	sunShadow *= 0.72 + 0.28 * smoothstep(0.15, 0.85, noiseTex.sample(noiseSmp, world * 0.7).b);
 	// 大块云影里没有直射阳光，长投影也就淡了
-	sunShadow *= sunlit;
+	sunShadow *= sunlit * inWorld; // 世界之外是装裱的绫，不受影
 	color *= mix(float3(1.0), P.shade.rgb * 0.6, sunShadow);
 	// 建筑的实时投影（光照图 B）：实心的影子，不像树影那样打散成斑驳（那是树冠透光），边也只弯一点；
 	// 落在会投影的建筑自己身上的只留一部分（建筑要比地面亮、跳出来）
-	float castShadow = lightTex.sample(lightSmp, windowToUV(orel + shadowWarp * buildingCastWarp, oslots, oorigin)).b * P.shade.w * P.misc.y * sunlit;
-	castShadow *= mix(1.0, buildingCastShade, building * castsMark(relief));
+	float castShadow = lightTex.sample(lightSmp, windowToUV(orel + shadowWarp * buildingCastWarp, oslots, oorigin)).b * P.shade.w * P.misc.y * (1.0 - buildingCastCloud * cloudShade) * inWorld;
+	castShadow *= mix(1.0, buildingCastShade, mark * castsMark(relief)); // mark：会投影的建筑和资源
 	color *= mix(float3(1.0), P.shade.rgb * buildingCastDark, castShadow);
 
 	// 大块云影：整片压暗、略偏冷（天光），边缘是柔的
@@ -3254,12 +3262,16 @@ constant float buildingFootShadow = 0.0;     // 浓度（0 不画）
 constant float buildingFootReach = 0.25;     // 往下伸多远（图块）：离剪影下沿越远越淡
 
 // 建筑实时投影（2026-12-21 试验，见主着色器 castsMark）：G 记了 2/255 的建筑和山、树一样朝地上投影
+constant float shadowSteps = 40.0;            // 射线分多少步找遮挡物
+constant float buildingCastSplit = 0.35;      // 附近像素的脚下线差出这么多（图块），就是两件东西前后叠着的交界
 constant float buildingCast = 1.0;            // 0 关掉（回到“建筑不投长影”）
 constant float buildingCastFloor = 0.1;       // 起伏图 B 的底数（图块），与主着色器 buildingHeightFloor 一致
-constant float buildingCastThickness = 0.9;   // 建筑往后有多厚（图块）：射线落在看得见的表面后面这么深以内算被挡住
+constant float buildingCastFade = 0.2;        // 过了厚度以后再过多少图块完全不挡
+constant float buildingCastPenumbra = 0.04;   // 半影：每升高 1 图块再宽多少（树影 0.22）
+constant float buildingCastThickness = 0.2;   // 建筑往后有多厚（图块）：射线落在看得见的表面后面这么深以内算被挡住
 constant float buildingCastHeight = 1.2;      // 起伏图量的是立绘上的高度；立绘俯角 35 度，实际高度是它的 1 / cos35° = 1.22 倍
-constant float buildingCastSoft = 0.04;       // 半影：根部多宽（图块）；每升高 1 图块再宽 0.10（树影是 0.06 + 0.22）
-constant float buildingCastTip = 0.3;         // 影子梢比根部淡多少（树影是 0.5）
+constant float buildingCastSoft = 0.05;       // 半影：根部多宽（图块）；往上再宽多少见 buildingCastPenumbra（树影是 0.06 + 0.22）
+constant float buildingCastTip = 0.15;        // 影子梢比根部淡多少（树影是 0.5）
 
 // 与主着色器 vividMark、buildingMark 相同：x 修仙记号的程度（建筑和资源宝物），y 其中建筑的程度
 static inline float2 cultivationMark(float4 r)
@@ -3269,7 +3281,76 @@ static inline float2 cultivationMark(float4 r)
 	float3 enc = r.rgb / r.a;
 	float mark = smoothstep(0.015, 0.028, enc.r) * (1.0 - smoothstep(0.06, 0.09, enc.r))
 		* (1.0 - smoothstep(0.015, 0.03, enc.g)) * saturate(r.a * 1.5);
-	return float2(mark, mark * smoothstep(0.008, 0.018, enc.b));
+	return float2(mark, mark * smoothstep(0.008, 0.018, enc.b) * (1.0 - smoothstep(0.0098, 0.0137, enc.g))); // G 是 4 的是会投影的资源
+}
+
+// 这里和上下左右四处的脚下线（屏幕上的位置 + 离地高度，同一件东西处处相同）相差多少图块。
+// 这里自己也要比：松枝只有一格像素宽，压在酒楼前面时四周全是酒楼，只有正中是混出来的
+static inline float footSpread(float2 p, float height, float2 slots, float2 slotOrigin, float2 texel, float range, texture2d<float> reliefTex, sampler reliefSmp)
+{
+	const float2 ways[4] = {float2(1.5, 0.0), float2(-1.5, 0.0), float2(0.0, 1.5), float2(0.0, -1.5)};
+	float low = p.y + height;
+	float high = low;
+	for(int k = 0; k < 4; ++k)
+	{
+		float2 q = p + ways[k] * texel;
+		float4 r = reliefTex.sample(reliefSmp, windowToUV(q, slots, slotOrigin));
+		if(r.a < 0.2)
+			continue; // 旁边是空地，不是另一件东西
+		float foot = q.y + r.b / r.a * range;
+		low = min(low, foot);
+		high = max(high, foot);
+	}
+	return high - low;
+}
+
+struct ShadowProbe
+{
+	float shadow; // 山、树挡住多少
+	float cast;   // 建筑、资源挡住多少
+	bool near;    // 离建筑的薄板不到一步
+};
+
+// 射线升到离地 s、走到屏幕上 p 处时，被那里的物件挡住多少。stride：这一步里射线相对薄板最多走多深（图块）
+static inline ShadowProbe probeRay(float2 p, float s, float receiver, float margin, float stride,
+	float2 slots, float2 slotOrigin, float2 texel, float range, texture2d<float> reliefTex, sampler reliefSmp)
+{
+	ShadowProbe result = {0.0, 0.0, false};
+	float4 c = reliefTex.sample(reliefSmp, windowToUV(p, slots, slotOrigin));
+	if(c.a < 0.2)
+		return result;
+
+	float3 enc = c.rgb / c.a;
+	float height = enc.b * range;
+	float cover = smoothstep(0.2, 0.6, c.a);
+	// 修仙建筑（R、G 记号，与主着色器 vividMark 一致）里只有 G 记了 2 或 4 的投影，其余（会飘的旗子、布条，贴地的）不当遮挡物
+	float building = smoothstep(0.015, 0.028, enc.r) * (1.0 - smoothstep(0.06, 0.09, enc.r)) * (1.0 - smoothstep(0.015, 0.03, enc.g));
+	float casts = building * smoothstep(0.003, 0.006, enc.g) * buildingCast;
+	if(casts > 0.001)
+	{
+		// 剪影边缘上 casts 是半成的：只拿它打折挡住多少，高度、厚度都照实算，不然会得出半厚不厚的板子
+		float caster = max(height - buildingCastFloor, 0.0) * buildingCastHeight;
+		float diff = caster - (receiver + s) - margin;
+		float soft = buildingCastSoft + buildingCastPenumbra * s;
+		float end = buildingCastThickness + buildingCastFade;
+		result.near = diff > -soft - stride && diff < end + stride;
+		float occlusion = smoothstep(-soft, soft, diff) * (1.0 - smoothstep(buildingCastThickness, end, diff)) * cover * casts;
+		// 踩在两件东西前后叠着的交界上（前面的山盖住后面的酒楼），高度是两件混出来的，碰上了也不算：不然影子旁边撒一片碎点
+		if(occlusion > 0.01 && footSpread(p, height, slots, slotOrigin, texel, range, reliefTex, reliefSmp) <= buildingCastSplit)
+			result.cast = occlusion * (1.0 - buildingCastTip * smoothstep(0.3, 1.0, s / max(caster, 0.3)));
+		return result;
+	}
+	if(building > 0.05)
+		return result;
+
+	float diff = height - (receiver + s) - margin;
+	// 半影随距离变宽：离遮挡物越远（射线升得越高）影子边越虚，影子梢也就不是一刀切的直边
+	float soft = 0.06 + 0.22 * s;
+	float thickness = 0.5 + 0.8 * height;
+	float occlusion = smoothstep(-soft, soft, diff) * (1.0 - smoothstep(thickness, thickness + 0.4, diff)) * cover;
+	// 影子靠近根部浓，外半段渐淡（天光照进来），梢部剩一半。整片一样深的长条看上去像贴上去的（2026-11-17 用户反馈雪地树影假）
+	result.shadow = occlusion * (1.0 - 0.5 * smoothstep(0.3, 1.0, s / max(height, 0.3)));
+	return result;
 }
 
 fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(0)]],
@@ -3292,7 +3373,10 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 	float reach = P.sun.z;
 	float shadow = 0.0;
 	float cast = 0.0;   // 建筑投下的影子单独记（写进光照图 B），主着色器另按建筑的画法合成
-	const int steps = 40;
+	float2 texel = slots / P.cache.xy;
+	const int steps = int(shadowSteps);
+	float previous = 0.0;
+	bool nearBefore = false;
 	for(int i = 1; i <= steps; ++i)
 	{
 		// 近处步子小（细树干、矮石头的影子不漏），远处步子大
@@ -3301,23 +3385,22 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params & P [[buffer(
 		if(any(p < float2(0.0)) || any(p > slots))
 			break;
 
-		float4 c = reliefTex.sample(reliefSmp, windowToUV(p, slots, slotOrigin));
-		if(c.a < 0.2)
-			continue;
-		// 修仙建筑（R、G 记号，与主着色器 vividMark 一致）不当遮挡物：它的 B 只给雾、云海用，影子是导出时烘好的固定投影
-		float3 enc = c.rgb / c.a;
-		float building = smoothstep(0.015, 0.028, enc.r) * (1.0 - smoothstep(0.06, 0.09, enc.r)) * (1.0 - smoothstep(0.015, 0.03, enc.g));
-		float casts = building * smoothstep(0.003, 0.006, enc.g) * buildingCast;
-		float caster = mix(c.b / c.a * range * (1.0 - building), max(c.b / c.a * range - buildingCastFloor, 0.0) * buildingCastHeight, casts);
-		float diff = caster - (receiver + s) - margin;
-		// 半影随距离变宽：离遮挡物越远（射线升得越高）影子边越虚，影子梢也就不是一刀切的直边
-		float soft = mix(0.06 + 0.22 * s, buildingCastSoft + 0.10 * s, casts);
-		float thickness = mix(0.5 + 0.8 * caster, buildingCastThickness + 0.2 * caster, casts);
-		float occlusion = smoothstep(-soft, soft, diff) * (1.0 - smoothstep(thickness, thickness + 0.4, diff)) * smoothstep(0.2, 0.6, c.a);
-		// 影子靠近根部浓，外半段渐淡（天光照进来），梢部剩一半。整片一样深的长条看上去像贴上去的（2026-11-17 用户反馈雪地树影假）
-		float tip = smoothstep(0.3, 1.0, s / max(caster, 0.3));
-		shadow = max(shadow, occlusion * (1.0 - 0.5 * tip) * (1.0 - casts));
-		cast = max(cast, occlusion * (1.0 - buildingCastTip * tip) * casts);
+		ShadowProbe hit = probeRay(p, s, receiver, margin, (s - previous) * 1.5, slots, slotOrigin, texel, range, reliefTex, reliefSmp);
+		shadow = max(shadow, hit.shadow);
+		cast = max(cast, hit.cast);
+		// 建筑压成了薄板，照这个步距会漏：影子边上一排锯齿、影子里一道道条纹。快碰到时把这一步再分三段。
+		// 全程加密到 96 步也干净，但整张图每个点都要多走，帧率 75 掉到 70
+		if((hit.near || nearBefore) && cast < 0.98)
+		{
+			for(int k = 1; k < 3; ++k)
+			{
+				float between = mix(previous, s, float(k) / 3.0);
+				ShadowProbe extra = probeRay(rel + march * between, between, receiver, margin, 0.0, slots, slotOrigin, texel, range, reliefTex, reliefSmp);
+				cast = max(cast, extra.cast);
+			}
+		}
+		nearBefore = hit.near;
+		previous = s;
 	}
 
 	// 建筑贴地阴影（G）：正上方三处、左右斜上方各一处看是不是建筑，离剪影下沿越近、头顶越多处是建筑就越深
@@ -4285,6 +4368,11 @@ constexpr Uint32 shadowSamplerCount = 2;
 
 /// 起伏层 B = 1 对应的离地高度（图块），与着色器的 reliefHeightRange、地形模组 tools/relief.py 一致
 constexpr float reliefHeightRange = 4.0f;
+/// 长投影比太阳高度算出来的再长多少、往屏幕上方落的那一截放大多少（2026-12-28）。照实算的话固定时段 0.3 时影子只有物件高度的 0.78 倍、
+/// 又几乎贴着立绘正面的方向落：正面轮廓投不到地上，只剩一块斜三角，每座建筑都一个样（用户反馈）。斜着往左上落才有各自的轮廓。
+/// 只改影子：时段调早也能拉长影子，但光会发黄（12-09 用户否过）
+constexpr float shadowStretch = 1.35f;
+constexpr float shadowRise = 2.0f;
 
 /// 云层离地多高（图块）：山高 2~4 个图块，云在山腰
 constexpr float cloudAltitude = 1.3f;
@@ -4821,7 +4909,7 @@ MapLayerCompositor::Sun MapLayerCompositor::sunAt(float phase)
 		component /= length;
 
 	// 影子朝太阳的反方向落，长度是高度除以太阳高度角的正切；太阳太低时影子会拖到屏幕外，封顶 2.4 倍
-	const float shadowLength = std::min(std::cos(elevation) / std::sin(elevation), 2.4f) * 0.85f;
+	const float shadowLength = std::min(std::cos(elevation) / std::sin(elevation) * tunedValue("shadowStretch", shadowStretch), 2.4f) * 0.85f;
 
 	auto mixColor = [](std::array<float, 3> a, const std::array<float, 3> & b, float k)
 	{
@@ -4842,7 +4930,7 @@ MapLayerCompositor::Sun MapLayerCompositor::sunAt(float phase)
 
 	Sun result;
 	result.direction = direction;
-	result.shadow = {-std::cos(azimuth) * shadowLength, -std::sin(azimuth) * shadowLength};
+	result.shadow = {-std::cos(azimuth) * shadowLength, -std::sin(azimuth) * shadowLength * tunedValue("shadowRise", shadowRise)};
 	// 清晨的光淡金，黄昏的光橙红（2026-11-18：清晨偏暖、黄昏偏橙）
 	result.color = mixColor({1.0f, 0.98f, 0.95f}, evening ? std::array<float, 3>{1.0f, 0.74f, 0.48f} : std::array<float, 3>{1.0f, 0.85f, 0.66f}, warm);
 	result.shade = mixColor({0.80f, 0.86f, 1.0f}, {0.70f, 0.74f, 0.98f}, warm);
