@@ -597,7 +597,29 @@ std::shared_ptr<CAnimation> MapRendererObjects::getColorOverlayAnimation(const C
 	if(!objectIsSplitIntoLayers(obj) || !objectIsFlaggable(obj) || info->animationFile.empty())
 		return nullptr;
 
+	// 门前立幡的建筑（2026-12-29），本体里不再画旗
+	if(!getBannerPosts(obj).empty())
+		return nullptr;
+
 	return getAnimation(info->animationFile, false, EImageBlitMode::ONLY_FLAG_COLOR);
+}
+
+std::shared_ptr<IImage> MapRendererObjects::getHeroToken(const CGObjectInstance * obj)
+{
+	if(obj->ID == Obj::HERO)
+		return factionMarks.heroToken(obj->tempOwner);
+
+	if(obj->ID == Obj::BOAT)
+		if(const auto * boat = dynamic_cast<const CGBoat *>(obj); boat && boat->getBoardedHero())
+			return factionMarks.heroToken(boat->getBoardedHero()->tempOwner);
+
+	return nullptr;
+}
+
+const std::vector<Point> & MapRendererObjects::getBannerPosts(const CGObjectInstance * obj) const
+{
+	static const std::vector<Point> none;
+	return objectIsSplitIntoLayers(obj) && objectIsFlaggable(obj) ? factionMarks.bannerPosts(spriteName(obj)) : none;
 }
 
 std::shared_ptr<CAnimation> MapRendererObjects::getAnimation(const AnimationPath & filename, bool generateMovementGroups, EImageBlitMode mode)
@@ -639,6 +661,10 @@ std::shared_ptr<IImage> MapRendererObjects::getImage(const ImagePath & filename)
 
 std::shared_ptr<CAnimation> MapRendererObjects::getFlagAnimation(const CGObjectInstance* obj)
 {
+	// 修士身侧悬令牌（2026-12-29），不再打旗
+	if(getHeroToken(obj))
+		return nullptr;
+
 	//TODO: relocate to config file?
 	static const std::vector<std::string> heroFlags = {
 		"AF00", "AF01", "AF02", "AF03", "AF04", "AF05", "AF06", "AF07"
@@ -648,24 +674,6 @@ std::shared_ptr<CAnimation> MapRendererObjects::getFlagAnimation(const CGObjectI
 	{
 		assert(dynamic_cast<const CGHeroInstance *>(obj) != nullptr);
 		assert(obj->tempOwner.isValidPlayer());
-
-		// 模组给某个英雄地图动画配的专用旗帜（2026-11-22，修仙步行英雄的背旗）：<地图动画名>_FLAG<玩家序号>，
-		// 如 AH02__FLAG0。原版 AF 旗按骑马英雄长矛顶的位置画，换成步行英雄会盖住头；
-		// 专用旗各组帧数与英雄动画相同时逐帧对齐（引擎按同一时钟、同样的帧数取帧），旗杆能跟着走路起伏。
-		// 没有专用旗时照旧用按玩家颜色的 AF00~AF07
-		const std::string name = spriteName(obj);
-		if(!name.empty())
-		{
-			const AnimationPath custom = AnimationPath::builtin("SPRITES/" + name + "_FLAG" + std::to_string(obj->tempOwner.getNum()));
-			auto it = heroFlagOverrides.find(custom.getName());
-			if(it == heroFlagOverrides.end())
-			{
-				const bool exists = CResourceHandler::get()->existsResource(custom) || CResourceHandler::get()->existsResource(custom.toType<EResType::JSON>());
-				it = heroFlagOverrides.emplace(custom.getName(), exists).first;
-			}
-			if(it->second)
-				return getAnimation(custom, true, EImageBlitMode::WITH_SHADOW);
-		}
 		return getAnimation(AnimationPath::builtin(heroFlags[obj->tempOwner.getNum()]), true, EImageBlitMode::WITH_SHADOW);
 	}
 
@@ -749,6 +757,22 @@ void MapRendererObjects::renderImage(IMapRendererContext & context, Canvas & tar
 	}
 }
 
+Rect MapRendererObjects::tileArea(IMapRendererContext & context, const int3 & coordinates, const CGObjectInstance * object, const Point & imageSize)
+{
+	return Rect(imageSize - context.objectImageOffset(object->id, coordinates) - Point(32, 32), Point(32, 32));
+}
+
+void MapRendererObjects::renderBanners(IMapRendererContext & context, Canvas & target, const int3 & coordinates, const CGObjectInstance * object, CanvasMeshBlend layer)
+{
+	const auto & posts = getBannerPosts(object);
+	const auto & body = getObjectImages(context, object)[LAYER_BODY];
+	if(posts.empty() || !body)
+		return;
+
+	const auto transparency = static_cast<uint8_t>(std::round(255 * context.objectTransparency(object->id, coordinates)));
+	factionMarks.drawBanners(target, tileArea(context, coordinates, object, body->dimensions()), posts, object->getOwner(), context.objectClock(), object->id.getNum(), transparency, layer);
+}
+
 void MapRendererObjects::renderShadow(IMapRendererContext & context, Canvas & target, const int3 & coordinates, const CGObjectInstance * object)
 {
 	renderImage(context, target, coordinates, object, getObjectImages(context, object)[LAYER_SHADOW], 1.0, false);
@@ -764,15 +788,22 @@ void MapRendererObjects::renderObject(IMapRendererContext & context, Canvas & ta
 		renderRiggedBody(context, target, coordinates, instance, body, transparencyFactor, mask ? CanvasMeshBlend::OCCLUDER : CanvasMeshBlend::NORMAL);
 	else
 		// player color is a layer of its own for flaggable objects, otherwise it is part of the body image
-		renderImage(context, target, coordinates, instance, images[LAYER_BODY], transparencyFactor, images[LAYER_COLOR_OVERLAY] == nullptr, mask);
+		renderImage(context, target, coordinates, instance, images[LAYER_BODY], transparencyFactor, images[LAYER_COLOR_OVERLAY] == nullptr && getBannerPosts(instance).empty(), mask);
 
 	for(auto layer : {LAYER_COLOR_OVERLAY, LAYER_FLAG, LAYER_OVERLAY})
 		renderImage(context, target, coordinates, instance, images[layer], transparencyFactor, true, mask);
+	if(const auto token = getHeroToken(instance))
+	{
+		renderImage(context, target, coordinates, instance, token, transparencyFactor, false, mask);
+		if(mask == MapMaskBlend::CUTOUT)
+			renderImage(context, target, coordinates, instance, factionMarks.heroTokenRelief(), transparencyFactor, false);
+	}
 }
 
 void MapRendererObjects::renderSingleObject(IMapRendererContext & context, Canvas & target, const int3 & coordinates, const CGObjectInstance * object)
 {
 	renderObject(context, target, coordinates, object);
+	renderBanners(context, target, coordinates, object);
 }
 
 void MapRendererObjects::renderGround(IMapRendererContext & context, Canvas & target, const int3 & coordinates)
@@ -853,8 +884,7 @@ void MapRendererObjects::renderRiggedBody(IMapRendererContext & context, Canvas 
 	renderImage(context, target, coordinates, object, layer == CanvasMeshBlend::RELIEF ? body.relief : body.image, transparencyFactor, false, mask);
 
 	const auto transparency = static_cast<uint8_t>(std::round(255 * context.objectTransparency(object->id, coordinates) * transparencyFactor));
-	const Point offsetPixels = context.objectImageOffset(object->id, coordinates);
-	const Rect area(body.image->dimensions() - offsetPixels - Point(32, 32), Point(32, 32));
+	const Rect area = tileArea(context, coordinates, object, body.image->dimensions());
 	const uint32_t seed = object->id.getNum();
 	if(transparency != 0 && body.rig->touches(area))
 		body.rig->draw(target, area, body.rig->stepAt(context.objectClock(), seed), seed, transparency, layer);
@@ -901,7 +931,7 @@ CanvasImageTransform MapRendererObjects::cardTransform(const MapCardView & view,
 	return transform;
 }
 
-void MapRendererObjects::renderCardImage(IMapRendererContext & context, Canvas & target, const MapCardView & view, const Card & card, const std::shared_ptr<IImage> & image, double transparencyFactor, bool applyOwnerColor, std::optional<MapMaskBlend> mask)
+void MapRendererObjects::renderCardImage(IMapRendererContext & context, Canvas & target, const MapCardView & view, const Card & card, const std::shared_ptr<IImage> & image, double transparencyFactor, bool applyOwnerColor, std::optional<MapMaskBlend> mask, float lift)
 {
 	if(!image)
 		return;
@@ -920,7 +950,9 @@ void MapRendererObjects::renderCardImage(IMapRendererContext & context, Canvas &
 			image->setOverlayColor(graphics->neutralColor);
 	}
 
-	CanvasImageTransformGuard guard(target, cardTransform(view, card, image->dimensions()));
+	CanvasImageTransform transform = cardTransform(view, card, image->dimensions());
+	transform.y0 += transform.yy * lift;
+	CanvasImageTransformGuard guard(target, transform);
 	if(mask)
 		target.drawMapMask(image, Point(0, 0), Rect(Point(0, 0), image->dimensions()), *mask);
 	else
@@ -943,6 +975,18 @@ void MapRendererObjects::renderCardRig(IMapRendererContext & context, Canvas & t
 	}
 }
 
+void MapRendererObjects::renderCardBanners(IMapRendererContext & context, Canvas & target, const MapCardView & view, const Card & card, CanvasMeshBlend layer)
+{
+	const auto & posts = getBannerPosts(card.object);
+	const auto & body = getObjectImages(context, card.object)[LAYER_BODY];
+	if(posts.empty() || !body)
+		return;
+
+	const auto transparency = static_cast<uint8_t>(std::round(255 * context.objectTransparency(card.object->id, card.tile)));
+	CanvasImageTransformGuard guard(target, cardTransform(view, card, body->dimensions()));
+	factionMarks.drawBanners(target, Rect(Point(0, 0), body->dimensions()), posts, card.object->getOwner(), context.objectClock(), card.object->id.getNum(), transparency, layer);
+}
+
 void MapRendererObjects::renderCardObject(IMapRendererContext & context, Canvas & target, const MapCardView & view, const Card & card, double transparencyFactor, std::optional<MapMaskBlend> mask)
 {
 	const auto & images = getObjectImages(context, card.object);
@@ -950,10 +994,17 @@ void MapRendererObjects::renderCardObject(IMapRendererContext & context, Canvas 
 	if(const auto & body = getRiggedBody(card.object); body.rig && (!mask || *mask == MapMaskBlend::OCCLUDER) && target.canDrawMesh())
 		renderCardRig(context, target, view, card, body, transparencyFactor, mask ? CanvasMeshBlend::OCCLUDER : CanvasMeshBlend::NORMAL);
 	else
-		renderCardImage(context, target, view, card, images[LAYER_BODY], transparencyFactor, images[LAYER_COLOR_OVERLAY] == nullptr, mask);
+		renderCardImage(context, target, view, card, images[LAYER_BODY], transparencyFactor, images[LAYER_COLOR_OVERLAY] == nullptr && getBannerPosts(card.object).empty(), mask);
 
 	for(auto layer : {LAYER_COLOR_OVERLAY, LAYER_FLAG, LAYER_OVERLAY})
 		renderCardImage(context, target, view, card, images[layer], transparencyFactor, true, mask);
+	if(const auto token = getHeroToken(card.object))
+	{
+		const float lift = factionMarks.heroTokenLift(context.objectClock(), card.object->id.getNum());
+		renderCardImage(context, target, view, card, token, transparencyFactor, false, mask, lift);
+		if(mask == MapMaskBlend::CUTOUT)
+			renderCardImage(context, target, view, card, factionMarks.heroTokenRelief(), transparencyFactor, false, std::nullopt, lift);
+	}
 }
 
 size_t MapRendererObjects::renderCards(IMapRendererContext & context, const MapCardView & view, const MapCardTargets & targets)
@@ -1073,8 +1124,13 @@ size_t MapRendererObjects::renderCards(IMapRendererContext & context, const MapC
 	//    摇摆物件的本体另画在摇摆层（下面第 4 步）；两层分开画完，不来回切换渲染目标（每切一次 GPU 要新开一个渲染通道）
 	const auto swayTarget = [&](const Card & card) { return card.sway && targets.sway; };
 	for(const Card & card : cards)
-		if(card.flat && !swayTarget(card))
+	{
+		if(!card.flat)
+			continue;
+		if(!swayTarget(card))
 			renderCardObject(context, *targets.objects, view, card);
+		renderCardBanners(context, *targets.objects, view, card);
+	}
 
 	for(const Card & card : cards)
 		renderCardImage(context, *targets.objects, view, card, getObjectImages(context, card.object)[LAYER_SHADOW], 1.0, false);
@@ -1089,6 +1145,7 @@ size_t MapRendererObjects::renderCards(IMapRendererContext & context, const MapC
 
 		if(!swayTarget(card))
 			renderCardObject(context, *targets.objects, view, card);
+		renderCardBanners(context, *targets.objects, view, card);
 
 		if(context.isActiveHero(card.object))
 			activeHero = i;
@@ -1122,6 +1179,7 @@ size_t MapRendererObjects::renderCards(IMapRendererContext & context, const MapC
 				renderCardImage(context, *targets.relief, view, card, getReliefAnimation(card.object)->getImage(0, 0), 1.0, false);
 			else
 				renderCardObject(context, *targets.relief, view, card, 1.0, MapMaskBlend::CUTOUT);
+			renderCardBanners(context, *targets.relief, view, card, CanvasMeshBlend::RELIEF);
 		}
 		if(activeHeroCovered)
 			renderCardObject(context, *targets.relief, view, cards[*activeHero], activeHeroTransparency, MapMaskBlend::CUTOUT);
@@ -1147,6 +1205,9 @@ size_t MapRendererObjects::renderCards(IMapRendererContext & context, const MapC
 				}
 				else if(std::ranges::any_of(swaying, [&](const Rect & area) { return area.intersectionTest(card.screen); }))
 					renderCardObject(context, *targets.windMask, view, card, 1.0, MapMaskBlend::OCCLUDER);
+				else
+					continue;
+				renderCardBanners(context, *targets.windMask, view, card, CanvasMeshBlend::OCCLUDER);
 			}
 			if(activeHeroCovered)
 				renderCardObject(context, *targets.windMask, view, cards[*activeHero], activeHeroTransparency, MapMaskBlend::OCCLUDER);
@@ -1482,6 +1543,7 @@ void MapRendererObjects::renderRelief(IMapRendererContext & context, Canvas & ta
 				renderImage(context, target, coordinates, object, getReliefAnimation(object)->getImage(0, 0), 1.0, false);
 			else
 				renderObject(context, target, coordinates, object, 1.0, MapMaskBlend::CUTOUT);
+			renderBanners(context, target, coordinates, object, CanvasMeshBlend::RELIEF);
 		});
 
 	// 与 renderTile() 一样，当前英雄被盖住时在最上面再画一遍半透明的他
@@ -1531,6 +1593,7 @@ void MapRendererObjects::renderWindMask(IMapRendererContext & context, Canvas & 
 			}
 			else
 				renderObject(context, target, coordinates, object, 1.0, MapMaskBlend::OCCLUDER);
+			renderBanners(context, target, coordinates, object, CanvasMeshBlend::OCCLUDER);
 		});
 
 	// 与 renderTile() 一样，当前英雄被盖住时在最上面再画一遍半透明的他
@@ -1578,6 +1641,9 @@ void MapRendererObjects::renderTile(IMapRendererContext & context, Canvas & targ
 
 			if(selected)
 				renderObject(context, target, coordinates, object);
+			// 建筑本体在摇摆层时，幡仍画在这一层
+			if(selected ? selection != MapObjectSelection::SWAYING : selection == MapObjectSelection::OTHERS && isSwaying(object))
+				renderBanners(context, target, coordinates, object);
 		});
 
 	// Like H3, draw the active hero a second time on top of the objects that cover him,
@@ -1725,6 +1791,10 @@ uint8_t MapRendererObjects::checksum(IMapRendererContext & context, const int3 &
 		// odd multiplier, so a frame advancing by one always changes the result
 		if(baseVisible || flagVisible)
 			result = result * 31 + context.objectImageIndex(objectID, 250);
+
+		// 令牌和船身都只有一帧，动画时钟带不动重画；修士转向、上下船时要让图块重画
+		if(getHeroToken(objectInstance))
+			result = result * 31 + 1 + groupIndex;
 	}
 	return result;
 }
@@ -1735,12 +1805,17 @@ uint8_t MapRendererObjects::rigChecksum(IMapRendererContext & context, const int
 	for(const auto & objectID : context.getObjects(coordinates))
 	{
 		const auto * object = context.getObject(objectID);
+		if(const auto & posts = getBannerPosts(object); !posts.empty())
+		{
+			if(const auto & image = getObjectImages(context, object)[LAYER_BODY])
+				result = result * 31 + factionMarks.bannerState(tileArea(context, coordinates, object, image->dimensions()), posts, object->getOwner(), context.objectClock(), objectID.getNum()) % 251;
+		}
+
 		const auto & body = getRiggedBody(object);
 		if(!body.rig)
 			continue;
 
-		const Rect area(body.image->dimensions() - context.objectImageOffset(objectID, coordinates) - Point(32, 32), Point(32, 32));
-		if(body.rig->touches(area))
+		if(body.rig->touches(tileArea(context, coordinates, object, body.image->dimensions())))
 			result = result * 31 + 1 + body.rig->stepAt(context.objectClock(), objectID.getNum()) % 251;
 	}
 	return result;

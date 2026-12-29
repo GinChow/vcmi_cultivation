@@ -9,6 +9,8 @@
  */
 #pragma once
 
+#include "MapFactionMarks.h"
+
 #include "../../lib/int3.h"
 #include "../../lib/Point.h"
 #include "../../lib/filesystem/ResourcePath.h"
@@ -266,8 +268,16 @@ class MapRendererObjects
 	/// 后两层也要跟着部件走（2026-12-18）：原来一直画静止时的剪影，越过它的叶子、旗角会被后面的树盖掉、也不按建筑提亮，看着像边缘钉死、里面在晃
 	void renderRiggedBody(IMapRendererContext & context, Canvas & target, const int3 & coordinates, const CGObjectInstance * object, const RiggedBody & body, double transparencyFactor, CanvasMeshBlend layer);
 
-	/// 英雄专用旗帜（<地图动画名>_FLAG<玩家序号>）是否存在，按完整路径记下，免得每帧查资源
-	std::map<std::string, bool> heroFlagOverrides;
+	/// 区分势力的标识（2026-12-29）：修士身侧的令牌、占下的建筑门前的幡。两样都单独画，不走原版的旗层、玩家颜色层
+	MapFactionMarks factionMarks;
+	/// 修士（或载着修士的船）该悬的令牌；别的物件、没有配置时为空
+	std::shared_ptr<IImage> getHeroToken(const CGObjectInstance * obj);
+	/// 建筑门前插幡的地方；没有配置的物件为空，这时照旧画玩家颜色层
+	const std::vector<Point> & getBannerPosts(const CGObjectInstance * obj) const;
+	/// 图块在物件图上的区域：图的右下角对齐物件的右下格（同 renderImage）
+	static Rect tileArea(IMapRendererContext & context, const int3 & coordinates, const CGObjectInstance * object, const Point & imageSize);
+	/// 占下的建筑门前的幡落在这个图块上的部分。总在建筑本体之前、不随风场摇摆：建筑画在摇摆层时，幡仍画在静止的物件层
+	void renderBanners(IMapRendererContext & context, Canvas & target, const int3 & coordinates, const CGObjectInstance * object, CanvasMeshBlend layer = CanvasMeshBlend::NORMAL);
 
 	/// 已排进预载的英雄本体、旗帜动画（preloadHeroAnimations），与还没读的帧
 	std::set<const CAnimation *> preloadedHeroAnimations;
@@ -353,12 +363,14 @@ class MapRendererObjects
 
 	/// 一张图（右下角对齐 card.bodyCorner）在屏幕上的变换
 	CanvasImageTransform cardTransform(const MapCardView & view, const Card & card, const Point & imageSize) const;
-	/// 同 renderImage()，但整张画、套 cardTransform
-	void renderCardImage(IMapRendererContext & context, Canvas & target, const MapCardView & view, const Card & card, const std::shared_ptr<IImage> & image, double transparencyFactor = 1.0, bool applyOwnerColor = true, std::optional<MapMaskBlend> mask = std::nullopt);
+	/// 同 renderImage()，但整张画、套 cardTransform。lift：整张再往下挪多少（原版像素）
+	void renderCardImage(IMapRendererContext & context, Canvas & target, const MapCardView & view, const Card & card, const std::shared_ptr<IImage> & image, double transparencyFactor = 1.0, bool applyOwnerColor = true, std::optional<MapMaskBlend> mask = std::nullopt, float lift = 0.0f);
 	/// 同 renderObject()（本体、玩家颜色、旗子、覆盖图），整件画
 	void renderCardObject(IMapRendererContext & context, Canvas & target, const MapCardView & view, const Card & card, double transparencyFactor = 1.0, std::optional<MapMaskBlend> mask = std::nullopt);
 	/// 同 renderRiggedBody()，整件画
 	void renderCardRig(IMapRendererContext & context, Canvas & target, const MapCardView & view, const Card & card, const RiggedBody & body, double transparencyFactor, CanvasMeshBlend layer);
+	/// 同 renderBanners()，整件画
+	void renderCardBanners(IMapRendererContext & context, Canvas & target, const MapCardView & view, const Card & card, CanvasMeshBlend layer = CanvasMeshBlend::NORMAL);
 public:
 	/// 立牌透视（2026-12-22）：把一屏物件整件画到 targets（四张须先清成透明）。地面类的层仍按图块缓存，物件不再进缓存。
 	/// 贴地物件（print priority 为正的）按地面的透视铺，其余每件是一块立牌、按脚底那一行整件等比缩放；
